@@ -179,6 +179,29 @@ impl AppUi {
                     )
                 }
             }
+            PlaybackBackend::CustomSource => {
+                if let Some(active) = self.custom_source_ui.registry.active_source() {
+                    (
+                        true,
+                        "已就绪",
+                        format!("{} ({})", active.meta.name, active.meta.format.badge_label()),
+                    )
+                } else if !self.custom_source_ui.registry.sources.is_empty() {
+                    (
+                        false,
+                        "未启用",
+                        i18n::translate_ui_text("已导入脚本但当前未启用，请在下方选择默认音源")
+                            .into_owned(),
+                    )
+                } else {
+                    (
+                        false,
+                        "待导入",
+                        i18n::translate_ui_text("在线导入或本地导入 .js 自定义音源脚本即可播放与下载")
+                            .into_owned(),
+                    )
+                }
+            }
             PlaybackBackend::ExternalSmtc => {
                 if self.smtc.active && !self.smtc.title.is_empty() {
                     (
@@ -782,6 +805,81 @@ impl AppUi {
                     ],
                 }
             }
+            PlaybackBackend::CustomSource => {
+                let s1 = true;
+                let has_any = !self.custom_source_ui.registry.sources.is_empty();
+                let active_name = self
+                    .custom_source_ui
+                    .registry
+                    .active_source()
+                    .map(|src| src.meta.name.clone());
+                let s2 = has_any;
+                let s3 = active_name.is_some();
+                let step1 = BackendOnboardingStep {
+                    step_num: 1,
+                    title: "准备与环境",
+                    detail: i18n::translate_ui_text("QuickJS 隔离沙箱引擎已就绪（兼容 LX / MusicFree）")
+                        .into_owned(),
+                    status: OnboardingStepStatus::Completed,
+                    action_label: None,
+                    action: None,
+                };
+                let step2 = BackendOnboardingStep {
+                    step_num: 2,
+                    title: "导入 .js 音源",
+                    detail: if s2 {
+                        format!("已导入 {} 个自定义音源脚本", self.custom_source_ui.registry.sources.len())
+                    } else {
+                        i18n::translate_ui_text("支持粘贴在线 .js 链接或从本地导入音源脚本")
+                            .into_owned()
+                    },
+                    status: if s2 {
+                        OnboardingStepStatus::Completed
+                    } else {
+                        OnboardingStepStatus::Active
+                    },
+                    action_label: (!s2).then_some("本地导入 .js"),
+                    action: (!s2).then_some(UiAction::CustomSourceImportLocalFile),
+                };
+                let step3 = BackendOnboardingStep {
+                    step_num: 3,
+                    title: "搜索播放与下载",
+                    detail: if let Some(ref name) = active_name {
+                        format!("当前活跃音源：{name}，支持原生播放与下载")
+                    } else {
+                        i18n::translate_ui_text("启用并设为当前默认音源后即可搜索、直出播放与下载")
+                            .into_owned()
+                    },
+                    status: if s3 {
+                        OnboardingStepStatus::Completed
+                    } else if s2 {
+                        OnboardingStepStatus::Active
+                    } else {
+                        OnboardingStepStatus::Pending
+                    },
+                    action_label: None,
+                    action: None,
+                };
+                BackendOnboardingPlan {
+                    backend: be,
+                    headline: "自定义音源导入引导",
+                    ready: s1 && s2 && s3,
+                    completed_steps: usize::from(s1) + usize::from(s2) + usize::from(s3),
+                    steps: [step1, step2, step3],
+                    primary_cta_label: (!s2).then_some("本地导入 .js"),
+                    primary_cta_action: (!s2).then_some(UiAction::CustomSourceImportLocalFile),
+                    faqs: vec![
+                        BackendFaqItem {
+                            question: "支持哪些格式的自定义音源脚本？",
+                            answer: "兼容社区洛雪音源 (LX Music globalThis.lx) 与 MusicFree 插件 (module.exports) 的 .js 脚本。",
+                        },
+                        BackendFaqItem {
+                            question: "下载的歌曲保存在哪里？",
+                            answer: "默认保存至系统音乐目录的 AM-Light Downloads，可在下方下载管理卡片随时更改目录或定位文件。",
+                        },
+                    ],
+                }
+            }
             PlaybackBackend::ExternalSmtc => {
                 let s1 = true;
                 let s2 = self.smtc.active && !self.smtc.title.is_empty();
@@ -1025,14 +1123,15 @@ impl AppUi {
                 false,
             );
 
-            // Row 2: Local & NAS / Bilibili Audio / Spotify / External SMTC
-            let be_row2: [PlaybackBackend; 4] = [
+            // Row 2: Local & NAS / Bilibili Audio / Spotify / Custom Source / External SMTC
+            let be_row2: [PlaybackBackend; 5] = [
                 PlaybackBackend::Local,
                 PlaybackBackend::Bilibili,
                 PlaybackBackend::Spotify,
+                PlaybackBackend::CustomSource,
                 PlaybackBackend::ExternalSmtc,
             ];
-            let row2_items: [(&str, bool, UiAction); 4] = std::array::from_fn(|i| {
+            let row2_items: [(&str, bool, UiAction); 5] = std::array::from_fn(|i| {
                 let be = be_row2[i];
                 (
                     be.short_label(),
@@ -1044,7 +1143,7 @@ impl AppUi {
                 r,
                 RectF::new(cx + 16.0, cy + 52.0, cw - 32.0, 36.0),
                 row2_items,
-                12.2,
+                11.8,
                 false,
             );
 
@@ -1732,13 +1831,17 @@ impl AppUi {
     #[inline]
     pub(in crate::app_ui) fn draw_settings_custom_sources_hook(
         &mut self,
-        _r: &mut D2DRenderer,
-        _cx: f32,
+        r: &mut D2DRenderer,
+        cx: f32,
         y: f32,
-        _cw: f32,
-        _view_h: f32,
+        cw: f32,
+        view_h: f32,
     ) -> f32 {
-        y
+        if self.settings.playback_backend != PlaybackBackend::CustomSource {
+            self.draw_custom_sources_section(r, cx, y, cw, view_h)
+        } else {
+            y
+        }
     }
 
     /// Dedicated merge anchor height inside `Appearance` sub-page for FrostedGlass Opacity (`glass-motion` branch).

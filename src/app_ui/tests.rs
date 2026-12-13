@@ -14914,15 +14914,12 @@ fn frosted_glass_opacity_serde_clamp_actions_and_slider_hit_region() {
     renderer.resize(1280, 820, 1.0);
     ui.route = PageRoute::Settings;
     ui.route_trans = 1.0;
+    ui.settings_nav
+        .open_subpage_instant(settings_nav::SettingsSectionId::Appearance);
     ui.settings.set_surface_style(UiSurfaceStyle::FrostedGlass);
-    // Scroll to Appearance section so Row 2 + FrostedGlass opacity slider are in viewport
-    ui.scroll_y = 0.0;
-    ui.scroll_target_y = 0.0;
-    ui.step_and_render_ex(&mut renderer, 0.016, false);
-    let app_off = ui.settings_nav.section_offsets_y
-        [settings_nav::SettingsSectionId::Appearance.index()];
-    ui.scroll_y = (app_off + 240.0).max(0.0);
-    ui.scroll_target_y = ui.scroll_y;
+    // Scroll inside Appearance sub-page so Surface Style + FrostedGlass opacity slider are in viewport
+    ui.scroll_y = 220.0;
+    ui.scroll_target_y = 220.0;
     ui.step_and_render_ex(&mut renderer, 0.016, false);
     assert!(
         ui.hit_regions
@@ -15787,16 +15784,13 @@ fn album_open_and_close_backdrop_zorder_and_proof_shots() {
         ui.album_bg_expand_spring.snap(0.0);
         ui.route = PageRoute::Settings;
         ui.route_trans = 1.0;
+        ui.settings_nav
+            .open_subpage_instant(settings_nav::SettingsSectionId::Appearance);
         ui.settings.set_surface_style(UiSurfaceStyle::FrostedGlass);
         ui.settings.frosted_glass_opacity = 0.62;
-        ui.scroll_y = 0.0;
-        ui.scroll_target_y = 0.0;
+        ui.scroll_y = 220.0;
+        ui.scroll_target_y = 220.0;
         ui.settings.theme_mode = AppThemeMode::Dark;
-        ui.step_and_render_ex(&mut renderer, 0.016, false);
-        let app_off = ui.settings_nav.section_offsets_y
-            [settings_nav::SettingsSectionId::Appearance.index()];
-        ui.scroll_y = (app_off + 240.0).max(0.0);
-        ui.scroll_target_y = ui.scroll_y;
         for _ in 0..48 {
             ui.step_and_render_ex(&mut renderer, 0.016, false);
         }
@@ -15863,8 +15857,8 @@ fn settings_two_level_home_and_subpages_real_d2d_zero_errors() {
             .iter()
             .filter(|hr| matches!(hr.action, UiAction::SetPlaybackBackend(_)))
             .count()
-            == 8,
-        "Settings Home must expose all 8 playback backend switcher segments"
+            == 9,
+        "Settings Home must expose all 9 playback backend switcher segments"
     );
     for sec in SettingsSectionId::ALL {
         assert!(
