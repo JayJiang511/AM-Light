@@ -296,6 +296,7 @@ impl AppUi {
             .as_ref()
             .is_some_and(lyrics::has_redundant_trad_zh_translation);
         self.current_lyrics = lyrics_opt;
+        self.current_lyrics_rev = self.current_lyrics_rev.wrapping_add(1);
     }
 
     pub(in crate::app_ui) fn dispatch_lyrics_fetch(

@@ -3856,6 +3856,120 @@ static EXACT_TABLE: Lazy<HashMap<&'static str, [&'static str; 4]>> = Lazy::new(|
             "繁体字歌詞の翻訳を自動で隠す",
             "번체 중국어 가사 번역 자동 숨기기"
         ]),
+        ("桌面悬浮歌词", [
+            "桌面懸浮歌詞",
+            "Desktop Floating Lyrics",
+            "デスクトップ歌詞",
+            "데스크톱 플로팅 가사"
+        ]),
+        ("解锁桌面歌词", [
+            "解鎖桌面歌詞",
+            "Unlock Desktop Lyrics",
+            "デスクトップ歌詞のロックを解除",
+            "데스크톱 가사 잠금 해제"
+        ]),
+        ("锁定桌面歌词（鼠标穿透）", [
+            "鎖定桌面歌詞（滑鼠穿透）",
+            "Lock Desktop Lyrics (Click-Through)",
+            "デスクトップ歌詞をロック（クリック透過）",
+            "데스크톱 가사 잠금 (클릭 통과)"
+        ]),
+        ("桌面歌词字号", [
+            "桌面歌詞字級",
+            "Desktop Lyrics Font Size",
+            "デスクトップ歌詞の文字サイズ",
+            "데스크톱 가사 글꼴 크기"
+        ]),
+        ("重置桌面歌词位置", [
+            "重設桌面歌詞位置",
+            "Reset Desktop Lyrics Position",
+            "デスクトップ歌詞の位置をリセット",
+            "데스크톱 가사 위치 초기화"
+        ]),
+        ("默认位置", [
+            "預設位置",
+            "Default",
+            "既定の位置",
+            "기본 위치"
+        ]),
+        ("独立置顶悬浮窗，支持自由拖动与逐字高亮", [
+            "獨立置頂懸浮視窗，支援自由拖動與逐字高亮",
+            "Always-on-top overlay with free dragging and word-by-word highlight",
+            "最前面の独立ウィンドウで自由移動と単語ハイライトに対応",
+            "자유 드래그와 단어별 하이라이트를 지원하는 항상 위 오버레이"
+        ]),
+        ("开启后鼠标点击穿透歌词窗，可在此或托盘解锁", [
+            "開啟後滑鼠點擊穿透歌詞視窗，可在此或系統匣解鎖",
+            "Clicks pass through the overlay; unlock here or from the system tray",
+            "有効時はクリックが透過されます（ここかトレイから解除可能）",
+            "켜면 마우스 클릭이 통과되며 여기나 트레이에서 잠금 해제할 수 있습니다"
+        ]),
+        ("已锁定（鼠标穿透）", [
+            "已鎖定（滑鼠穿透）",
+            "Locked (Click-Through)",
+            "ロック中（クリック透過）",
+            "잠금됨 (클릭 통과)"
+        ]),
+        ("独立悬浮歌词窗", [
+            "獨立懸浮歌詞視窗",
+            "Floating Overlay Active",
+            "フローティング表示中",
+            "플로팅 오버레이 활성화됨"
+        ]),
+        ("解锁", [
+            "解鎖",
+            "Unlock",
+            "解除",
+            "해제"
+        ]),
+        ("词", [
+            "詞",
+            "Ly",
+            "詞",
+            "가"
+        ]),
+        ("AM Light 桌面歌词", [
+            "AM Light 桌面歌詞",
+            "AM Light Desktop Lyrics",
+            "AM Light デスクトップ歌詞",
+            "AM Light 데스크톱 가사"
+        ]),
+        ("已开启桌面悬浮歌词", [
+            "已開啟桌面懸浮歌詞",
+            "Desktop floating lyrics enabled",
+            "デスクトップ歌詞を有効にしました",
+            "데스크톱 플로팅 가사를 켰습니다"
+        ]),
+        ("已开启桌面悬浮歌词（当前已锁定，可在托盘或设置中解锁）", [
+            "已開啟桌面懸浮歌詞（目前已鎖定，可在系統匣或設定中解鎖）",
+            "Desktop lyrics enabled (locked; unlock in tray or Settings)",
+            "デスクトップ歌詞を有効にしました（ロック中・トレイや設定から解除可能）",
+            "데스크톱 가사를 켰습니다 (잠금 상태, 트레이 또는 설정에서 해제 가능)"
+        ]),
+        ("已关闭桌面悬浮歌词", [
+            "已關閉桌面懸浮歌詞",
+            "Desktop floating lyrics disabled",
+            "デスクトップ歌詞を無効にしました",
+            "데스크톱 플로팅 가사를 껐습니다"
+        ]),
+        ("桌面歌词已锁定（鼠标穿透，可在主界面、托盘或设置中解锁）", [
+            "桌面歌詞已鎖定（滑鼠穿透，可在主介面、系統匣或設定中解鎖）",
+            "Desktop lyrics locked (click-through; unlock in UI, tray, or Settings)",
+            "デスクトップ歌詞をロックしました（メイン画面・トレイ・設定から解除可能）",
+            "데스크톱 가사가 잠겼습니다 (메인 UI, 트레이 또는 설정에서 해제 가능)"
+        ]),
+        ("已解锁桌面歌词", [
+            "已解鎖桌面歌詞",
+            "Desktop lyrics unlocked",
+            "デスクトップ歌詞のロックを解除しました",
+            "데스크톱 가사 잠금을 해제했습니다"
+        ]),
+        ("已重置桌面歌词位置", [
+            "已重設桌面歌詞位置",
+            "Desktop lyrics position reset",
+            "デスクトップ歌詞の位置をリセットしました",
+            "데스크톱 가사 위치를 초기화했습니다"
+        ]),
     ];
 
     let mut map = HashMap::with_capacity(entries.len() * 2);
@@ -6419,6 +6533,47 @@ mod tests {
                 } else if key == "正常" && lang == ResolvedLang::Ja {
                     assert_eq!(tr.as_ref(), "正常");
                 } else {
+                    assert_ne!(
+                        tr.as_ref(),
+                        key,
+                        "missing translation for '{key}' in {lang:?}"
+                    );
+                }
+            }
+            let en = translate_ui_text_for(key, ResolvedLang::En);
+            assert!(!contains_cjk(&en), "English translation contains CJK: {en}");
+        }
+    }
+
+    #[test]
+    fn desktop_lyrics_strings_translate_in_all_five_locales() {
+        let keys = [
+            "桌面悬浮歌词",
+            "解锁桌面歌词",
+            "锁定桌面歌词（鼠标穿透）",
+            "桌面歌词字号",
+            "重置桌面歌词位置",
+            "默认位置",
+            "独立置顶悬浮窗，支持自由拖动与逐字高亮",
+            "开启后鼠标点击穿透歌词窗，可在此或托盘解锁",
+            "已锁定（鼠标穿透）",
+            "独立悬浮歌词窗",
+            "解锁",
+            "词",
+            "AM Light 桌面歌词",
+            "已开启桌面悬浮歌词",
+            "已开启桌面悬浮歌词（当前已锁定，可在托盘或设置中解锁）",
+            "已关闭桌面悬浮歌词",
+            "桌面歌词已锁定（鼠标穿透，可在主界面、托盘或设置中解锁）",
+            "已解锁桌面歌词",
+            "已重置桌面歌词位置",
+        ];
+        for key in keys {
+            assert_eq!(translate_ui_text_for(key, ResolvedLang::ZhCn), key);
+            for lang in [ResolvedLang::ZhTw, ResolvedLang::En, ResolvedLang::Ja, ResolvedLang::Ko] {
+                let tr = translate_ui_text_for(key, lang);
+                assert!(!tr.is_empty(), "empty translation for '{key}' in {lang:?}");
+                if lang != ResolvedLang::ZhTw {
                     assert_ne!(
                         tr.as_ref(),
                         key,

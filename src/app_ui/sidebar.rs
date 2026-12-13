@@ -3533,7 +3533,7 @@ impl AppUi {
         } else {
             0.0
         };
-        let right_cluster_start = pill.right() - 122.0;
+        let right_cluster_start = pill.right() - 158.0;
         let meta_right_limit = if sleep_badge_w > 0.0 {
             right_cluster_start - sleep_badge_w - 10.0
         } else {
@@ -3694,22 +3694,40 @@ impl AppUi {
             });
         }
 
-        // Right Cluster: `•••` (Volume/Output/Sleep Timer), `LyricsBubble` (LyricsBlossom), `QueueList` (Up Next)
-        for (i, (ic, active, act)) in [
-            (SfIcon::MoreDots, self.show_more_popover, UiAction::ToggleMorePopover),
-            (SfIcon::LyricsBubble, self.show_lyrics_overlay, UiAction::ToggleLyricsOverlay),
-            (SfIcon::QueueList, self.show_queue_popover, UiAction::ToggleQueuePopover),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let bx = right_cluster_start + (i as f32) * 36.0;
-            let br = RectF::new(bx, cy - 16.0, 32.0, 32.0);
-            if i == 0 {
-                self.more_popover_anchor = br;
-            } else if i == 2 {
-                self.queue_popover_anchor = br;
-            }
+        // Right Cluster: `•••` (Volume/Output/Sleep Timer), `词` (Desktop Lyrics), `LyricsBubble`, `QueueList` (Up Next)
+        let more_br = RectF::new(right_cluster_start, cy - 16.0, 32.0, 32.0);
+        self.more_popover_anchor = more_br;
+        let dl_br = RectF::new(right_cluster_start + 36.0, cy - 16.0, 32.0, 32.0);
+        let lyr_br = RectF::new(right_cluster_start + 72.0, cy - 16.0, 32.0, 32.0);
+        let queue_br = RectF::new(right_cluster_start + 108.0, cy - 16.0, 32.0, 32.0);
+        self.queue_popover_anchor = queue_br;
+
+        for (br, ic_opt, active, act) in [
+            (
+                more_br,
+                Some(SfIcon::MoreDots),
+                self.show_more_popover,
+                UiAction::ToggleMorePopover,
+            ),
+            (
+                dl_br,
+                None,
+                self.settings.desktop_lyrics_enabled,
+                UiAction::ToggleDesktopLyrics,
+            ),
+            (
+                lyr_br,
+                Some(SfIcon::LyricsBubble),
+                self.show_lyrics_overlay,
+                UiAction::ToggleLyricsOverlay,
+            ),
+            (
+                queue_br,
+                Some(SfIcon::QueueList),
+                self.show_queue_popover,
+                UiAction::ToggleQueuePopover,
+            ),
+        ] {
             let bhov = br.contains(self.mouse_pos.0, self.mouse_pos.1);
             if active || bhov {
                 r.draw_liquid_glass_button(
@@ -3726,15 +3744,24 @@ impl AppUi {
                     self.glass_off(),
                 );
             }
-            r.draw_icon(
-                ic,
-                br.inset(7.0, 7.0),
-                if active {
-                    Color::rgb(255, 255, 255)
-                } else {
-                    Theme::text_primary()
-                },
-            );
+            let fg = if active {
+                Color::rgb(255, 255, 255)
+            } else {
+                Theme::text_primary()
+            };
+            if let Some(ic) = ic_opt {
+                r.draw_icon(ic, br.inset(7.0, 7.0), fg);
+            } else {
+                r.draw_text("词", br, 13.5, 700, fg, TextAlign::Center, true, false);
+                if active && self.settings.desktop_lyrics_locked {
+                    r.fill_circle(
+                        br.right() - 5.5,
+                        br.y + 5.5,
+                        3.0,
+                        Color::rgb(255, 159, 10),
+                    );
+                }
+            }
             self.hit_regions.push(HitRegion {
                 rect: br,
                 action: act,

@@ -2992,6 +2992,8 @@ impl AppUi {
             changed = true;
         }
 
+        self.sync_desktop_lyrics();
+
         changed
     }
 

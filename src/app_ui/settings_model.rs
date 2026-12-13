@@ -209,6 +209,14 @@ pub(in crate::app_ui) fn default_am_exclusive_hardware_buffer_ms() -> u32 {
     crate::am_exclusive::DEFAULT_HARDWARE_BUFFER_MS
 }
 
+pub(in crate::app_ui) fn default_desktop_lyrics_font_size() -> f32 {
+    crate::desktop_lyrics::FONT_SIZE_DEFAULT
+}
+
+pub(in crate::app_ui) fn default_desktop_lyrics_opacity() -> f32 {
+    crate::desktop_lyrics::OPACITY_DEFAULT
+}
+
 /// Modifier bitflags matching Win32 `RegisterHotKey` (`MOD_ALT`, `MOD_CONTROL`, `MOD_SHIFT`, `MOD_WIN`).
 pub const HOTKEY_MOD_ALT: u32 = 0x0001;
 pub const HOTKEY_MOD_CONTROL: u32 = 0x0002;
@@ -768,6 +776,24 @@ pub struct AppSettings {
     /// System-wide global Previous Track hotkey binding (default `Ctrl + Alt + ←`).
     #[serde(default = "default_global_hotkey_prev")]
     pub global_hotkey_prev: GlobalHotkeyBinding,
+    /// Enable independent always-on-top floating desktop lyrics overlay window.
+    #[serde(default)]
+    pub desktop_lyrics_enabled: bool,
+    /// Lock desktop lyrics overlay in click-through (`WS_EX_TRANSPARENT`) mode.
+    #[serde(default)]
+    pub desktop_lyrics_locked: bool,
+    /// Last persisted screen position `[x, y]` of the desktop lyrics overlay (`None` = default bottom-center).
+    #[serde(default)]
+    pub desktop_lyrics_pos: Option<[i32; 2]>,
+    /// Desktop lyrics primary font size in DIPs (`18.0..=48.0`, default `28.0`).
+    #[serde(default = "default_desktop_lyrics_font_size")]
+    pub desktop_lyrics_font_size: f32,
+    /// Desktop lyrics text opacity (`0.35..=1.0`, default `0.95`).
+    #[serde(default = "default_desktop_lyrics_opacity")]
+    pub desktop_lyrics_opacity: f32,
+    /// Show translation line (when available) on desktop lyrics overlay (default `true`).
+    #[serde(default = "default_true")]
+    pub desktop_lyrics_show_translation: bool,
 }
 
 impl serde::Serialize for AppSettings {
@@ -788,6 +814,9 @@ impl<'de> serde::Deserialize<'de> for AppSettings {
             // `lyrics_auto_emphasis: true` before the effect chips were split.
             s.lyrics_auto_emphasis_fx = LyricsEmphasisEffectConfig::all_on();
         }
+        s.desktop_lyrics_font_size =
+            crate::desktop_lyrics::clamp_font_size(s.desktop_lyrics_font_size);
+        s.desktop_lyrics_opacity = crate::desktop_lyrics::clamp_opacity(s.desktop_lyrics_opacity);
         Ok(s)
     }
 }
@@ -902,6 +931,12 @@ impl Default for AppSettings {
             global_hotkey_play_pause: default_global_hotkey_play_pause(),
             global_hotkey_next: default_global_hotkey_next(),
             global_hotkey_prev: default_global_hotkey_prev(),
+            desktop_lyrics_enabled: false,
+            desktop_lyrics_locked: false,
+            desktop_lyrics_pos: None,
+            desktop_lyrics_font_size: default_desktop_lyrics_font_size(),
+            desktop_lyrics_opacity: default_desktop_lyrics_opacity(),
+            desktop_lyrics_show_translation: true,
         }
     }
 }

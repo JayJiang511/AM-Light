@@ -747,6 +747,8 @@ impl AppUi {
             }
         }
 
+        self.sync_desktop_lyrics();
+
         // Critically-damped 2nd-order smooth inertial scroll for main content, sidebar, queue popover & Listen Together modal
         if self.settings.reduce_motion {
             self.scroll_y = self.scroll_target_y;

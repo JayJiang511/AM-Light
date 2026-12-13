@@ -331,8 +331,10 @@ impl AppUi {
             immersive_viz_hud_alpha: 1.0,
             latest_viz_snap: LiveVisualizerSnapshot::default(),
             lyrics_view,
+            desktop_lyrics: crate::desktop_lyrics::DesktopLyricsBridge::default(),
             current_lyrics_key: String::new(),
             current_lyrics: None,
+            current_lyrics_rev: 0,
             lyrics_loading: false,
             auth_result: None,
             official_account,
@@ -803,6 +805,7 @@ impl AppUi {
         if !self.settings.local_sources.is_empty() {
             self.scan_local_library(false);
         }
+        self.sync_desktop_lyrics();
     }
 
     #[inline]
@@ -2423,6 +2426,8 @@ impl AppUi {
         self.shuffle_on.hash(&mut h);
         self.repeat_on.hash(&mut h);
         self.repeat_mode.to_u8().hash(&mut h);
+        self.settings.desktop_lyrics_enabled.hash(&mut h);
+        self.settings.desktop_lyrics_locked.hash(&mut h);
         self.settings.lyrics_aurora_pipeline.hash(&mut h);
         self.search_focused.hash(&mut h);
         self.search_query.hash(&mut h);
@@ -2873,6 +2878,12 @@ impl AppUi {
                 self.settings.lyrics_blur_downsample.hash(&mut ch);
                 self.settings.lyrics_show_translation.hash(&mut ch);
                 self.settings.lyrics_auto_hide_trad_zh_translation.hash(&mut ch);
+                self.settings.desktop_lyrics_enabled.hash(&mut ch);
+                self.settings.desktop_lyrics_locked.hash(&mut ch);
+                self.settings.desktop_lyrics_font_size.to_bits().hash(&mut ch);
+                self.settings.desktop_lyrics_opacity.to_bits().hash(&mut ch);
+                self.settings.desktop_lyrics_show_translation.hash(&mut ch);
+                self.settings.desktop_lyrics_pos.hash(&mut ch);
                 self.show_advanced_spatial.hash(&mut ch);
                 self.nas_editor.open.hash(&mut ch);
                 self.token_box_focused.hash(&mut ch);

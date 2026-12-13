@@ -3983,7 +3983,9 @@ impl AppUi {
             } else {
                 0.0
             };
-            let card_h = 48.0 * 4.0 + 56.0 + 48.0 * 2.0 + typo_expanded_h + motion_expanded_h;
+            let desktop_lyrics_h = 54.0 * 2.0 + 48.0 * 2.0;
+            let card_h =
+                desktop_lyrics_h + 48.0 * 4.0 + 56.0 + 48.0 * 2.0 + typo_expanded_h + motion_expanded_h;
             let foot_h = 44.0f32;
             let sec_h = 27.0 + card_h + 6.0 + foot_h + 14.0;
             if y + sec_h >= -60.0 && y <= view_h + 60.0 {
@@ -3992,7 +3994,100 @@ impl AppUi {
                 Self::draw_ipad_card_box(r, card, false);
                 let mut ry = cy;
 
+                // Desktop Lyrics Overlay: Enable toggle
+                self.draw_ipad_toggle_row(
+                    r,
+                    RectF::new(cx, ry, cw, 54.0),
+                    SettingsToggleId::LyricsDesktopOverlay,
+                    "桌面悬浮歌词",
+                    "独立置顶悬浮窗，支持自由拖动与逐字高亮",
+                    self.settings.desktop_lyrics_enabled,
+                    UiAction::ToggleDesktopLyrics,
+                );
+                ry += 54.0;
+
+                // Desktop Lyrics Overlay: Click-through Lock toggle
+                Self::draw_ipad_divider(r, cx, cw, ry);
+                self.draw_ipad_toggle_row(
+                    r,
+                    RectF::new(cx, ry, cw, 54.0),
+                    SettingsToggleId::LyricsDesktopLocked,
+                    "锁定桌面歌词（鼠标穿透）",
+                    "开启后鼠标点击穿透歌词窗，可在此或托盘解锁",
+                    self.settings.desktop_lyrics_locked,
+                    UiAction::ToggleDesktopLyricsLocked,
+                );
+                ry += 54.0;
+
+                // Desktop Lyrics Overlay: Font Size stepper (`18..=48 px`)
+                Self::draw_ipad_divider(r, cx, cw, ry);
+                let dl_font =
+                    crate::desktop_lyrics::clamp_font_size(self.settings.desktop_lyrics_font_size);
+                r.draw_text(
+                    "桌面歌词字号",
+                    RectF::new(cx + 18.0, ry, (cw - 200.0).max(120.0), 48.0),
+                    14.2,
+                    400,
+                    Theme::text_primary(),
+                    TextAlign::Left,
+                    true,
+                    false,
+                );
+                let dl_inc_r = RectF::new(cx + cw - 18.0 - 30.0, ry + 11.0, 30.0, 26.0);
+                let dl_val_r = RectF::new(dl_inc_r.x - 62.0, ry + 11.0, 56.0, 26.0);
+                let dl_dec_r = RectF::new(dl_val_r.x - 36.0, ry + 11.0, 30.0, 26.0);
+                self.draw_ipad_pill_btn(
+                    r,
+                    dl_dec_r,
+                    "-",
+                    None,
+                    false,
+                    Some(UiAction::SetDesktopLyricsFontSize(
+                        (dl_font - crate::desktop_lyrics::FONT_SIZE_STEP)
+                            .max(crate::desktop_lyrics::FONT_SIZE_MIN),
+                    )),
+                );
+                r.draw_mono_text(
+                    &format!("{} px", dl_font.round() as u32),
+                    dl_val_r,
+                    12.6,
+                    500,
+                    Theme::ink(0.76),
+                    TextAlign::Center,
+                    true,
+                );
+                self.draw_ipad_pill_btn(
+                    r,
+                    dl_inc_r,
+                    "+",
+                    None,
+                    false,
+                    Some(UiAction::SetDesktopLyricsFontSize(
+                        (dl_font + crate::desktop_lyrics::FONT_SIZE_STEP)
+                            .min(crate::desktop_lyrics::FONT_SIZE_MAX),
+                    )),
+                );
+                ry += 48.0;
+
+                // Desktop Lyrics Overlay: Reset saved screen position
+                Self::draw_ipad_divider(r, cx, cw, ry);
+                let dl_pos_lbl = match self.settings.desktop_lyrics_pos {
+                    Some([px, py]) => format!("{px}, {py}"),
+                    None => i18n::translate_ui_text("默认位置").into_owned(),
+                };
+                self.draw_ipad_action_link_row(
+                    r,
+                    RectF::new(cx, ry, cw, 48.0),
+                    "重置桌面歌词位置",
+                    &dl_pos_lbl,
+                    ios_blue,
+                    false,
+                    Some(UiAction::ResetDesktopLyricsPos),
+                );
+                ry += 48.0;
+
                 // Row 1: Immersive mode toggle (always visible)
+                Self::draw_ipad_divider(r, cx, cw, ry);
                 self.draw_ipad_toggle_row(
                     r,
                     RectF::new(cx, ry, cw, 48.0),

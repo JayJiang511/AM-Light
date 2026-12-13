@@ -3045,6 +3045,73 @@ impl AppUi {
                     false,
                 );
             }
+            UiAction::ToggleDesktopLyrics => {
+                self.settings.desktop_lyrics_enabled = !self.settings.desktop_lyrics_enabled;
+                self.context_menu = None;
+                if self.wake_hwnd != 0 {
+                    self.save_settings();
+                }
+                self.sync_desktop_lyrics();
+                let msg = if self.settings.desktop_lyrics_enabled {
+                    if self.settings.desktop_lyrics_locked {
+                        "已开启桌面悬浮歌词（当前已锁定，可在托盘或设置中解锁）"
+                    } else {
+                        "已开启桌面悬浮歌词"
+                    }
+                } else {
+                    "已关闭桌面悬浮歌词"
+                };
+                self.set_banner(msg.to_string(), false);
+            }
+            UiAction::ToggleDesktopLyricsLocked => {
+                let next = !self.settings.desktop_lyrics_locked;
+                self.execute_action(UiAction::SetDesktopLyricsLocked(next));
+            }
+            UiAction::SetDesktopLyricsLocked(locked) => {
+                if self.settings.desktop_lyrics_locked != locked {
+                    self.settings.desktop_lyrics_locked = locked;
+                    if self.wake_hwnd != 0 {
+                        self.save_settings();
+                    }
+                }
+                self.context_menu = None;
+                self.sync_desktop_lyrics();
+                self.set_banner(
+                    if locked {
+                        "桌面歌词已锁定（鼠标穿透，可在主界面、托盘或设置中解锁）".to_string()
+                    } else {
+                        "已解锁桌面歌词".to_string()
+                    },
+                    false,
+                );
+            }
+            UiAction::SetDesktopLyricsFontSize(size) => {
+                let clamped = crate::desktop_lyrics::clamp_font_size(size);
+                if (self.settings.desktop_lyrics_font_size - clamped).abs() > 0.01 {
+                    self.settings.desktop_lyrics_font_size = clamped;
+                    if self.wake_hwnd != 0 {
+                        self.save_settings();
+                    }
+                    self.sync_desktop_lyrics();
+                }
+            }
+            UiAction::ResetDesktopLyricsPos => {
+                self.settings.desktop_lyrics_pos = None;
+                self.desktop_lyrics.bump_pos_epoch();
+                if self.wake_hwnd != 0 {
+                    self.save_settings();
+                }
+                self.sync_desktop_lyrics();
+                self.set_banner("已重置桌面歌词位置".to_string(), false);
+            }
+            UiAction::ToggleDesktopLyricsShowTranslation => {
+                self.settings.desktop_lyrics_show_translation =
+                    !self.settings.desktop_lyrics_show_translation;
+                if self.wake_hwnd != 0 {
+                    self.save_settings();
+                }
+                self.sync_desktop_lyrics();
+            }
             UiAction::SetAppLanguage(lang) => {
                 self.settings.language = lang;
                 i18n::set_active_language(lang);

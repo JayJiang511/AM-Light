@@ -11551,3 +11551,230 @@ fn comments_modal_offscreen_d2d_visual_proof_zero_errors() {
     drop(renderer);
     destroy_offscreen_test_window(hwnd, com_init);
 }
+
+#[test]
+fn desktop_lyrics_settings_serde_backward_compat_and_clamp() {
+    let legacy_json = r#"{"storefront":"cn","language":"ZhCn"}"#;
+    let parsed: AppSettings =
+        serde_json::from_str(legacy_json).expect("legacy settings_v2.json without desktop_lyrics");
+    assert!(!parsed.desktop_lyrics_enabled);
+    assert!(!parsed.desktop_lyrics_locked);
+    assert_eq!(parsed.desktop_lyrics_pos, None);
+    assert_eq!(
+        parsed.desktop_lyrics_font_size,
+        crate::desktop_lyrics::FONT_SIZE_DEFAULT
+    );
+    assert_eq!(
+        parsed.desktop_lyrics_opacity,
+        crate::desktop_lyrics::OPACITY_DEFAULT
+    );
+    assert!(parsed.desktop_lyrics_show_translation);
+
+    let oob_json = r#"{"desktop_lyrics_font_size":120.0,"desktop_lyrics_opacity":0.05}"#;
+    let clamped: AppSettings =
+        serde_json::from_str(oob_json).expect("out-of-range desktop lyrics values clamp cleanly");
+    assert_eq!(
+        clamped.desktop_lyrics_font_size,
+        crate::desktop_lyrics::FONT_SIZE_MAX
+    );
+    assert_eq!(
+        clamped.desktop_lyrics_opacity,
+        crate::desktop_lyrics::OPACITY_MIN
+    );
+
+    let mut full = AppSettings::default();
+    full.desktop_lyrics_enabled = true;
+    full.desktop_lyrics_locked = true;
+    full.desktop_lyrics_pos = Some([-640, 820]);
+    full.desktop_lyrics_font_size = 34.0;
+    full.desktop_lyrics_opacity = 0.85;
+    full.desktop_lyrics_show_translation = false;
+    let json = serde_json::to_string(&full).expect("serialize AppSettings");
+    let rt: AppSettings = serde_json::from_str(&json).expect("deserialize AppSettings");
+    assert!(rt.desktop_lyrics_enabled);
+    assert!(rt.desktop_lyrics_locked);
+    assert_eq!(rt.desktop_lyrics_pos, Some([-640, 820]));
+    assert_eq!(rt.desktop_lyrics_font_size, 34.0);
+    assert_eq!(rt.desktop_lyrics_opacity, 0.85);
+    assert!(!rt.desktop_lyrics_show_translation);
+}
+
+#[test]
+fn desktop_lyrics_actions_commands_and_bridge_sync() {
+    use crate::desktop_lyrics::{pack_screen_pos, DesktopLyricsCommand};
+
+    let mut ui = AppUi::new(0);
+    assert!(!ui.settings.desktop_lyrics_enabled);
+    assert!(!ui.sync_desktop_lyrics(), "disabled must do zero work");
+    assert_eq!(ui.desktop_lyrics.push_count(), 0);
+
+    ui.smtc.title = "Night Glow".to_string();
+    ui.smtc.artist = "Tanya Chua".to_string();
+    ui.smtc.status = "Playing".to_string();
+    ui.smtc_anchor_calibrated = true;
+    ui.playhead_anchor_sec = 12.0;
+    ui.playhead_anchor_inst = Instant::now();
+
+    ui.execute_action(UiAction::ToggleDesktopLyrics);
+    assert!(ui.settings.desktop_lyrics_enabled);
+    assert!(!ui.desktop_lyrics.is_window_running(), "wake_hwnd == 0 never spawns live window");
+    let p1 = ui.desktop_lyrics.push_count();
+    assert_eq!(p1, 1);
+    assert!(!ui.sync_desktop_lyrics(), "static sync must skip redundant push");
+    assert_eq!(ui.desktop_lyrics.push_count(), p1);
+
+    let lrc = lyrics::parse_lrc_lyrics("[00:10.00]First line\n[00:15.00]Second line", None, "test");
+    ui.attach_current_lyrics(lrc);
+    assert!(ui.sync_desktop_lyrics(), "new lyrics must push once");
+    assert!(!ui.sync_desktop_lyrics(), "subsequent unchanged sync skips");
+
+    ui.handle_desktop_lyrics_command(DesktopLyricsCommand::FontUp, 0);
+    assert_eq!(ui.settings.desktop_lyrics_font_size, 30.0);
+    ui.handle_desktop_lyrics_command(DesktopLyricsCommand::FontDown, 0);
+    assert_eq!(ui.settings.desktop_lyrics_font_size, 28.0);
+
+    ui.handle_desktop_lyrics_command(DesktopLyricsCommand::Lock, 0);
+    assert!(ui.settings.desktop_lyrics_locked);
+    ui.execute_action(UiAction::SetDesktopLyricsLocked(false));
+    assert!(!ui.settings.desktop_lyrics_locked);
+
+    let before_move = ui.desktop_lyrics.push_count();
+    let moved_lp = pack_screen_pos([-120, 740]);
+    ui.handle_desktop_lyrics_command(DesktopLyricsCommand::Moved, moved_lp);
+    assert_eq!(ui.settings.desktop_lyrics_pos, Some([-120, 740]));
+    assert_eq!(
+        ui.desktop_lyrics.push_count(),
+        before_move,
+        "overlay drag commit must record position without echoing a snapshot back"
+    );
+
+    ui.execute_action(UiAction::ResetDesktopLyricsPos);
+    assert_eq!(ui.settings.desktop_lyrics_pos, None);
+    assert!(ui.desktop_lyrics.push_count() > before_move);
+
+    ui.handle_desktop_lyrics_command(DesktopLyricsCommand::Close, 0);
+    assert!(!ui.settings.desktop_lyrics_enabled);
+    assert!(ui.desktop_lyrics.last_pushed().is_none());
+}
+
+#[test]
+fn desktop_lyrics_settings_toggles_unique_and_entry_points_real_d2d_proof() {
+    use super::settings_widgets::SettingsToggleId;
+    use windows::core::w;
+
+    let (hwnd, com_init, mut renderer) =
+        create_offscreen_test_renderer(w!("AMLightDesktopLyricsUiProof"));
+    renderer.resize(1280, 820, 1.0);
+
+    let mut ui = AppUi::new(0);
+    ui.settings.reduce_motion = false;
+    ui.settings.desktop_lyrics_enabled = true;
+    ui.settings.desktop_lyrics_locked = true;
+    ui.settings.desktop_lyrics_pos = Some([420, 900]);
+    ui.settings.desktop_lyrics_font_size = 30.0;
+    ui.smtc.title = "In the Stars".to_string();
+    ui.smtc.artist = "Benson Boone".to_string();
+    ui.smtc.status = "Playing".to_string();
+
+    // 1. MiniPlayer `词` button + `•••` popover with Desktop Lyrics toggle & quick `解锁` pill
+    ui.route = PageRoute::Home;
+    ui.route_trans = 1.0;
+    ui.show_more_popover = true;
+    ui.more_popover_open_spring.snap(1.0);
+    ui.step_and_render_ex(&mut renderer, 0.016, false);
+
+    assert!(
+        ui.hit_regions
+            .iter()
+            .any(|hr| matches!(hr.action, UiAction::ToggleDesktopLyrics)),
+        "MiniPlayer / More popover must expose ToggleDesktopLyrics hit region"
+    );
+    assert!(
+        ui.hit_regions
+            .iter()
+            .any(|hr| matches!(hr.action, UiAction::SetDesktopLyricsLocked(false))),
+        "Locked desktop lyrics must expose quick Unlock hit region in More popover"
+    );
+
+    if let Some(dir) = std::env::var_os("AM_LIGHT_DESKTOP_LYRICS_PROOF_DIR") {
+        let p = std::path::PathBuf::from(dir).join("desktop_lyrics_mini_and_more_popover_1280x820.png");
+        renderer
+            .save_backbuffer_to_png(&p)
+            .expect("save mini + more popover PNG");
+    }
+
+    // 2. Settings -> Lyrics card: verify LyricsDesktopOverlay & LyricsDesktopLocked are distinct,
+    //    never collide in opposite polarities, settle to 0 idle CPU, and expose stepper + reset.
+    ui.show_more_popover = false;
+    ui.more_popover_open_spring.snap(0.0);
+    ui.route = PageRoute::Settings;
+    ui.settings_nav.mode = settings_nav::SettingsDockMode::Docked;
+    ui.settings_nav.dock_alpha_spring.snap(1.0);
+    ui.step_and_render_ex(&mut renderer, 0.016, false);
+
+    let lyr_y = ui.settings_nav.section_offsets_y[settings_nav::SettingsSectionId::Lyrics.index()];
+    ui.scroll_y = lyr_y.max(0.0);
+    ui.scroll_target_y = ui.scroll_y;
+
+    ui.settings.desktop_lyrics_enabled = true;
+    ui.settings.desktop_lyrics_locked = false;
+    for _ in 0..30 {
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+    }
+    assert!(!ui.has_settling_toggle, "Lyrics toggles must settle to 0 idle CPU");
+    assert_eq!(
+        ui.toggle_slide_anims
+            .get(&(SettingsToggleId::LyricsDesktopOverlay as u64))
+            .copied(),
+        Some(1.0)
+    );
+    assert_eq!(
+        ui.toggle_slide_anims
+            .get(&(SettingsToggleId::LyricsDesktopLocked as u64))
+            .copied(),
+        Some(0.0)
+    );
+    assert!(
+        ui.hit_regions
+            .iter()
+            .any(|hr| matches!(hr.action, UiAction::SetDesktopLyricsFontSize(_))),
+        "Settings Lyrics card must expose desktop lyrics font size stepper"
+    );
+    assert!(
+        ui.hit_regions
+            .iter()
+            .any(|hr| matches!(hr.action, UiAction::ResetDesktopLyricsPos)),
+        "Settings Lyrics card must expose ResetDesktopLyricsPos row"
+    );
+
+    if let Some(dir) = std::env::var_os("AM_LIGHT_DESKTOP_LYRICS_PROOF_DIR") {
+        let p = std::path::PathBuf::from(dir).join("desktop_lyrics_settings_lyrics_1280x820.png");
+        renderer
+            .save_backbuffer_to_png(&p)
+            .expect("save settings lyrics PNG");
+    }
+
+    // Flip polarities and verify zero oscillation / distinct keys
+    ui.settings.desktop_lyrics_enabled = false;
+    ui.settings.desktop_lyrics_locked = true;
+    for _ in 0..30 {
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+    }
+    assert!(!ui.has_settling_toggle);
+    assert_eq!(
+        ui.toggle_slide_anims
+            .get(&(SettingsToggleId::LyricsDesktopOverlay as u64))
+            .copied(),
+        Some(0.0)
+    );
+    assert_eq!(
+        ui.toggle_slide_anims
+            .get(&(SettingsToggleId::LyricsDesktopLocked as u64))
+            .copied(),
+        Some(1.0)
+    );
+    assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+
+    drop(renderer);
+    destroy_offscreen_test_window(hwnd, com_init);
+}

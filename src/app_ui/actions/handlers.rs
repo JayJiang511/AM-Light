@@ -2215,4 +2215,99 @@ impl AppUi {
     pub(in crate::app_ui) fn handle_comments_modal_action(&mut self, act: CommentsModalAction) {
         self.handle_comments_action(act);
     }
+
+    /// Pushes a deduplicated snapshot to the independent floating desktop lyrics overlay thread.
+    /// Zero work when disabled or unchanged.
+    pub fn sync_desktop_lyrics(&mut self) -> bool {
+        use crate::desktop_lyrics::{
+            clamp_font_size, clamp_opacity, DesktopLyricsInputs, DesktopLyricsStyle,
+        };
+
+        let is_buffering = self.playback_loading
+            || (!self.smtc_anchor_calibrated && self.playhead_anchor_sec <= 0.02);
+        let playing = self.smtc.status == "Playing" && !is_buffering;
+        let (anchor_sec, anchor_at) = if playing {
+            (self.playhead_anchor_sec, self.playhead_anchor_inst)
+        } else {
+            (self.smtc.position_sec.max(0.0), self.playhead_anchor_inst)
+        };
+        let acc = self.effective_playing_backend().accent_color();
+        let accent = [
+            (acc.r * 255.0).round().clamp(0.0, 255.0) as u8,
+            (acc.g * 255.0).round().clamp(0.0, 255.0) as u8,
+            (acc.b * 255.0).round().clamp(0.0, 255.0) as u8,
+        ];
+        let lyrics_key = match self.current_lyrics.as_ref() {
+            Some(l) => (self.current_lyrics_rev, l.lines.as_ptr() as usize, l.lines.len()),
+            None => (self.current_lyrics_rev, 0, 0),
+        };
+        let show_translation = self.settings.desktop_lyrics_show_translation
+            && !(self.settings.lyrics_auto_hide_trad_zh_translation
+                && self.lyrics_view.current_lyrics_is_redundant_trad_zh);
+
+        self.desktop_lyrics.sync(DesktopLyricsInputs {
+            enabled: self.settings.desktop_lyrics_enabled,
+            main_hwnd: self.wake_hwnd,
+            lyrics: self.current_lyrics.as_ref(),
+            lyrics_key,
+            title: &self.smtc.title,
+            artist: &self.smtc.artist,
+            playing,
+            anchor_sec,
+            anchor_at,
+            style: DesktopLyricsStyle {
+                font_size: clamp_font_size(self.settings.desktop_lyrics_font_size),
+                opacity: clamp_opacity(self.settings.desktop_lyrics_opacity),
+                show_translation,
+                locked: self.settings.desktop_lyrics_locked,
+                accent,
+            },
+            pos: self.settings.desktop_lyrics_pos,
+        })
+    }
+
+    /// Routes commands posted from the floating desktop lyrics overlay back into `AppUi`.
+    pub fn handle_desktop_lyrics_command(
+        &mut self,
+        cmd: crate::desktop_lyrics::DesktopLyricsCommand,
+        lparam: isize,
+    ) {
+        use crate::desktop_lyrics::{
+            clamp_font_size, unpack_screen_pos, DesktopLyricsCommand, FONT_SIZE_STEP,
+        };
+        match cmd {
+            DesktopLyricsCommand::Prev => self.execute_action(UiAction::PrevTrack),
+            DesktopLyricsCommand::PlayPause => self.execute_action(UiAction::TogglePlayPause),
+            DesktopLyricsCommand::Next => self.execute_action(UiAction::NextTrack),
+            DesktopLyricsCommand::FontDown => {
+                let next =
+                    clamp_font_size(self.settings.desktop_lyrics_font_size - FONT_SIZE_STEP);
+                self.execute_action(UiAction::SetDesktopLyricsFontSize(next));
+            }
+            DesktopLyricsCommand::FontUp => {
+                let next =
+                    clamp_font_size(self.settings.desktop_lyrics_font_size + FONT_SIZE_STEP);
+                self.execute_action(UiAction::SetDesktopLyricsFontSize(next));
+            }
+            DesktopLyricsCommand::Lock => {
+                self.execute_action(UiAction::SetDesktopLyricsLocked(true));
+            }
+            DesktopLyricsCommand::Close => {
+                if self.settings.desktop_lyrics_enabled {
+                    self.execute_action(UiAction::ToggleDesktopLyrics);
+                }
+            }
+            DesktopLyricsCommand::Moved => {
+                let pos = unpack_screen_pos(lparam);
+                if self.settings.desktop_lyrics_pos != Some(pos) {
+                    self.settings.desktop_lyrics_pos = Some(pos);
+                    self.desktop_lyrics.record_overlay_pos(pos);
+                    if self.wake_hwnd != 0 {
+                        self.save_settings();
+                    }
+                }
+            }
+        }
+        self.sync_desktop_lyrics();
+    }
 }

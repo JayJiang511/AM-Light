@@ -66,6 +66,8 @@ pub mod window_transition;
 
 #[cfg(all(feature = "full-app", target_os = "windows"))]
 pub mod app_ui;
+#[cfg(all(feature = "full-app", target_os = "windows"))]
+pub mod desktop_lyrics;
 #[cfg(target_os = "windows")]
 pub mod d2d_renderer;
 #[cfg(target_os = "windows")]
@@ -621,6 +623,7 @@ mod win_app {
     use crate::audio_viz::{self, WM_APP_AUDIO_WAKE};
     use crate::binaural_dsp;
     use crate::d2d_renderer::D2DRenderer;
+    use crate::desktop_lyrics::{DesktopLyricsCommand, WM_APP_DESKTOP_LYRICS_CMD};
     use crate::watchdog::{self, UiStage};
     use crate::win_compat::{
         self, HotkeyRepeatDebouncer, HotkeySlotSpec, HotkeySlotStatus, LoadedTrayIcon,
@@ -660,8 +663,9 @@ mod win_app {
         SetWindowPos, ShowWindow, TrackPopupMenu, TranslateMessage, GWL_EXSTYLE, GWL_STYLE, HICON,
         HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP,
         HTTOPLEFT, HTTOPRIGHT, HWND_TOP, IDC_ARROW, IDC_HAND, IDC_IBEAM, IDI_APPLICATION,
-        MF_SEPARATOR, MF_STRING, MINMAXINFO, MSG, MWMO_INPUTAVAILABLE, NCCALCSIZE_PARAMS,
-        PM_REMOVE, QS_INPUT, QS_POSTMESSAGE, SIZE_MINIMIZED, SM_CXSCREEN, SM_CYSCREEN,
+        MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MINMAXINFO, MSG, MWMO_INPUTAVAILABLE,
+        NCCALCSIZE_PARAMS, PM_REMOVE, QS_INPUT, QS_POSTMESSAGE, SIZE_MINIMIZED, SM_CXSCREEN,
+        SM_CYSCREEN,
         SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
         SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, TPM_BOTTOMALIGN,
         TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WINDOWPLACEMENT,
@@ -683,6 +687,8 @@ mod win_app {
     const IDM_TRAY_PREV: usize = 40003;
     const IDM_TRAY_NEXT: usize = 40004;
     const IDM_TRAY_EXIT: usize = 40005;
+    const IDM_TRAY_DESKTOP_LYRICS: usize = 40006;
+    const IDM_TRAY_DESKTOP_LYRICS_UNLOCK: usize = 40007;
 
     const SIZEMOVE_TIMER_ID: usize = 0xA117;
     const MARQUEE_WAKE_TIMER_ID: usize = 0xA118;
@@ -1413,10 +1419,25 @@ mod win_app {
         let Ok(hmenu) = CreatePopupMenu() else {
             return;
         };
+        let (dl_enabled, dl_locked) = WIN_CTX.with(|cell| {
+            cell.try_borrow()
+                .ok()
+                .and_then(|b| {
+                    b.as_ref().map(|ctx| {
+                        (
+                            ctx.ui.settings.desktop_lyrics_enabled,
+                            ctx.ui.settings.desktop_lyrics_locked,
+                        )
+                    })
+                })
+                .unwrap_or((false, false))
+        });
         let lbl_show = encode_wide_nul(&crate::i18n::translate_ui_text("显示主窗口"));
         let lbl_play = encode_wide_nul(&crate::i18n::translate_ui_text("播放 / 暂停"));
         let lbl_prev = encode_wide_nul(&crate::i18n::translate_ui_text("上一首"));
         let lbl_next = encode_wide_nul(&crate::i18n::translate_ui_text("下一首"));
+        let lbl_dl = encode_wide_nul(&crate::i18n::translate_ui_text("桌面悬浮歌词"));
+        let lbl_dl_unlock = encode_wide_nul(&crate::i18n::translate_ui_text("解锁桌面歌词"));
         let lbl_exit = encode_wide_nul(&crate::i18n::translate_ui_text("退出 AM Light"));
 
         let _ = AppendMenuW(hmenu, MF_STRING, IDM_TRAY_SHOW, PCWSTR(lbl_show.as_ptr()));
@@ -1424,6 +1445,22 @@ mod win_app {
         let _ = AppendMenuW(hmenu, MF_STRING, IDM_TRAY_PLAY_PAUSE, PCWSTR(lbl_play.as_ptr()));
         let _ = AppendMenuW(hmenu, MF_STRING, IDM_TRAY_PREV, PCWSTR(lbl_prev.as_ptr()));
         let _ = AppendMenuW(hmenu, MF_STRING, IDM_TRAY_NEXT, PCWSTR(lbl_next.as_ptr()));
+        let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null());
+        let dl_flags = MF_STRING | if dl_enabled { MF_CHECKED } else { MF_UNCHECKED };
+        let _ = AppendMenuW(
+            hmenu,
+            dl_flags,
+            IDM_TRAY_DESKTOP_LYRICS,
+            PCWSTR(lbl_dl.as_ptr()),
+        );
+        if dl_enabled && dl_locked {
+            let _ = AppendMenuW(
+                hmenu,
+                MF_STRING,
+                IDM_TRAY_DESKTOP_LYRICS_UNLOCK,
+                PCWSTR(lbl_dl_unlock.as_ptr()),
+            );
+        }
         let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(hmenu, MF_STRING, IDM_TRAY_EXIT, PCWSTR(lbl_exit.as_ptr()));
 
@@ -1473,6 +1510,26 @@ mod win_app {
                     if let Ok(mut borrow) = cell.try_borrow_mut() {
                         if let Some(ctx) = borrow.as_mut() {
                             ctx.ui.execute_action(UiAction::NextTrack);
+                            ctx.dirty = true;
+                        }
+                    }
+                });
+            }
+            IDM_TRAY_DESKTOP_LYRICS => {
+                WIN_CTX.with(|cell| {
+                    if let Ok(mut borrow) = cell.try_borrow_mut() {
+                        if let Some(ctx) = borrow.as_mut() {
+                            ctx.ui.execute_action(UiAction::ToggleDesktopLyrics);
+                            ctx.dirty = true;
+                        }
+                    }
+                });
+            }
+            IDM_TRAY_DESKTOP_LYRICS_UNLOCK => {
+                WIN_CTX.with(|cell| {
+                    if let Ok(mut borrow) = cell.try_borrow_mut() {
+                        if let Some(ctx) = borrow.as_mut() {
+                            ctx.ui.execute_action(UiAction::SetDesktopLyricsLocked(false));
                             ctx.dirty = true;
                         }
                     }
@@ -2953,6 +3010,20 @@ mod win_app {
                 LRESULT(0)
             }
 
+            WM_APP_DESKTOP_LYRICS_CMD => {
+                if let Some(cmd) = DesktopLyricsCommand::from_wparam(wparam.0) {
+                    WIN_CTX.with(|cell| {
+                        if let Ok(mut borrow) = cell.try_borrow_mut() {
+                            if let Some(ctx) = borrow.as_mut() {
+                                ctx.ui.handle_desktop_lyrics_command(cmd, lparam.0);
+                                ctx.dirty = true;
+                            }
+                        }
+                    });
+                }
+                LRESULT(0)
+            }
+
             WM_HOTKEY => {
                 let id = wparam.0 as i32;
                 if let Some(slot) = GlobalHotkeySlot::from_win32_id(id) {
@@ -4069,6 +4140,7 @@ mod tray_tests {
             WM_APP_TRAY_UPDATE_TOOLTIP,
         };
         use crate::audio_viz::WM_APP_AUDIO_WAKE;
+        use crate::desktop_lyrics::WM_APP_DESKTOP_LYRICS_CMD;
         use std::collections::HashSet;
 
         const WM_TRAYICON_VAL: u32 = 0x8000 + 42;
@@ -4082,6 +4154,7 @@ mod tray_tests {
             WM_APP_SYNC_WINDOW_THEME,
             WM_APP_SYNC_GLOBAL_HOTKEYS,
             WM_APP_GLOBAL_HOTKEY_FALLBACK,
+            WM_APP_DESKTOP_LYRICS_CMD,
             WM_APP_AUDIO_WAKE,
             WM_TRAYICON_VAL,
         ];

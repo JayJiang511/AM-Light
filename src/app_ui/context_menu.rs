@@ -238,10 +238,12 @@ impl AppUi {
         }
         let show_am_exclusive = self.is_am_exclusive_ui_eligible();
         let exclusive_sec_h = if show_am_exclusive { 52.0 } else { 0.0 };
+        let desktop_lyrics_sec_h = 52.0;
         let pop_w = 306.0;
         let sleep_sec_h = 68.0;
         let pop_h = 136.0
             + exclusive_sec_h
+            + desktop_lyrics_sec_h
             + sleep_sec_h
             + (extra_rows as f32) * 34.0
             + if extra_rows > 0 { 8.0 } else { 0.0 };
@@ -374,6 +376,95 @@ impl AppUi {
                 action: UiAction::ToggleAmExclusiveMode,
             });
             iy += exclusive_sec_h;
+        }
+
+        // Desktop Lyrics Overlay toggle + quick Unlock pill when locked
+        {
+            r.draw_line(
+                pop.x + 14.0,
+                iy - 4.0,
+                pop.right() - 14.0,
+                iy - 4.0,
+                Theme::separator(),
+                1.0,
+            );
+            let dl_on = self.settings.desktop_lyrics_enabled;
+            let dl_locked = self.settings.desktop_lyrics_locked;
+            let show_unlock = dl_on && dl_locked;
+            let dl_row = RectF::new(pop.x + 10.0, iy, pop.w - 20.0, 44.0);
+            let sw = RectF::new(dl_row.right() - 40.0, dl_row.center_y() - 9.5, 34.0, 19.0);
+            let unlock_r = RectF::new(sw.x - 50.0, dl_row.center_y() - 11.0, 44.0, 22.0);
+            let unlock_hov = show_unlock && unlock_r.contains(self.mouse_pos.0, self.mouse_pos.1);
+            let dl_hov = dl_row.contains(self.mouse_pos.0, self.mouse_pos.1) && !unlock_hov;
+            if dl_hov {
+                r.fill_rounded_rect(dl_row, 9.0, Theme::row_hover());
+            }
+            let right_reserve = if show_unlock { 104.0 } else { 56.0 };
+            r.draw_text(
+                "桌面悬浮歌词",
+                RectF::new(dl_row.x + 8.0, dl_row.y + 4.0, dl_row.w - right_reserve, 18.0),
+                12.5,
+                600,
+                Theme::text_primary(),
+                TextAlign::Left,
+                true,
+                false,
+            );
+            let (dl_sub, dl_sub_col) = if show_unlock {
+                ("已锁定（鼠标穿透）", Color::rgb(255, 159, 10))
+            } else if dl_on {
+                ("独立悬浮歌词窗", Theme::signal_green())
+            } else {
+                ("未开启", Theme::text_muted())
+            };
+            r.draw_text(
+                dl_sub,
+                RectF::new(dl_row.x + 8.0, dl_row.y + 23.0, dl_row.w - right_reserve, 16.0),
+                10.8,
+                if dl_on { 500 } else { 400 },
+                dl_sub_col,
+                TextAlign::Left,
+                true,
+                false,
+            );
+            r.fill_rounded_rect(
+                sw,
+                9.5,
+                if dl_on {
+                    Theme::signal_green().with_alpha(0.92)
+                } else {
+                    Theme::ink(0.18)
+                },
+            );
+            let knob_x = if dl_on { sw.right() - 9.5 } else { sw.x + 9.5 };
+            r.fill_circle(knob_x, sw.center_y(), 7.0, Color::rgb(255, 255, 255));
+            self.hit_regions.push(HitRegion {
+                rect: dl_row,
+                action: UiAction::ToggleDesktopLyrics,
+            });
+            if show_unlock {
+                r.fill_rounded_rect(
+                    unlock_r,
+                    7.0,
+                    Color::rgba(255, 159, 10, if unlock_hov { 0.34 } else { 0.22 }),
+                );
+                r.stroke_rounded_rect(unlock_r, 7.0, Color::rgba(255, 159, 10, 0.55), 1.0);
+                r.draw_text(
+                    "解锁",
+                    unlock_r,
+                    11.0,
+                    600,
+                    Theme::text_primary(),
+                    TextAlign::Center,
+                    true,
+                    false,
+                );
+                self.hit_regions.push(HitRegion {
+                    rect: unlock_r,
+                    action: UiAction::SetDesktopLyricsLocked(false),
+                });
+            }
+            iy += desktop_lyrics_sec_h;
         }
 
         // Sleep Timer (`定时关闭` — essential for ASMR / white noise / bedtime radio)
@@ -1584,6 +1675,20 @@ impl AppUi {
                     accent: false,
                     toggle_state: Some(self.settings.lyrics_immersive_mode),
                 });
+                items.push(CtxMenuItem::Action {
+                    label: "桌面悬浮歌词".to_string(),
+                    action: UiAction::ToggleDesktopLyrics,
+                    accent: false,
+                    toggle_state: Some(self.settings.desktop_lyrics_enabled),
+                });
+                if self.settings.desktop_lyrics_enabled && self.settings.desktop_lyrics_locked {
+                    items.push(CtxMenuItem::Action {
+                        label: "解锁桌面歌词".to_string(),
+                        action: UiAction::SetDesktopLyricsLocked(false),
+                        accent: true,
+                        toggle_state: None,
+                    });
+                }
                 items.push(CtxMenuItem::Action {
                     label: if self.is_window_fullscreen {
                         "退出全屏".to_string()
