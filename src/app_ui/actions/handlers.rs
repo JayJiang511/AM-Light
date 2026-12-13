@@ -2126,7 +2126,6 @@ impl AppUi {
     }
 
     pub(in crate::app_ui) fn active_theme_is_light(&self) -> bool {
-        match self.settings.theme_mode {
             AppThemeMode::Dark => false,
             AppThemeMode::Light => true,
             AppThemeMode::System => Theme::is_light(),
@@ -2183,12 +2182,35 @@ impl AppUi {
         }
     }
 
+    pub(in crate::app_ui) fn effective_desktop_lyrics_default_accent(&self) -> [u8; 3] {
+        self.settings
+            .theme_palette(self.active_theme_is_light())
+            .accent_rgb
+            .or(self.settings.custom_accent_rgb)
+            .unwrap_or_else(|| {
+                let acc = self.effective_playing_backend().accent_color();
+                [
+                    (acc.r * 255.0).round().clamp(0.0, 255.0) as u8,
+                    (acc.g * 255.0).round().clamp(0.0, 255.0) as u8,
+                    (acc.b * 255.0).round().clamp(0.0, 255.0) as u8,
+                ]
+            })
+    }
+
     pub(in crate::app_ui) fn effective_theme_color_rgb(&self, target: ThemeColorTarget) -> [u8; 3] {
         let is_light = self.active_theme_is_light();
         match target {
             ThemeColorTarget::GlassTint => {
                 self.settings.liquid_glass_tint_rgb.unwrap_or([255, 255, 255])
             }
+            ThemeColorTarget::DesktopLyricsSung => self
+                .settings
+                .desktop_lyrics_sung_color
+                .unwrap_or_else(|| self.effective_desktop_lyrics_default_accent()),
+            ThemeColorTarget::DesktopLyricsUnsung => self
+                .settings
+                .desktop_lyrics_unsung_color
+                .unwrap_or(crate::desktop_lyrics::DEFAULT_UNSUNG_RGB),
             _ => {
                 let role = target.as_role().unwrap_or(ThemeColorRole::Accent);
                 self.settings.theme_palette(is_light).effective_rgb(role, is_light)
@@ -2205,6 +2227,7 @@ impl AppUi {
         *self.settings.theme_palette_mut(is_light) = pal;
         self.settings.custom_accent_rgb = pal.accent_rgb;
         self.settings.sync_theme_globals();
+        self.sync_desktop_lyrics();
         if self.wake_hwnd != 0 {
             self.save_settings();
         }
@@ -2215,6 +2238,7 @@ impl AppUi {
         *self.settings.theme_palette_mut(is_light) = CustomThemePalette::default();
         self.settings.custom_accent_rgb = None;
         self.settings.sync_theme_globals();
+        self.sync_desktop_lyrics();
         if self.wake_hwnd != 0 {
             self.save_settings();
         }
@@ -2232,6 +2256,7 @@ impl AppUi {
                 self.settings.custom_theme_dark.accent_rgb = rgb;
                 self.settings.custom_theme_light.accent_rgb = rgb;
                 self.settings.sync_theme_globals();
+                self.sync_desktop_lyrics();
             }
             ThemeColorTarget::Canvas | ThemeColorTarget::Surface | ThemeColorTarget::Text => {
                 if let Some(role) = target.as_role() {
@@ -2245,6 +2270,14 @@ impl AppUi {
                     self.settings.liquid_glass_tint_alpha = default_liquid_glass_tint_alpha();
                 }
             }
+            ThemeColorTarget::DesktopLyricsSung => {
+                self.settings.desktop_lyrics_sung_color = rgb;
+                self.sync_desktop_lyrics();
+            }
+            ThemeColorTarget::DesktopLyricsUnsung => {
+                self.settings.desktop_lyrics_unsung_color = rgb;
+                self.sync_desktop_lyrics();
+            }
         }
         if self.wake_hwnd != 0 {
             self.save_settings();
@@ -2255,6 +2288,12 @@ impl AppUi {
         match target {
             ThemeColorTarget::GlassTint => {
                 self.glass_tint_rgb_expanded = !self.glass_tint_rgb_expanded
+            }
+            ThemeColorTarget::DesktopLyricsSung => {
+                self.dl_sung_rgb_expanded = !self.dl_sung_rgb_expanded
+            }
+            ThemeColorTarget::DesktopLyricsUnsung => {
+                self.dl_unsung_rgb_expanded = !self.dl_unsung_rgb_expanded
             }
             _ => self.accent_rgb_expanded = !self.accent_rgb_expanded,
         }
@@ -2278,6 +2317,7 @@ impl AppUi {
                 self.settings.custom_theme_dark.accent_rgb = Some(rgb);
                 self.settings.custom_theme_light.accent_rgb = Some(rgb);
                 self.settings.sync_theme_globals();
+                self.sync_desktop_lyrics();
             }
             ThemeColorTarget::Canvas | ThemeColorTarget::Surface | ThemeColorTarget::Text => {
                 if let Some(role) = target.as_role() {
@@ -2289,6 +2329,14 @@ impl AppUi {
             }
             ThemeColorTarget::GlassTint => {
                 self.settings.liquid_glass_tint_rgb = Some(rgb);
+            }
+            ThemeColorTarget::DesktopLyricsSung => {
+                self.settings.desktop_lyrics_sung_color = Some(rgb);
+                self.sync_desktop_lyrics();
+            }
+            ThemeColorTarget::DesktopLyricsUnsung => {
+                self.settings.desktop_lyrics_unsung_color = Some(rgb);
+                self.sync_desktop_lyrics();
             }
         }
         if commit && self.wake_hwnd != 0 {
@@ -2326,7 +2374,8 @@ impl AppUi {
     /// Zero work when disabled or unchanged.
     pub fn sync_desktop_lyrics(&mut self) -> bool {
         use crate::desktop_lyrics::{
-            clamp_font_size, clamp_opacity, DesktopLyricsInputs, DesktopLyricsStyle,
+            clamp_font_size, clamp_font_weight, clamp_glow_intensity, clamp_opacity,
+            DesktopLyricsInputs, DesktopLyricsStyle, DEFAULT_UNSUNG_RGB,
         };
 
         let is_buffering = self.playback_loading
@@ -2339,17 +2388,12 @@ impl AppUi {
         };
         let accent = self
             .settings
-            .theme_palette(self.active_theme_is_light())
-            .accent_rgb
-            .or(self.settings.custom_accent_rgb)
-            .unwrap_or_else(|| {
-            let acc = self.effective_playing_backend().accent_color();
-            [
-                (acc.r * 255.0).round().clamp(0.0, 255.0) as u8,
-                (acc.g * 255.0).round().clamp(0.0, 255.0) as u8,
-                (acc.b * 255.0).round().clamp(0.0, 255.0) as u8,
-            ]
-        });
+            .desktop_lyrics_sung_color
+            .unwrap_or_else(|| self.effective_desktop_lyrics_default_accent());
+        let unsung_color = self
+            .settings
+            .desktop_lyrics_unsung_color
+            .unwrap_or(DEFAULT_UNSUNG_RGB);
         let lyrics_key = match self.current_lyrics.as_ref() {
             Some(l) => (self.current_lyrics_rev, l.lines.as_ptr() as usize, l.lines.len()),
             None => (self.current_lyrics_rev, 0, 0),
@@ -2370,10 +2414,20 @@ impl AppUi {
             anchor_at,
             style: DesktopLyricsStyle {
                 font_size: clamp_font_size(self.settings.desktop_lyrics_font_size),
+                font_weight: clamp_font_weight(self.settings.desktop_lyrics_font_weight),
                 opacity: clamp_opacity(self.settings.desktop_lyrics_opacity),
                 show_translation,
+                single_line: self.settings.desktop_lyrics_single_line,
+                align: self.settings.desktop_lyrics_align,
                 locked: self.settings.desktop_lyrics_locked,
+                above_taskbar: self.settings.desktop_lyrics_above_taskbar,
                 accent,
+                unsung_color,
+                outline_enabled: self.settings.desktop_lyrics_outline_enabled,
+                float_enabled: self.settings.desktop_lyrics_float_enabled,
+                glow_enabled: self.settings.desktop_lyrics_glow_enabled,
+                glow_intensity: clamp_glow_intensity(self.settings.desktop_lyrics_glow_intensity),
+                multi_vocal_enabled: self.settings.desktop_lyrics_multi_vocal_enabled,
             },
             pos: self.settings.desktop_lyrics_pos,
         })

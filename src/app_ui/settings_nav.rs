@@ -95,16 +95,18 @@ pub enum SettingsDisclosureSection {
     AppearanceAdvanced = 1,
     LyricsTypography = 2,
     LyricsMotion = 3,
+    DesktopLyricsStyle = 4,
 }
 
 impl SettingsDisclosureSection {
-    pub const COUNT: usize = 4;
+    pub const COUNT: usize = 5;
 
     pub const ALL: [SettingsDisclosureSection; Self::COUNT] = [
         SettingsDisclosureSection::Diagnostics,
         SettingsDisclosureSection::AppearanceAdvanced,
         SettingsDisclosureSection::LyricsTypography,
         SettingsDisclosureSection::LyricsMotion,
+        SettingsDisclosureSection::DesktopLyricsStyle,
     ];
 
     #[inline]

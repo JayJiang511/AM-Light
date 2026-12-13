@@ -4393,12 +4393,27 @@ impl AppUi {
         self.settings_nav
             .record_section_offset(settings_nav::SettingsSectionId::Lyrics, y - sec1_base_y);
         {
+            let dl_style_open = self
+                .settings_nav
+                .is_disclosure_open(settings_nav::SettingsDisclosureSection::DesktopLyricsStyle);
             let typo_open = self
                 .settings_nav
                 .is_disclosure_open(settings_nav::SettingsDisclosureSection::LyricsTypography);
             let motion_open = self
                 .settings_nav
                 .is_disclosure_open(settings_nav::SettingsDisclosureSection::LyricsMotion);
+            let dl_glow_slider_h = if self.settings.desktop_lyrics_glow_enabled {
+                54.0f32
+            } else {
+                0.0f32
+            };
+            let dl_sung_h = Self::theme_color_block_height(false, self.dl_sung_rgb_expanded);
+            let dl_unsung_h = Self::theme_color_block_height(false, self.dl_unsung_rgb_expanded);
+            let dl_style_expanded_h = if dl_style_open {
+                48.0 * 4.0 + 52.0 * 3.0 + 54.0 * 2.0 + dl_glow_slider_h + dl_sung_h + dl_unsung_h
+            } else {
+                0.0
+            };
             let typo_expanded_h = if typo_open {
                 78.0 + 48.0 + 54.0 + 52.0 + 48.0
             } else {
@@ -4409,7 +4424,7 @@ impl AppUi {
             } else {
                 0.0
             };
-            let desktop_lyrics_h = 54.0 * 2.0 + 48.0 * 2.0;
+            let desktop_lyrics_h = 54.0 * 3.0 + 48.0 * 3.0 + dl_style_expanded_h;
             let card_h =
                 desktop_lyrics_h + 48.0 * 4.0 + 56.0 + 48.0 * 2.0 + typo_expanded_h + motion_expanded_h;
             let foot_h = 44.0f32;
@@ -4442,6 +4457,19 @@ impl AppUi {
                     "开启后鼠标点击穿透歌词窗，可在此或托盘解锁",
                     self.settings.desktop_lyrics_locked,
                     UiAction::ToggleDesktopLyricsLocked,
+                );
+                ry += 54.0;
+
+                // Desktop Lyrics Overlay: Keep Above Windows Taskbar toggle
+                Self::draw_ipad_divider(r, cx, cw, ry);
+                self.draw_ipad_toggle_row(
+                    r,
+                    RectF::new(cx, ry, cw, 54.0),
+                    SettingsToggleId::LyricsDesktopAboveTaskbar,
+                    "置于任务栏上方",
+                    "允许拖至任务栏区域并保持显示在任务栏上方",
+                    self.settings.desktop_lyrics_above_taskbar,
+                    UiAction::ToggleDesktopLyricsAboveTaskbar,
                 );
                 ry += 54.0;
 
@@ -4511,6 +4539,323 @@ impl AppUi {
                     Some(UiAction::ResetDesktopLyricsPos),
                 );
                 ry += 48.0;
+
+                // Desktop Lyrics Overlay: Progressive Disclosure (`桌面歌词样式与特效`)
+                Self::draw_ipad_divider(r, cx, cw, ry);
+                let dl_mode_zh = if self.settings.desktop_lyrics_single_line {
+                    "单行紧凑"
+                } else {
+                    "双行歌词"
+                };
+                let dl_weight_zh =
+                    crate::desktop_lyrics::font_weight_label_zh(self.settings.desktop_lyrics_font_weight);
+                let dl_style_summary = format!(
+                    "{} · {} · {}",
+                    i18n::translate_ui_text(dl_mode_zh),
+                    i18n::translate_ui_text(self.settings.desktop_lyrics_align.label_zh()),
+                    i18n::translate_ui_text(dl_weight_zh),
+                );
+                self.draw_ipad_value_row(
+                    r,
+                    RectF::new(cx, ry, cw, 48.0),
+                    "桌面歌词样式与特效",
+                    &dl_style_summary,
+                    Some(if dl_style_open {
+                        SfIcon::ChevronDown
+                    } else {
+                        SfIcon::ChevronRight
+                    }),
+                    Some(UiAction::ToggleSettingsDisclosure(
+                        settings_nav::SettingsDisclosureSection::DesktopLyricsStyle,
+                    )),
+                );
+                ry += 48.0;
+
+                if dl_style_open {
+                    // 1. Word / Syllable Float toggle
+                    Self::draw_ipad_divider(r, cx, cw, ry);
+                    self.draw_ipad_toggle_row(
+                        r,
+                        RectF::new(cx, ry, cw, 48.0),
+                        SettingsToggleId::LyricsDesktopFloat,
+                        "逐字上浮",
+                        "",
+                        self.settings.desktop_lyrics_float_enabled,
+                        UiAction::ToggleDesktopLyricsFloat,
+                    );
+                    ry += 48.0;
+
+                    // 2. Optical Glow toggle
+                    Self::draw_ipad_divider(r, cx, cw, ry);
+                    self.draw_ipad_toggle_row(
+                        r,
+                        RectF::new(cx, ry, cw, 48.0),
+                        SettingsToggleId::LyricsDesktopGlow,
+                        "逐字光学发光",
+                        "",
+                        self.settings.desktop_lyrics_glow_enabled,
+                        UiAction::ToggleDesktopLyricsGlow,
+                    );
+                    ry += 48.0;
+
+                    // 3. Glow Intensity slider (only visible when glow is enabled)
+                    if self.settings.desktop_lyrics_glow_enabled {
+                        Self::draw_ipad_divider(r, cx, cw, ry);
+                        let glow_v = crate::desktop_lyrics::clamp_glow_intensity(
+                            self.settings.desktop_lyrics_glow_intensity,
+                        );
+                        r.draw_text(
+                            "发光强度",
+                            RectF::new(cx + 18.0, ry + 7.0, 200.0, 20.0),
+                            13.6,
+                            400,
+                            Theme::text_primary(),
+                            TextAlign::Left,
+                            true,
+                            false,
+                        );
+                        r.draw_mono_text(
+                            &format!("{:.0}%", glow_v * 100.0),
+                            RectF::new(cx + cw - 82.0, ry + 7.0, 64.0, 20.0),
+                            12.2,
+                            500,
+                            Theme::text_secondary(),
+                            TextAlign::Right,
+                            true,
+                        );
+                        let gbar = RectF::new(cx + 22.0, ry + 36.0, (cw - 44.0).max(120.0), 4.0);
+                        let ghit = RectF::new(gbar.x - 6.0, ry + 23.0, gbar.w + 12.0, 28.0);
+                        let [sr, sg, sb] =
+                            self.effective_theme_color_rgb(ThemeColorTarget::DesktopLyricsSung);
+                        self.draw_ipad_slider_tinted(
+                            r,
+                            gbar,
+                            ghit,
+                            glow_v,
+                            matches!(
+                                self.active_drag,
+                                Some(ActiveDrag::DesktopLyricsGlowIntensity(_))
+                            ),
+                            Color::rgb(sr, sg, sb),
+                            UiAction::ScrubDesktopLyricsGlowIntensity(gbar),
+                        );
+                        ry += 54.0;
+                    }
+
+                    // 4. Multi-Vocal / Duet / Background Vocal toggle
+                    Self::draw_ipad_divider(r, cx, cw, ry);
+                    self.draw_ipad_toggle_row(
+                        r,
+                        RectF::new(cx, ry, cw, 54.0),
+                        SettingsToggleId::LyricsDesktopMultiVocal,
+                        "多声部与和声显示",
+                        "区分合唱声部并同步显示背景和声逐字高亮",
+                        self.settings.desktop_lyrics_multi_vocal_enabled,
+                        UiAction::ToggleDesktopLyricsMultiVocal,
+                    );
+                    ry += 54.0;
+
+                    // 5. Dual-line / Single-line segmented control
+                    Self::draw_ipad_divider(r, cx, cw, ry);
+                    r.draw_text(
+                        "显示模式",
+                        RectF::new(cx + 18.0, ry, 148.0, 52.0),
+                        14.2,
+                        400,
+                        Theme::text_primary(),
+                        TextAlign::Left,
+                        true,
+                        false,
+                    );
+                    let dl_mode_w = (cw - 184.0).clamp(210.0, 280.0);
+                    self.draw_ipad_segmented(
+                        r,
+                        RectF::new(cx + cw - 18.0 - dl_mode_w, ry + 10.0, dl_mode_w, 32.0),
+                        [
+                            (
+                                "双行歌词",
+                                !self.settings.desktop_lyrics_single_line,
+                                UiAction::SetDesktopLyricsSingleLine(false),
+                            ),
+                            (
+                                "单行紧凑",
+                                self.settings.desktop_lyrics_single_line,
+                                UiAction::SetDesktopLyricsSingleLine(true),
+                            ),
+                        ],
+                        11.8,
+                        false,
+                    );
+                    ry += 52.0;
+
+                    // 6. Show Translation toggle
+                    Self::draw_ipad_divider(r, cx, cw, ry);
+                    self.draw_ipad_toggle_row(
+                        r,
+                        RectF::new(cx, ry, cw, 48.0),
+                        SettingsToggleId::LyricsDesktopTranslation,
+                        "显示歌词翻译",
+                        "",
+                        self.settings.desktop_lyrics_show_translation,
+                        UiAction::ToggleDesktopLyricsShowTranslation,
+                    );
+                    ry += 48.0;
+
+                    // 7. Horizontal Alignment segmented control
+                    Self::draw_ipad_divider(r, cx, cw, ry);
+                    r.draw_text(
+                        "对齐方式",
+                        RectF::new(cx + 18.0, ry, 148.0, 52.0),
+                        14.2,
+                        400,
+                        Theme::text_primary(),
+                        TextAlign::Left,
+                        true,
+                        false,
+                    );
+                    let dl_align_w = (cw - 184.0).clamp(220.0, 300.0);
+                    let align_items: [(&str, bool, UiAction); 3] = std::array::from_fn(|i| {
+                        let al = crate::desktop_lyrics::DesktopLyricsAlign::ALL[i];
+                        (
+                            al.label_zh(),
+                            self.settings.desktop_lyrics_align == al,
+                            UiAction::SetDesktopLyricsAlign(al),
+                        )
+                    });
+                    self.draw_ipad_segmented(
+                        r,
+                        RectF::new(cx + cw - 18.0 - dl_align_w, ry + 10.0, dl_align_w, 32.0),
+                        align_items,
+                        11.8,
+                        false,
+                    );
+                    ry += 52.0;
+
+                    // 8. Font Weight segmented control (`400` / `600` / `700`)
+                    Self::draw_ipad_divider(r, cx, cw, ry);
+                    r.draw_text(
+                        "字体粗细",
+                        RectF::new(cx + 18.0, ry, 148.0, 52.0),
+                        14.2,
+                        400,
+                        Theme::text_primary(),
+                        TextAlign::Left,
+                        true,
+                        false,
+                    );
+                    let dl_w_norm =
+                        crate::desktop_lyrics::clamp_font_weight(self.settings.desktop_lyrics_font_weight);
+                    let dl_weight_w = (cw - 184.0).clamp(220.0, 300.0);
+                    self.draw_ipad_segmented(
+                        r,
+                        RectF::new(cx + cw - 18.0 - dl_weight_w, ry + 10.0, dl_weight_w, 32.0),
+                        [
+                            (
+                                "常规",
+                                dl_w_norm == crate::desktop_lyrics::FONT_WEIGHT_REGULAR,
+                                UiAction::SetDesktopLyricsFontWeight(
+                                    crate::desktop_lyrics::FONT_WEIGHT_REGULAR,
+                                ),
+                            ),
+                            (
+                                "半粗",
+                                dl_w_norm == crate::desktop_lyrics::FONT_WEIGHT_SEMIBOLD,
+                                UiAction::SetDesktopLyricsFontWeight(
+                                    crate::desktop_lyrics::FONT_WEIGHT_SEMIBOLD,
+                                ),
+                            ),
+                            (
+                                "粗体",
+                                dl_w_norm == crate::desktop_lyrics::FONT_WEIGHT_BOLD,
+                                UiAction::SetDesktopLyricsFontWeight(
+                                    crate::desktop_lyrics::FONT_WEIGHT_BOLD,
+                                ),
+                            ),
+                        ],
+                        11.8,
+                        false,
+                    );
+                    ry += 52.0;
+
+                    // 9. Opacity slider (`35%..=100%`)
+                    Self::draw_ipad_divider(r, cx, cw, ry);
+                    let dl_op =
+                        crate::desktop_lyrics::clamp_opacity(self.settings.desktop_lyrics_opacity);
+                    r.draw_text(
+                        "不透明度",
+                        RectF::new(cx + 18.0, ry + 7.0, 200.0, 20.0),
+                        13.6,
+                        400,
+                        Theme::text_primary(),
+                        TextAlign::Left,
+                        true,
+                        false,
+                    );
+                    r.draw_mono_text(
+                        &format!("{:.0}%", dl_op * 100.0),
+                        RectF::new(cx + cw - 82.0, ry + 7.0, 64.0, 20.0),
+                        12.2,
+                        500,
+                        Theme::text_secondary(),
+                        TextAlign::Right,
+                        true,
+                    );
+                    let obar = RectF::new(cx + 22.0, ry + 36.0, (cw - 44.0).max(120.0), 4.0);
+                    let ohit = RectF::new(obar.x - 6.0, ry + 23.0, obar.w + 12.0, 28.0);
+                    let op_norm = ((dl_op - crate::desktop_lyrics::OPACITY_MIN)
+                        / (crate::desktop_lyrics::OPACITY_MAX - crate::desktop_lyrics::OPACITY_MIN))
+                        .clamp(0.0, 1.0);
+                    self.draw_ipad_slider(
+                        r,
+                        obar,
+                        ohit,
+                        op_norm,
+                        matches!(self.active_drag, Some(ActiveDrag::DesktopLyricsOpacity(_))),
+                        UiAction::ScrubDesktopLyricsOpacity(obar),
+                    );
+                    ry += 54.0;
+
+                    // 10. Outline & Shadow toggle
+                    Self::draw_ipad_divider(r, cx, cw, ry);
+                    self.draw_ipad_toggle_row(
+                        r,
+                        RectF::new(cx, ry, cw, 48.0),
+                        SettingsToggleId::LyricsDesktopOutline,
+                        "文字描边与阴影",
+                        "",
+                        self.settings.desktop_lyrics_outline_enabled,
+                        UiAction::ToggleDesktopLyricsOutline,
+                    );
+                    ry += 48.0;
+
+                    // 11. Sung Highlight Color (curated presets + RGB + Reset to theme accent)
+                    Self::draw_ipad_divider(r, cx, cw, ry);
+                    ry = self.draw_theme_color_picker_block(
+                        r,
+                        cx,
+                        ry,
+                        cw,
+                        ThemeColorTarget::DesktopLyricsSung,
+                        "已唱歌词颜色",
+                        DESKTOP_LYRICS_SUNG_SWATCHES,
+                        false,
+                        self.dl_sung_rgb_expanded,
+                    );
+
+                    // 12. Unsung Text Color (curated presets + RGB + Reset to crisp white)
+                    Self::draw_ipad_divider(r, cx, cw, ry);
+                    ry = self.draw_theme_color_picker_block(
+                        r,
+                        cx,
+                        ry,
+                        cw,
+                        ThemeColorTarget::DesktopLyricsUnsung,
+                        "未唱歌词颜色",
+                        DESKTOP_LYRICS_UNSUNG_SWATCHES,
+                        false,
+                        self.dl_unsung_rgb_expanded,
+                    );
+                }
 
                 // Row 1: Immersive mode toggle (always visible)
                 Self::draw_ipad_divider(r, cx, cw, ry);
@@ -6670,6 +7015,8 @@ impl AppUi {
         let is_light = self.active_theme_is_light();
         let custom_opt = match target {
             ThemeColorTarget::GlassTint => self.settings.liquid_glass_tint_rgb,
+            ThemeColorTarget::DesktopLyricsSung => self.settings.desktop_lyrics_sung_color,
+            ThemeColorTarget::DesktopLyricsUnsung => self.settings.desktop_lyrics_unsung_color,
             _ => {
                 let role = target.as_role().unwrap_or(ThemeColorRole::Accent);
                 self.settings.theme_palette(is_light).slot(role)
@@ -6811,7 +7158,13 @@ impl AppUi {
                 .as_role()
                 .map(|role| CustomThemePalette::default().effective_rgb(role, is_light));
             let selected = match target {
-                ThemeColorTarget::GlassTint => custom_opt == Some(rgb),
+                ThemeColorTarget::GlassTint | ThemeColorTarget::DesktopLyricsSung => {
+                    custom_opt == Some(rgb)
+                }
+                ThemeColorTarget::DesktopLyricsUnsung => match custom_opt {
+                    None => rgb == crate::desktop_lyrics::DEFAULT_UNSUNG_RGB,
+                    Some(cur) => cur == rgb,
+                },
                 _ => match custom_opt {
                     None => default_rgb == Some(rgb),
                     Some(cur) => cur == rgb,
@@ -6849,7 +7202,16 @@ impl AppUi {
                 },
                 1.0,
             );
-            let click_val = if default_rgb == Some(rgb) && target != ThemeColorTarget::GlassTint {
+            let click_val = if (default_rgb == Some(rgb)
+                && !matches!(
+                    target,
+                    ThemeColorTarget::GlassTint
+                        | ThemeColorTarget::DesktopLyricsSung
+                        | ThemeColorTarget::DesktopLyricsUnsung
+                ))
+                || (target == ThemeColorTarget::DesktopLyricsUnsung
+                    && rgb == crate::desktop_lyrics::DEFAULT_UNSUNG_RGB)
+            {
                 None
             } else {
                 Some(rgb)

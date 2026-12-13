@@ -4017,6 +4017,144 @@ static EXACT_TABLE: Lazy<HashMap<&'static str, [&'static str; 4]>> = Lazy::new(|
             "サーフェス質感を Solid（ブラー・コピーなし）に切り替えました",
             "표면 스타일이 Solid(블러 및 복사 없음)로 변경되었습니다"
         ]),
+        ("置于任务栏上方", [
+            "置於工作列上方",
+            "Keep Above Taskbar",
+            "タスクバーより手前に表示",
+            "작업 표시줄 위에 표시"
+        ]),
+        ("允许拖至任务栏区域并保持显示在任务栏上方", [
+            "允許拖曳至工作列區域並保持顯示在工作列上方",
+            "Allow dragging onto the Windows taskbar and keep lyrics layered above it",
+            "タスクバー領域への移動を許可し、常にタスクバーより前面に保持します",
+            "작업 표시줄 영역으로 드래그를 허용하고 항상 작업 표시줄 위에 유지합니다"
+        ]),
+        ("桌面歌词已设为置于任务栏上方（可自由拖至任务栏区域）", [
+            "桌面歌詞已設為置於工作列上方（可自由拖曳至工作列區域）",
+            "Desktop lyrics set above taskbar (free to drag over taskbar)",
+            "デスクトップ歌詞をタスクバーより前面に設定しました",
+            "데스크톱 가사를 작업 표시줄 위에 표시하도록 설정했습니다"
+        ]),
+        ("桌面歌词已恢复常规置顶层级（自动避开任务栏）", [
+            "桌面歌詞已恢復常規置頂層級（自動避開工作列）",
+            "Desktop lyrics restored to standard top-most layer (clears taskbar)",
+            "デスクトップ歌詞を通常の最前面に戻しました（タスクバーを回避）",
+            "데스크톱 가사를 일반 항상 위 레이어로 복원했습니다 (작업 표시줄 제외)"
+        ]),
+        ("桌面歌词样式与特效", [
+            "桌面歌詞樣式與特效",
+            "Desktop Lyrics Style & Effects",
+            "デスクトップ歌詞のスタイルとエフェクト",
+            "데스크톱 가사 스타일 및 효과"
+        ]),
+        ("逐字上浮", [
+            "逐字上浮",
+            "Word Float Lift",
+            "単語フローティング浮上",
+            "단어 부유 리프트"
+        ]),
+        ("逐字光学发光", [
+            "逐字光學發光",
+            "Optical Text Glow",
+            "光学テキストグロー",
+            "광학 텍스트 글로우"
+        ]),
+        ("发光强度", [
+            "發光強度",
+            "Glow Intensity",
+            "グローの強さ",
+            "글로우 강도"
+        ]),
+        ("多声部与和声显示", [
+            "多聲部與和聲顯示",
+            "Multi-Vocal & Backing Vocals",
+            "デュエット・コーラス表示",
+            "듀엣 및 배경 보컬 표시"
+        ]),
+        ("区分合唱声部并同步显示背景和声逐字高亮", [
+            "區分合唱聲部並同步顯示背景和聲逐字高亮",
+            "Differentiate duet voices and render synced backing vocal highlights",
+            "デュエットパートを区別し、バックボーカルも単語同期でハイライトします",
+            "듀엣 파트를 구분하고 배경 보컬도 단어별 하이라이트로 동기화합니다"
+        ]),
+        ("显示模式", [
+            "顯示模式",
+            "Display Layout",
+            "表示レイアウト",
+            "표시 모드"
+        ]),
+        ("双行歌词", [
+            "雙行歌詞",
+            "Dual Line",
+            "2行表示",
+            "2줄 표시"
+        ]),
+        ("单行紧凑", [
+            "單行緊湊",
+            "Compact Single Line",
+            "1行コンパクト",
+            "1줄 컴팩트"
+        ]),
+        ("显示歌词翻译", [
+            "顯示歌詞翻譯",
+            "Show Translation",
+            "翻訳を表示",
+            "가사 번역 표시"
+        ]),
+        ("对齐方式", [
+            "對齊方式",
+            "Text Alignment",
+            "文字揃え",
+            "정렬 방식"
+        ]),
+        ("左对齐", [
+            "靠左對齊",
+            "Left",
+            "左揃え",
+            "왼쪽"
+        ]),
+        ("居中", [
+            "置中",
+            "Center",
+            "中央",
+            "가운데"
+        ]),
+        ("右对齐", [
+            "靠右對齊",
+            "Right",
+            "右揃え",
+            "오른쪽"
+        ]),
+        ("字体粗细", [
+            "字體粗細",
+            "Font Weight",
+            "フォントの太さ",
+            "글꼴 굵기"
+        ]),
+        ("不透明度", [
+            "不透明度",
+            "Opacity",
+            "不透明度",
+            "불투명도"
+        ]),
+        ("文字描边与阴影", [
+            "文字描邊與陰影",
+            "Text Outline & Shadow",
+            "文字の縁取りと影",
+            "텍스트 외곽선 및 그림자"
+        ]),
+        ("已唱歌词颜色", [
+            "已唱歌詞顏色",
+            "Sung Highlight Color",
+            "再生済み歌詞の色",
+            "재생된 가사 색상"
+        ]),
+        ("未唱歌词颜色", [
+            "未唱歌詞顏色",
+            "Unsung Text Color",
+            "未再生歌詞の色",
+            "미재생 가사 색상"
+        ]),
     ];
 
     let mut map = HashMap::with_capacity(entries.len() * 2);
@@ -6614,13 +6752,39 @@ mod tests {
             "桌面歌词已锁定（鼠标穿透，可在主界面、托盘或设置中解锁）",
             "已解锁桌面歌词",
             "已重置桌面歌词位置",
+            "置于任务栏上方",
+            "允许拖至任务栏区域并保持显示在任务栏上方",
+            "桌面歌词已设为置于任务栏上方（可自由拖至任务栏区域）",
+            "桌面歌词已恢复常规置顶层级（自动避开任务栏）",
+            "桌面歌词样式与特效",
+            "逐字上浮",
+            "逐字光学发光",
+            "发光强度",
+            "多声部与和声显示",
+            "区分合唱声部并同步显示背景和声逐字高亮",
+            "显示模式",
+            "双行歌词",
+            "单行紧凑",
+            "显示歌词翻译",
+            "对齐方式",
+            "左对齐",
+            "居中",
+            "右对齐",
+            "字体粗细",
+            "常规",
+            "半粗",
+            "粗体",
+            "不透明度",
+            "文字描边与阴影",
+            "已唱歌词颜色",
+            "未唱歌词颜色",
         ];
         for key in keys {
             assert_eq!(translate_ui_text_for(key, ResolvedLang::ZhCn), key);
             for lang in [ResolvedLang::ZhTw, ResolvedLang::En, ResolvedLang::Ja, ResolvedLang::Ko] {
                 let tr = translate_ui_text_for(key, lang);
                 assert!(!tr.is_empty(), "empty translation for '{key}' in {lang:?}");
-                if lang != ResolvedLang::ZhTw {
+                if lang != ResolvedLang::ZhTw && !(key == "不透明度" && lang == ResolvedLang::Ja) {
                     assert_ne!(
                         tr.as_ref(),
                         key,

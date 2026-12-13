@@ -329,6 +329,8 @@ impl AppUi {
             glass_tint_rgb_expanded: false,
             active_theme_role: ThemeColorRole::Accent,
             active_custom_bg_stop: CustomBgGradientStop::Start,
+            dl_sung_rgb_expanded: false,
+            dl_unsung_rgb_expanded: false,
             viz_state,
             immersive_viz_hud_alpha: 1.0,
             latest_viz_snap: LiveVisualizerSnapshot::default(),
@@ -2542,6 +2544,7 @@ impl AppUi {
         self.repeat_mode.to_u8().hash(&mut h);
         self.settings.desktop_lyrics_enabled.hash(&mut h);
         self.settings.desktop_lyrics_locked.hash(&mut h);
+        self.settings.desktop_lyrics_above_taskbar.hash(&mut h);
         self.settings.lyrics_aurora_pipeline.hash(&mut h);
         self.search_focused.hash(&mut h);
         self.search_query.hash(&mut h);
@@ -2959,6 +2962,29 @@ impl AppUi {
                 (self.settings.liquid_glass_tint_alpha * 100.0).round().to_bits().hash(&mut ch);
                 self.accent_rgb_expanded.hash(&mut ch);
                 self.glass_tint_rgb_expanded.hash(&mut ch);
+                self.dl_sung_rgb_expanded.hash(&mut ch);
+                self.dl_unsung_rgb_expanded.hash(&mut ch);
+                self.settings.desktop_lyrics_above_taskbar.hash(&mut ch);
+                self.settings.desktop_lyrics_float_enabled.hash(&mut ch);
+                self.settings.desktop_lyrics_glow_enabled.hash(&mut ch);
+                (self.settings.desktop_lyrics_glow_intensity * 100.0)
+                    .round()
+                    .to_bits()
+                    .hash(&mut ch);
+                self.settings.desktop_lyrics_multi_vocal_enabled.hash(&mut ch);
+                self.settings.desktop_lyrics_single_line.hash(&mut ch);
+                self.settings.desktop_lyrics_align.hash(&mut ch);
+                self.settings.desktop_lyrics_font_weight.hash(&mut ch);
+                (self.settings.desktop_lyrics_opacity * 100.0)
+                    .round()
+                    .to_bits()
+                    .hash(&mut ch);
+                self.settings.desktop_lyrics_show_translation.hash(&mut ch);
+                self.settings.desktop_lyrics_outline_enabled.hash(&mut ch);
+                self.settings.desktop_lyrics_sung_color.hash(&mut ch);
+                self.settings.desktop_lyrics_unsung_color.hash(&mut ch);
+                self.settings.desktop_lyrics_font_size.to_bits().hash(&mut ch);
+                self.settings.desktop_lyrics_pos.hash(&mut ch);
                 self.settings.reduce_transparency.hash(&mut ch);
                 self.settings.window_corner_radius.to_bits().hash(&mut ch);
                 self.settings.am_exclusive_enabled.hash(&mut ch);

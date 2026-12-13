@@ -690,6 +690,7 @@ mod win_app {
     const IDM_TRAY_EXIT: usize = 40005;
     const IDM_TRAY_DESKTOP_LYRICS: usize = 40006;
     const IDM_TRAY_DESKTOP_LYRICS_UNLOCK: usize = 40007;
+    const IDM_TRAY_DESKTOP_LYRICS_ABOVE_TASKBAR: usize = 40008;
 
     const SIZEMOVE_TIMER_ID: usize = 0xA117;
     const MARQUEE_WAKE_TIMER_ID: usize = 0xA118;
@@ -1420,7 +1421,7 @@ mod win_app {
         let Ok(hmenu) = CreatePopupMenu() else {
             return;
         };
-        let (dl_enabled, dl_locked) = WIN_CTX.with(|cell| {
+        let (dl_enabled, dl_locked, dl_above_taskbar) = WIN_CTX.with(|cell| {
             cell.try_borrow()
                 .ok()
                 .and_then(|b| {
@@ -1428,10 +1429,11 @@ mod win_app {
                         (
                             ctx.ui.settings.desktop_lyrics_enabled,
                             ctx.ui.settings.desktop_lyrics_locked,
+                            ctx.ui.settings.desktop_lyrics_above_taskbar,
                         )
                     })
                 })
-                .unwrap_or((false, false))
+                .unwrap_or((false, false, false))
         });
         let lbl_show = encode_wide_nul(&crate::i18n::translate_ui_text("显示主窗口"));
         let lbl_play = encode_wide_nul(&crate::i18n::translate_ui_text("播放 / 暂停"));
@@ -1439,6 +1441,7 @@ mod win_app {
         let lbl_next = encode_wide_nul(&crate::i18n::translate_ui_text("下一首"));
         let lbl_dl = encode_wide_nul(&crate::i18n::translate_ui_text("桌面悬浮歌词"));
         let lbl_dl_unlock = encode_wide_nul(&crate::i18n::translate_ui_text("解锁桌面歌词"));
+        let lbl_dl_above = encode_wide_nul(&crate::i18n::translate_ui_text("置于任务栏上方"));
         let lbl_exit = encode_wide_nul(&crate::i18n::translate_ui_text("退出 AM Light"));
 
         let _ = AppendMenuW(hmenu, MF_STRING, IDM_TRAY_SHOW, PCWSTR(lbl_show.as_ptr()));
@@ -1454,6 +1457,15 @@ mod win_app {
             IDM_TRAY_DESKTOP_LYRICS,
             PCWSTR(lbl_dl.as_ptr()),
         );
+        if dl_enabled {
+            let above_flags = MF_STRING | if dl_above_taskbar { MF_CHECKED } else { MF_UNCHECKED };
+            let _ = AppendMenuW(
+                hmenu,
+                above_flags,
+                IDM_TRAY_DESKTOP_LYRICS_ABOVE_TASKBAR,
+                PCWSTR(lbl_dl_above.as_ptr()),
+            );
+        }
         if dl_enabled && dl_locked {
             let _ = AppendMenuW(
                 hmenu,
@@ -1531,6 +1543,16 @@ mod win_app {
                     if let Ok(mut borrow) = cell.try_borrow_mut() {
                         if let Some(ctx) = borrow.as_mut() {
                             ctx.ui.execute_action(UiAction::SetDesktopLyricsLocked(false));
+                            ctx.dirty = true;
+                        }
+                    }
+                });
+            }
+            IDM_TRAY_DESKTOP_LYRICS_ABOVE_TASKBAR => {
+                WIN_CTX.with(|cell| {
+                    if let Ok(mut borrow) = cell.try_borrow_mut() {
+                        if let Some(ctx) = borrow.as_mut() {
+                            ctx.ui.execute_action(UiAction::ToggleDesktopLyricsAboveTaskbar);
                             ctx.dirty = true;
                         }
                     }

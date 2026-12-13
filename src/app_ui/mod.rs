@@ -390,6 +390,8 @@ pub struct AppUi {
     pub(in crate::app_ui) glass_tint_rgb_expanded: bool,
     pub(in crate::app_ui) active_theme_role: ThemeColorRole,
     pub(in crate::app_ui) active_custom_bg_stop: CustomBgGradientStop,
+    pub(in crate::app_ui) dl_sung_rgb_expanded: bool,
+    pub(in crate::app_ui) dl_unsung_rgb_expanded: bool,
     pub viz_state: VisualizerState,
     pub immersive_viz_hud_alpha: f32,
     pub latest_viz_snap: LiveVisualizerSnapshot,

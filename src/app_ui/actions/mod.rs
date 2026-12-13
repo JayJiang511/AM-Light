@@ -3181,6 +3181,123 @@ impl AppUi {
                 }
                 self.sync_desktop_lyrics();
             }
+            UiAction::ToggleDesktopLyricsAboveTaskbar => {
+                self.settings.desktop_lyrics_above_taskbar =
+                    !self.settings.desktop_lyrics_above_taskbar;
+                if self.wake_hwnd != 0 {
+                    self.save_settings();
+                }
+                self.sync_desktop_lyrics();
+                self.set_banner(
+                    if self.settings.desktop_lyrics_above_taskbar {
+                        "桌面歌词已设为置于任务栏上方（可自由拖至任务栏区域）".to_string()
+                    } else {
+                        "桌面歌词已恢复常规置顶层级（自动避开任务栏）".to_string()
+                    },
+                    false,
+                );
+            }
+            UiAction::ToggleDesktopLyricsFloat => {
+                self.settings.desktop_lyrics_float_enabled =
+                    !self.settings.desktop_lyrics_float_enabled;
+                if self.wake_hwnd != 0 {
+                    self.save_settings();
+                }
+                self.sync_desktop_lyrics();
+            }
+            UiAction::ToggleDesktopLyricsGlow => {
+                self.settings.desktop_lyrics_glow_enabled =
+                    !self.settings.desktop_lyrics_glow_enabled;
+                if self.wake_hwnd != 0 {
+                    self.save_settings();
+                }
+                self.sync_desktop_lyrics();
+            }
+            UiAction::SetDesktopLyricsGlowIntensity(v) => {
+                let clamped = crate::desktop_lyrics::clamp_glow_intensity(v);
+                if (self.settings.desktop_lyrics_glow_intensity - clamped).abs() > 0.004 {
+                    self.settings.desktop_lyrics_glow_intensity = clamped;
+                    if self.wake_hwnd != 0 {
+                        self.save_settings();
+                    }
+                    self.sync_desktop_lyrics();
+                }
+            }
+            UiAction::ScrubDesktopLyricsGlowIntensity(bar) => {
+                let t = ((self.mouse_pos.0 - bar.x) / bar.w.max(1.0)).clamp(0.0, 1.0);
+                let snapped = (t * 20.0).round() / 20.0;
+                self.settings.desktop_lyrics_glow_intensity =
+                    crate::desktop_lyrics::clamp_glow_intensity(snapped);
+                if self.wake_hwnd != 0 {
+                    self.save_settings();
+                }
+                self.sync_desktop_lyrics();
+            }
+            UiAction::ToggleDesktopLyricsMultiVocal => {
+                self.settings.desktop_lyrics_multi_vocal_enabled =
+                    !self.settings.desktop_lyrics_multi_vocal_enabled;
+                if self.wake_hwnd != 0 {
+                    self.save_settings();
+                }
+                self.sync_desktop_lyrics();
+            }
+            UiAction::SetDesktopLyricsSingleLine(single) => {
+                if self.settings.desktop_lyrics_single_line != single {
+                    self.settings.desktop_lyrics_single_line = single;
+                    if self.wake_hwnd != 0 {
+                        self.save_settings();
+                    }
+                    self.sync_desktop_lyrics();
+                }
+            }
+            UiAction::SetDesktopLyricsAlign(align) => {
+                if self.settings.desktop_lyrics_align != align {
+                    self.settings.desktop_lyrics_align = align;
+                    if self.wake_hwnd != 0 {
+                        self.save_settings();
+                    }
+                    self.sync_desktop_lyrics();
+                }
+            }
+            UiAction::SetDesktopLyricsFontWeight(weight) => {
+                let norm = crate::desktop_lyrics::clamp_font_weight(weight);
+                if self.settings.desktop_lyrics_font_weight != norm {
+                    self.settings.desktop_lyrics_font_weight = norm;
+                    if self.wake_hwnd != 0 {
+                        self.save_settings();
+                    }
+                    self.sync_desktop_lyrics();
+                }
+            }
+            UiAction::SetDesktopLyricsOpacity(opacity) => {
+                let clamped = crate::desktop_lyrics::clamp_opacity(opacity);
+                if (self.settings.desktop_lyrics_opacity - clamped).abs() > 0.004 {
+                    self.settings.desktop_lyrics_opacity = clamped;
+                    if self.wake_hwnd != 0 {
+                        self.save_settings();
+                    }
+                    self.sync_desktop_lyrics();
+                }
+            }
+            UiAction::ScrubDesktopLyricsOpacity(bar) => {
+                let t = ((self.mouse_pos.0 - bar.x) / bar.w.max(1.0)).clamp(0.0, 1.0);
+                let raw = crate::desktop_lyrics::OPACITY_MIN
+                    + t * (crate::desktop_lyrics::OPACITY_MAX - crate::desktop_lyrics::OPACITY_MIN);
+                let snapped = (raw * 20.0).round() / 20.0;
+                self.settings.desktop_lyrics_opacity = crate::desktop_lyrics::clamp_opacity(snapped);
+                if self.wake_hwnd != 0 {
+                    self.save_settings();
+                }
+                self.sync_desktop_lyrics();
+            }
+            UiAction::ToggleDesktopLyricsOutline => {
+                self.settings.desktop_lyrics_outline_enabled =
+                    !self.settings.desktop_lyrics_outline_enabled;
+                if self.wake_hwnd != 0 {
+                    self.save_settings();
+                }
+                self.sync_desktop_lyrics();
+            }
             UiAction::SetAppLanguage(lang) => {
                 self.settings.language = lang;
                 i18n::set_active_language(lang);

@@ -42,6 +42,12 @@ pub(in crate::app_ui) enum SettingsToggleId {
     LyricsItalic = 412,
     LyricsDesktopOverlay = 413,
     LyricsDesktopLocked = 414,
+    LyricsDesktopAboveTaskbar = 415,
+    LyricsDesktopFloat = 416,
+    LyricsDesktopGlow = 417,
+    LyricsDesktopMultiVocal = 418,
+    LyricsDesktopTranslation = 419,
+    LyricsDesktopOutline = 420,
 
     VisualLiveEqIcon = 501,
     VisualMotionArtwork = 502,

@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::lyrics::ParsedLyrics;
+use serde::{Deserialize, Serialize};
 
 use windows::core::{s, w, HSTRING};
 use windows::Win32::Foundation::{
@@ -38,7 +39,8 @@ use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout,
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
     DWRITE_FONT_WEIGHT, DWRITE_HIT_TEST_METRICS, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_METRICS, DWRITE_TEXT_RANGE, DWRITE_TRIMMING,
+    DWRITE_TEXT_ALIGNMENT, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
+    DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_METRICS, DWRITE_TEXT_RANGE, DWRITE_TRIMMING,
     DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
@@ -67,15 +69,16 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos,
-    GetSystemMetrics, GetWindowLongPtrW, LoadCursorW, MsgWaitForMultipleObjectsEx, PeekMessageW,
-    PostMessageW, PostQuitMessage, RegisterClassExW, SetCursor, SetWindowLongPtrW, SetWindowPos,
-    ShowWindow, TranslateMessage, UpdateLayeredWindow, GWL_EXSTYLE, HWND_TOPMOST, IDC_HAND,
-    IDC_SIZEALL, MA_NOACTIVATE, MSG, MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT,
-    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_FRAMECHANGED,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA,
-    WM_APP, WM_CAPTURECHANGED, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_QUIT, WM_SETCURSOR, WNDCLASSEXW,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    GetSystemMetrics, GetWindow, GetWindowLongPtrW, LoadCursorW, MsgWaitForMultipleObjectsEx,
+    PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassExW, SetCursor, SetWindowLongPtrW,
+    SetWindowPos, ShowWindow, TranslateMessage, UpdateLayeredWindow, GWL_EXSTYLE, GW_HWNDPREV,
+    HWND_TOPMOST, IDC_HAND, IDC_SIZEALL, MA_NOACTIVATE, MSG, MWMO_INPUTAVAILABLE, PM_REMOVE,
+    QS_ALLINPUT, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+    SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WINDOWPOS, WM_APP, WM_CAPTURECHANGED, WM_DESTROY,
+    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
+    WM_QUIT, WM_SETCURSOR, WM_WINDOWPOSCHANGING, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 // ============================================================================================
@@ -89,6 +92,49 @@ pub const FONT_SIZE_STEP: f32 = 2.0;
 pub const OPACITY_MIN: f32 = 0.35;
 pub const OPACITY_MAX: f32 = 1.0;
 pub const OPACITY_DEFAULT: f32 = 0.95;
+pub const GLOW_INTENSITY_MIN: f32 = 0.0;
+pub const GLOW_INTENSITY_MAX: f32 = 1.0;
+pub const GLOW_INTENSITY_DEFAULT: f32 = 0.65;
+pub const FONT_WEIGHT_REGULAR: u16 = 400;
+pub const FONT_WEIGHT_SEMIBOLD: u16 = 600;
+pub const FONT_WEIGHT_BOLD: u16 = 700;
+pub const FONT_WEIGHT_DEFAULT: u16 = FONT_WEIGHT_BOLD;
+pub const DEFAULT_UNSUNG_RGB: [u8; 3] = [245, 245, 250];
+pub const FLOAT_LIFT_MIN_PEAK_DIP: f32 = 2.0;
+pub const FLOAT_LIFT_MAX_PEAK_DIP: f32 = 4.5;
+pub const FLOAT_RETURN_SEC: f64 = 0.24;
+pub const ABOVE_TASKBAR_WATCH_INTERVAL: Duration = Duration::from_millis(400);
+
+/// Horizontal text alignment for floating desktop lyrics.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DesktopLyricsAlign {
+    Left,
+    #[default]
+    Center,
+    Right,
+}
+
+impl DesktopLyricsAlign {
+    pub const ALL: [Self; 3] = [Self::Left, Self::Center, Self::Right];
+
+    #[inline]
+    pub const fn label_zh(self) -> &'static str {
+        match self {
+            Self::Left => "左对齐",
+            Self::Center => "居中",
+            Self::Right => "右对齐",
+        }
+    }
+
+    #[inline]
+    fn as_dwrite(self) -> DWRITE_TEXT_ALIGNMENT {
+        match self {
+            Self::Left => DWRITE_TEXT_ALIGNMENT_LEADING,
+            Self::Center => DWRITE_TEXT_ALIGNMENT_CENTER,
+            Self::Right => DWRITE_TEXT_ALIGNMENT_TRAILING,
+        }
+    }
+}
 
 /// Posted by the overlay thread to the main window. `wparam` = [`DesktopLyricsCommand`],
 /// `lparam` = [`pack_screen_pos`] for [`DesktopLyricsCommand::Moved`].
@@ -121,6 +167,39 @@ pub fn clamp_opacity(v: f32) -> f32 {
         v.clamp(OPACITY_MIN, OPACITY_MAX)
     } else {
         OPACITY_DEFAULT
+    }
+}
+
+#[inline]
+pub fn clamp_glow_intensity(v: f32) -> f32 {
+    if v.is_finite() {
+        v.clamp(GLOW_INTENSITY_MIN, GLOW_INTENSITY_MAX)
+    } else {
+        GLOW_INTENSITY_DEFAULT
+    }
+}
+
+/// Normalizes persisted or user-supplied font weight into the three supported desktop lyrics
+/// weights (`400` Regular / `600` SemiBold / `700` Bold), falling back to `700` on `0`.
+#[inline]
+pub const fn clamp_font_weight(w: u16) -> u16 {
+    if w == 0 {
+        FONT_WEIGHT_DEFAULT
+    } else if w < 500 {
+        FONT_WEIGHT_REGULAR
+    } else if w < 650 {
+        FONT_WEIGHT_SEMIBOLD
+    } else {
+        FONT_WEIGHT_BOLD
+    }
+}
+
+#[inline]
+pub const fn font_weight_label_zh(w: u16) -> &'static str {
+    match clamp_font_weight(w) {
+        FONT_WEIGHT_REGULAR => "常规",
+        FONT_WEIGHT_SEMIBOLD => "半粗",
+        _ => "粗体",
     }
 }
 
@@ -178,6 +257,7 @@ pub struct DesktopLyricWord {
     pub end_sec: f64,
     pub utf16_start: u32,
     pub utf16_len: u32,
+    pub is_emphasized: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -188,11 +268,85 @@ pub struct DesktopLyricLine {
     pub translation: Option<String>,
     /// Empty for line-synced lyrics (whole line highlights at once).
     pub words: Vec<DesktopLyricWord>,
+    /// Optional attached background vocal (`x-bg`) text.
+    pub bg_text: Option<String>,
+    /// Word/syllable timing for `bg_text` (empty when untimed / line-synced).
+    pub bg_words: Vec<DesktopLyricWord>,
+    /// Start/end timestamp for `bg_text` (defaults to line start/end when untimed).
+    pub bg_start_sec: f64,
+    pub bg_end_sec: f64,
+    /// True when TTML/source marks this line as secondary duet singer (`v2`).
+    pub is_duet_secondary: bool,
+    /// True when the line is right-to-left script.
+    pub is_rtl: bool,
+}
+
+impl DesktopLyricLine {
+    #[inline]
+    pub fn vocal_end_sec(&self) -> f64 {
+        if self.bg_text.is_some() {
+            self.end_sec.max(self.bg_end_sec)
+        } else {
+            self.end_sec
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DesktopLyricsTrack {
     pub lines: Vec<DesktopLyricLine>,
+    /// True when at least one line is marked as a secondary duet singer (`is_duet_secondary`).
+    pub has_duet: bool,
+}
+
+fn validate_words(words: &[DesktopLyricWord], text_u16_len: u32) -> bool {
+    !words.is_empty()
+        && words.iter().all(|w| {
+            w.start_sec.is_finite()
+                && w.end_sec.is_finite()
+                && w.end_sec >= w.start_sec
+                && w.utf16_len > 0
+                && w.utf16_start.saturating_add(w.utf16_len) <= text_u16_len
+        })
+}
+
+fn extract_words(
+    char_units: &[crate::lyrics::LyricCharUnit],
+    syllables: &[crate::lyrics::LyricSyllable],
+    text_u16_len: u32,
+) -> Vec<DesktopLyricWord> {
+    if !char_units.is_empty() {
+        let from_units: Vec<DesktopLyricWord> = char_units
+            .iter()
+            .filter(|u| u.utf16_len > 0)
+            .map(|u| DesktopLyricWord {
+                start_sec: u.start_sec,
+                end_sec: u.end_sec,
+                utf16_start: u.utf16_start,
+                utf16_len: u.utf16_len,
+                is_emphasized: u.is_sustained || u.is_explicit_emphasis,
+            })
+            .collect();
+        if validate_words(&from_units, text_u16_len) {
+            return from_units;
+        }
+    }
+    let from_syls: Vec<DesktopLyricWord> = syllables
+        .iter()
+        .filter(|s| s.utf16_len > 0)
+        .map(|s| DesktopLyricWord {
+            start_sec: s.start_sec,
+            end_sec: s.end_sec,
+            utf16_start: s.utf16_start,
+            utf16_len: s.utf16_len,
+            is_emphasized: s.is_sustained || s.is_explicit_emphasis,
+        })
+        .collect();
+    if validate_words(&from_syls, text_u16_len) {
+        from_syls
+    } else {
+        Vec::new()
+    }
 }
 
 impl DesktopLyricsTrack {
@@ -203,41 +357,55 @@ impl DesktopLyricsTrack {
             .filter(|l| l.start_sec.is_finite() && !l.text.trim().is_empty())
             .map(|l| {
                 let text_len = l.text.encode_utf16().count() as u32;
-                let words: Vec<DesktopLyricWord> = if l.has_word_sync {
-                    l.syllables
-                        .iter()
-                        .filter(|s| s.utf16_len > 0)
-                        .map(|s| DesktopLyricWord {
-                            start_sec: s.start_sec,
-                            end_sec: s.end_sec,
-                            utf16_start: s.utf16_start,
-                            utf16_len: s.utf16_len,
-                        })
-                        .collect()
+                let words = if l.has_word_sync {
+                    extract_words(&l.word_cjk_units, &l.syllables, text_len)
                 } else {
                     Vec::new()
                 };
-                let words_valid = words.iter().all(|w| {
-                    w.start_sec.is_finite()
-                        && w.end_sec.is_finite()
-                        && w.end_sec >= w.start_sec
-                        && w.utf16_start.saturating_add(w.utf16_len) <= text_len
-                });
+                let end_sec = if l.end_sec.is_finite() {
+                    l.end_sec.max(l.start_sec)
+                } else {
+                    l.start_sec
+                };
+                // Keep `bg_text` verbatim when non-whitespace so UTF-16 word indices match 1:1.
+                let bg_text = l
+                    .bg_text
+                    .as_ref()
+                    .filter(|t| !t.trim().is_empty())
+                    .cloned();
+                let bg_words = match bg_text.as_deref() {
+                    Some(bt) => {
+                        let bg_u16 = bt.encode_utf16().count() as u32;
+                        extract_words(&l.bg_word_cjk_units, &l.bg_syllables, bg_u16)
+                    }
+                    None => Vec::new(),
+                };
+                let (bg_start_sec, bg_end_sec) = match l.bg_time_range() {
+                    Some((s, e)) => (s, e.max(s)),
+                    None => (l.start_sec, end_sec),
+                };
                 DesktopLyricLine {
                     start_sec: l.start_sec,
-                    end_sec: if l.end_sec.is_finite() { l.end_sec } else { l.start_sec },
+                    end_sec,
                     text: l.text.clone(),
                     translation: l
                         .translation
                         .as_ref()
                         .map(|t| t.trim().to_string())
                         .filter(|t| !t.is_empty()),
-                    words: if words_valid { words } else { Vec::new() },
+                    words,
+                    bg_text,
+                    bg_words,
+                    bg_start_sec,
+                    bg_end_sec,
+                    is_duet_secondary: l.is_duet_secondary,
+                    is_rtl: l.is_rtl,
                 }
             })
             .collect();
         lines.sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec));
-        Self { lines }
+        let has_duet = lines.iter().any(|l| l.is_duet_secondary);
+        Self { lines, has_duet }
     }
 
     /// Index of the last line whose start time is `<= t`.
@@ -246,7 +414,7 @@ impl DesktopLyricsTrack {
     }
 }
 
-/// How much of the primary line is drawn in the highlight colour.
+/// How much of a vocal line is drawn in the highlight colour.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Sweep {
     /// Nothing sung (title placeholder or intro).
@@ -257,13 +425,30 @@ pub enum Sweep {
     Words { word: usize, frac: f32 },
 }
 
+/// Semantic role of the secondary line shown beneath the primary lyric line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SecondaryKind {
+    NextLine,
+    Translation,
+    BackgroundVocal,
+    DuetVocal,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DisplayFrame<'a> {
     pub line_idx: Option<usize>,
     pub primary: &'a str,
+    pub primary_is_duet_secondary: bool,
+    pub primary_is_rtl: bool,
     pub secondary: Option<&'a str>,
     pub secondary_is_translation: bool,
+    pub secondary_kind: SecondaryKind,
+    pub secondary_line_idx: Option<usize>,
+    pub secondary_is_duet_secondary: bool,
+    pub secondary_is_rtl: bool,
     pub sweep: Sweep,
+    pub secondary_sweep: Sweep,
+    pub lyric_time_sec: f64,
 }
 
 pub fn word_sweep(words: &[DesktopLyricWord], t: f64) -> Sweep {
@@ -282,50 +467,237 @@ pub fn word_sweep(words: &[DesktopLyricWord], t: f64) -> Sweep {
     Sweep::Words { word: idx, frac }
 }
 
-/// Resolves what the overlay shows at lyric time `t`.
+/// Smooth buoyant upward lift (in DIPs, negative = upward, strictly inside `-4.5..=0.0`) for an
+/// actively singing word/syllable, matching `lyrics_view.rs` rise and gentle settle physics.
+pub fn eval_word_float_offset_dip(word: &DesktopLyricWord, t: f64, font_size: f32) -> f32 {
+    if !t.is_finite()
+        || !word.start_sec.is_finite()
+        || !word.end_sec.is_finite()
+        || t <= word.start_sec
+    {
+        return 0.0;
+    }
+    let dur = (word.end_sec - word.start_sec).max(0.06);
+    let size_scale = (clamp_font_size(font_size) / FONT_SIZE_DEFAULT).clamp(0.72, 1.45);
+    let base_peak = (2.8 * size_scale).clamp(FLOAT_LIFT_MIN_PEAK_DIP, 3.8);
+    let peak = if word.is_emphasized || dur >= 0.70 {
+        (base_peak * 1.25).clamp(2.4, FLOAT_LIFT_MAX_PEAK_DIP)
+    } else {
+        base_peak
+    };
+
+    if t <= word.end_sec {
+        let p = ((t - word.start_sec) / dur).clamp(0.0, 1.0) as f32;
+        let rise_frac = (0.16 / dur).clamp(0.14, 0.34) as f32;
+        let r = (p / rise_frac).clamp(0.0, 1.0);
+        let rise = r * r * (3.0 - 2.0 * r);
+        let arch = 0.72 + 0.28 * (std::f32::consts::PI * p).sin();
+        -(peak * rise * arch)
+    } else {
+        let after = t - word.end_sec;
+        if after >= FLOAT_RETURN_SEC {
+            return 0.0;
+        }
+        let r = (after / FLOAT_RETURN_SEC).clamp(0.0, 1.0) as f32;
+        let decay = 0.5 * (1.0 + (std::f32::consts::PI * r).cos());
+        -(peak * 0.72 * decay)
+    }
+}
+
+/// Resolves what the overlay shows at lyric time `t` (dual-line, multi-vocal enabled).
 pub fn resolve_frame<'a>(
     track: Option<&'a DesktopLyricsTrack>,
     title_artist: &'a str,
     t: f64,
     show_translation: bool,
 ) -> DisplayFrame<'a> {
+    resolve_frame_ex(track, title_artist, t, show_translation, false, true)
+}
+
+/// Resolves what the overlay shows at lyric time `t`, supporting single-line mode, attached
+/// background vocals (`x-bg`), and concurrent overlapping duet lines.
+pub fn resolve_frame_ex<'a>(
+    track: Option<&'a DesktopLyricsTrack>,
+    title_artist: &'a str,
+    t: f64,
+    show_translation: bool,
+    single_line: bool,
+    multi_vocal: bool,
+) -> DisplayFrame<'a> {
     let title_only = DisplayFrame {
         line_idx: None,
         primary: title_artist,
+        primary_is_duet_secondary: false,
+        primary_is_rtl: false,
         secondary: None,
         secondary_is_translation: false,
+        secondary_kind: SecondaryKind::NextLine,
+        secondary_line_idx: None,
+        secondary_is_duet_secondary: false,
+        secondary_is_rtl: false,
         sweep: Sweep::None,
+        secondary_sweep: Sweep::None,
+        lyric_time_sec: t,
     };
     let Some(track) = track.filter(|tr| !tr.lines.is_empty()) else {
         return title_only;
     };
     let Some(idx) = track.active_line(t) else {
+        let next_line = &track.lines[0];
         return DisplayFrame {
-            secondary: Some(track.lines[0].text.as_str()),
+            secondary: (!single_line).then_some(next_line.text.as_str()),
+            secondary_is_duet_secondary: next_line.is_duet_secondary,
+            secondary_is_rtl: next_line.is_rtl,
             ..title_only
         };
     };
     let line = &track.lines[idx];
-    let translation = line
-        .translation
-        .as_deref()
-        .filter(|_| show_translation);
-    let (secondary, secondary_is_translation) = match translation {
-        Some(tr) => (Some(tr), true),
-        None => (track.lines.get(idx + 1).map(|n| n.text.as_str()), false),
-    };
+
+    // Check for concurrent overlapping duet singers (`v1` and `v2` singing simultaneously).
+    if multi_vocal && !single_line && track.has_duet {
+        let overlap_partner = (idx.saturating_sub(3)..idx).rev().find(|&pi| {
+            let prev = &track.lines[pi];
+            prev.is_duet_secondary != line.is_duet_secondary && t < prev.vocal_end_sec() + 0.15
+        });
+        if let Some(partner_idx) = overlap_partner {
+            // Keep primary singer (`v1`) on row 1 and secondary singer (`v2`) on row 2 so rows stay stable.
+            let (top_idx, bot_idx) = if line.is_duet_secondary {
+                (partner_idx, idx)
+            } else {
+                (idx, partner_idx)
+            };
+            let top = &track.lines[top_idx];
+            let bot = &track.lines[bot_idx];
+            let top_sweep = if top.words.is_empty() {
+                Sweep::Full
+            } else {
+                word_sweep(&top.words, t)
+            };
+            let bot_sweep = if bot.words.is_empty() {
+                Sweep::Full
+            } else {
+                word_sweep(&bot.words, t)
+            };
+            return DisplayFrame {
+                line_idx: Some(top_idx),
+                primary: top.text.as_str(),
+                primary_is_duet_secondary: top.is_duet_secondary,
+                primary_is_rtl: top.is_rtl,
+                secondary: Some(bot.text.as_str()),
+                secondary_is_translation: false,
+                secondary_kind: SecondaryKind::DuetVocal,
+                secondary_line_idx: Some(bot_idx),
+                secondary_is_duet_secondary: bot.is_duet_secondary,
+                secondary_is_rtl: bot.is_rtl,
+                sweep: top_sweep,
+                secondary_sweep: bot_sweep,
+                lyric_time_sec: t,
+            };
+        }
+    }
+
     let sweep = if line.words.is_empty() {
         Sweep::Full
     } else {
         word_sweep(&line.words, t)
     };
+
+    if single_line {
+        return DisplayFrame {
+            line_idx: Some(idx),
+            primary: line.text.as_str(),
+            primary_is_duet_secondary: line.is_duet_secondary,
+            primary_is_rtl: line.is_rtl,
+            secondary: None,
+            secondary_is_translation: false,
+            secondary_kind: SecondaryKind::NextLine,
+            secondary_line_idx: None,
+            secondary_is_duet_secondary: false,
+            secondary_is_rtl: false,
+            sweep,
+            secondary_sweep: Sweep::None,
+            lyric_time_sec: t,
+        };
+    }
+
+    let translation = line
+        .translation
+        .as_deref()
+        .filter(|_| show_translation);
+    let show_bg = multi_vocal
+        && line.bg_text.is_some()
+        && (line.bg_words.is_empty()
+            || (t >= line.bg_start_sec - 0.35 && t <= line.bg_end_sec + 0.65)
+            || translation.is_none());
+
+    if show_bg {
+        let bg_txt = line.bg_text.as_deref();
+        let bg_sweep = if line.bg_words.is_empty() {
+            if t >= line.bg_start_sec {
+                Sweep::Full
+            } else {
+                Sweep::None
+            }
+        } else {
+            word_sweep(&line.bg_words, t)
+        };
+        return DisplayFrame {
+            line_idx: Some(idx),
+            primary: line.text.as_str(),
+            primary_is_duet_secondary: line.is_duet_secondary,
+            primary_is_rtl: line.is_rtl,
+            secondary: bg_txt,
+            secondary_is_translation: false,
+            secondary_kind: SecondaryKind::BackgroundVocal,
+            secondary_line_idx: Some(idx),
+            secondary_is_duet_secondary: line.is_duet_secondary,
+            secondary_is_rtl: line.is_rtl,
+            sweep,
+            secondary_sweep: bg_sweep,
+            lyric_time_sec: t,
+        };
+    }
+
+    let (secondary, secondary_is_translation, secondary_kind, sec_duet, sec_rtl) = match translation {
+        Some(tr) => (Some(tr), true, SecondaryKind::Translation, line.is_duet_secondary, line.is_rtl),
+        None => match track.lines.get(idx + 1) {
+            Some(n) => (
+                Some(n.text.as_str()),
+                false,
+                SecondaryKind::NextLine,
+                n.is_duet_secondary,
+                n.is_rtl,
+            ),
+            None => (None, false, SecondaryKind::NextLine, false, false),
+        },
+    };
     DisplayFrame {
         line_idx: Some(idx),
         primary: line.text.as_str(),
+        primary_is_duet_secondary: line.is_duet_secondary,
+        primary_is_rtl: line.is_rtl,
         secondary,
         secondary_is_translation,
+        secondary_kind,
+        secondary_line_idx: None,
+        secondary_is_duet_secondary: sec_duet,
+        secondary_is_rtl: sec_rtl,
         sweep,
+        secondary_sweep: Sweep::None,
+        lyric_time_sec: t,
     }
+}
+
+fn words_active_or_settling(words: &[DesktopLyricWord], t: f64, float_tail_sec: f64) -> Option<Duration> {
+    let (first, last) = (words.first()?, words.last()?);
+    let end_with_tail = last.end_sec + float_tail_sec;
+    if t >= first.start_sec && t < end_with_tail {
+        return Some(FRAME_INTERVAL);
+    }
+    if t < first.start_sec {
+        return Some(clamp_wait(first.start_sec - t));
+    }
+    None
 }
 
 /// How long the overlay may sleep before the visible frame can change on its own.
@@ -335,24 +707,78 @@ pub fn next_frame_delay(
     t: f64,
     playing: bool,
 ) -> Option<Duration> {
+    next_frame_delay_ex(track, t, playing, false, true, true)
+}
+
+pub fn next_frame_delay_ex(
+    track: Option<&DesktopLyricsTrack>,
+    t: f64,
+    playing: bool,
+    float_tail: bool,
+    multi_vocal: bool,
+    single_line: bool,
+) -> Option<Duration> {
     if !playing {
         return None;
     }
     let track = track.filter(|tr| !tr.lines.is_empty())?;
+    let tail = if float_tail { FLOAT_RETURN_SEC } else { 0.0 };
     let idx = track.active_line(t);
+    let mut soonest: Option<Duration> = None;
+    let mut consider = |d: Duration| {
+        soonest = Some(match soonest {
+            Some(prev) => prev.min(d),
+            None => d,
+        });
+    };
+
     if let Some(i) = idx {
-        let words = &track.lines[i].words;
-        if let (Some(first), Some(last)) = (words.first(), words.last()) {
-            if t >= first.start_sec && t < last.end_sec {
-                return Some(FRAME_INTERVAL);
+        let line = &track.lines[i];
+        if let Some(d) = words_active_or_settling(&line.words, t, tail) {
+            consider(d);
+        }
+        if multi_vocal && !single_line {
+            if let Some(d) = words_active_or_settling(&line.bg_words, t, tail) {
+                consider(d);
             }
-            if t < first.start_sec {
-                return Some(clamp_wait(first.start_sec - t));
+            if track.has_duet {
+                for pi in i.saturating_sub(3)..i {
+                    let prev = &track.lines[pi];
+                    if prev.is_duet_secondary != line.is_duet_secondary
+                        && t < prev.vocal_end_sec() + tail + 0.15
+                    {
+                        if let Some(d) = words_active_or_settling(&prev.words, t, tail) {
+                            consider(d);
+                        }
+                    }
+                }
             }
         }
     }
-    let next_start = track.lines.get(idx.map_or(0, |i| i + 1))?.start_sec;
-    Some(clamp_wait(next_start - t))
+    if let Some(next_line) = track.lines.get(idx.map_or(0, |i| i + 1)) {
+        consider(clamp_wait(next_line.start_sec - t));
+    }
+    soonest
+}
+
+/// Combines lyric animation wake delay with optional above-taskbar z-order watch interval.
+/// Returns `None` (infinite kernel sleep, 0% CPU) whenever hidden or idle with `above_taskbar == false`.
+#[inline]
+pub fn effective_overlay_wait_delay(
+    anim_delay: Option<Duration>,
+    above_taskbar: bool,
+    hidden: bool,
+) -> Option<Duration> {
+    if hidden {
+        return None;
+    }
+    if !above_taskbar {
+        return anim_delay;
+    }
+    match anim_delay {
+        Some(d) => Some(d.min(ABOVE_TASKBAR_WATCH_INTERVAL)),
+        None => Some(ABOVE_TASKBAR_WATCH_INTERVAL),
+    }
 }
 
 fn clamp_wait(sec: f64) -> Duration {
@@ -378,20 +804,42 @@ pub fn title_artist_line(title: &str, artist: &str) -> String {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DesktopLyricsStyle {
     pub font_size: f32,
+    pub font_weight: u16,
     pub opacity: f32,
     pub show_translation: bool,
+    pub single_line: bool,
+    pub align: DesktopLyricsAlign,
     pub locked: bool,
+    pub above_taskbar: bool,
+    /// Effective sung highlight RGB (from custom sung color or global theme/backend accent).
     pub accent: [u8; 3],
+    /// Effective unsung lyric text RGB (defaults to crisp white `[245, 245, 250]`).
+    pub unsung_color: [u8; 3],
+    pub outline_enabled: bool,
+    pub float_enabled: bool,
+    pub glow_enabled: bool,
+    pub glow_intensity: f32,
+    pub multi_vocal_enabled: bool,
 }
 
 impl Default for DesktopLyricsStyle {
     fn default() -> Self {
         Self {
             font_size: FONT_SIZE_DEFAULT,
+            font_weight: FONT_WEIGHT_DEFAULT,
             opacity: OPACITY_DEFAULT,
             show_translation: true,
+            single_line: false,
+            align: DesktopLyricsAlign::Center,
             locked: false,
+            above_taskbar: false,
             accent: [250, 45, 72],
+            unsung_color: DEFAULT_UNSUNG_RGB,
+            outline_enabled: true,
+            float_enabled: true,
+            glow_enabled: true,
+            glow_intensity: GLOW_INTENSITY_DEFAULT,
+            multi_vocal_enabled: true,
         }
     }
 }
@@ -507,7 +955,9 @@ impl DesktopLyricsBridge {
             anchor_at: inp.anchor_at,
             style: DesktopLyricsStyle {
                 font_size: clamp_font_size(inp.style.font_size),
+                font_weight: clamp_font_weight(inp.style.font_weight),
                 opacity: clamp_opacity(inp.style.opacity),
+                glow_intensity: clamp_glow_intensity(inp.style.glow_intensity),
                 ..inp.style
             },
             pos: inp.pos,
@@ -616,18 +1066,62 @@ fn primary_line_h(font_size: f32) -> f32 {
     font_size * 1.45
 }
 
-/// Overlay window size in DIPs for a given lyric font size.
+/// Overlay window size in DIPs for a given lyric font size (dual-line layout).
 pub fn overlay_size_dip(font_size: f32) -> (f32, f32) {
+    overlay_size_dip_for(font_size, false)
+}
+
+/// Overlay window size in DIPs for a given lyric font size and single/dual-line mode.
+pub fn overlay_size_dip_for(font_size: f32, single_line: bool) -> (f32, f32) {
     let f = clamp_font_size(font_size);
     let w = (f * 30.0).clamp(560.0, 1400.0);
-    let h = CONTROL_STRIP_H + primary_line_h(f) + 2.0 + secondary_font_size(f) * 1.5 + BOTTOM_PAD;
+    let h = if single_line {
+        CONTROL_STRIP_H + primary_line_h(f) + BOTTOM_PAD
+    } else {
+        CONTROL_STRIP_H + primary_line_h(f) + 2.0 + secondary_font_size(f) * 1.5 + BOTTOM_PAD
+    };
     (w, h.ceil())
 }
 
 pub fn overlay_size_px(font_size: f32, scale: f32) -> (i32, i32) {
-    let (w, h) = overlay_size_dip(font_size);
+    overlay_size_px_for(font_size, false, scale)
+}
+
+pub fn overlay_size_px_for(font_size: f32, single_line: bool, scale: f32) -> (i32, i32) {
+    let (w, h) = overlay_size_dip_for(font_size, single_line);
     let s = scale.max(0.5);
     ((w * s).round() as i32, (h * s).round() as i32)
+}
+
+/// Selects the monitor clamping bounds based on `above_taskbar`:
+/// - `true`: full monitor bounds (`rcMonitor`), allowing placement onto/across the taskbar.
+/// - `false`: work area (`rcWork`), keeping the overlay clear of the taskbar.
+#[inline]
+pub fn select_monitor_clamp_rect(
+    monitor_rect: ScreenRect,
+    work_rect: ScreenRect,
+    above_taskbar: bool,
+) -> ScreenRect {
+    if above_taskbar {
+        monitor_rect
+    } else {
+        work_rect
+    }
+}
+
+/// Pure clamping helper for monitor bounds (`rcMonitor` when `above_taskbar == true`,
+/// `rcWork` when `above_taskbar == false`).
+pub fn clamp_pos_for_monitor(
+    pos: [i32; 2],
+    size: (i32, i32),
+    virtual_rect: ScreenRect,
+    monitor_rect: ScreenRect,
+    work_rect: ScreenRect,
+    above_taskbar: bool,
+) -> [i32; 2] {
+    let clamped_virt = clamp_to_rect(pos, size, virtual_rect);
+    let bounds = select_monitor_clamp_rect(monitor_rect, work_rect, above_taskbar);
+    clamp_to_rect(clamped_virt, size, bounds)
 }
 
 /// Clamps a window's top-left so the whole window lies inside `bounds` (left/top win when the
@@ -766,8 +1260,21 @@ struct RenderSurface {
 struct CachedLayout {
     text: String,
     font_size: f32,
+    font_weight: u16,
     max_w: f32,
+    align: DesktopLyricsAlign,
     layout: IDWriteTextLayout,
+    word_spans: Vec<(f32, f32)>,
+    words_sig: u64,
+}
+
+struct CachedFormats {
+    font_size: f32,
+    font_weight: u16,
+    primary: IDWriteTextFormat,
+    secondary: IDWriteTextFormat,
+    duet_secondary: IDWriteTextFormat,
+    control: IDWriteTextFormat,
 }
 
 pub struct OverlayRenderer {
@@ -775,7 +1282,7 @@ pub struct OverlayRenderer {
     dwrite: IDWriteFactory,
     wic: IWICImagingFactory,
     surface: Option<RenderSurface>,
-    formats: Option<(f32, IDWriteTextFormat, IDWriteTextFormat, IDWriteTextFormat)>,
+    formats: Option<CachedFormats>,
     primary_layout: Option<CachedLayout>,
     secondary_layout: Option<CachedLayout>,
     end_draw_errors: u64,
@@ -791,12 +1298,222 @@ fn v2(x: f32, y: f32) -> windows_numerics::Vector2 {
     windows_numerics::Vector2 { X: x, Y: y }
 }
 
-/// Highlight colour: the backend accent, lifted toward white when too dark to read.
+/// Highlight colour: the sung accent, lifted toward white when too dark to read.
 fn sung_color(accent: [u8; 3]) -> [f32; 3] {
     let c = accent.map(|v| v as f32 / 255.0);
     let lum = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
     let lift = if lum < 0.35 { 0.28 } else { 0.0 };
     c.map(|v| v + (1.0 - v) * lift)
+}
+
+#[inline]
+fn unsung_color_f32(rgb: [u8; 3]) -> [f32; 3] {
+    rgb.map(|v| v as f32 / 255.0)
+}
+
+/// Harmonious secondary duet singer highlight tint derived by rotating the primary sung hue
+/// (`+190°` in HSL) while keeping high luminance and clarity on both dark and light wallpapers.
+pub fn duet_secondary_color(primary_sung: [f32; 3]) -> [f32; 3] {
+    let (r, g, b) = (primary_sung[0], primary_sung[1], primary_sung[2]);
+    let max_c = r.max(g).max(b);
+    let min_c = r.min(g).min(b);
+    let d = max_c - min_c;
+    let l = 0.5 * (max_c + min_c);
+    let (h, s) = if d < 1e-4 {
+        (0.0, 0.0)
+    } else {
+        let s = d / (1.0 - (2.0 * l - 1.0).abs()).max(1e-4);
+        let mut h = if (max_c - r).abs() < 1e-5 {
+            ((g - b) / d) % 6.0
+        } else if (max_c - g).abs() < 1e-5 {
+            (b - r) / d + 2.0
+        } else {
+            (r - g) / d + 4.0
+        };
+        h *= 60.0;
+        if h < 0.0 {
+            h += 360.0;
+        }
+        (h, s)
+    };
+    let (h2, s2, l2) = if s < 0.15 {
+        (200.0, 0.76, 0.72)
+    } else {
+        ((h + 190.0) % 360.0, s.clamp(0.72, 0.92), l.clamp(0.62, 0.74))
+    };
+    let c = (1.0 - (2.0 * l2 - 1.0).abs()) * s2;
+    let x = c * (1.0 - (((h2 / 60.0) % 2.0) - 1.0).abs());
+    let m = l2 - 0.5 * c;
+    let (rr, gg, bb) = match (h2 / 60.0).floor() as i32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    [
+        (rr + m).clamp(0.0, 1.0),
+        (gg + m).clamp(0.0, 1.0),
+        (bb + m).clamp(0.0, 1.0),
+    ]
+}
+
+/// Ethereal softly-lifted tint for background vocals (`x-bg`) so they shimmer beside the lead vocal.
+#[inline]
+fn bg_vocal_sung_color(base_sung: [f32; 3]) -> [f32; 3] {
+    [
+        base_sung[0] * 0.72 + 0.94 * 0.28,
+        base_sung[1] * 0.72 + 0.96 * 0.28,
+        base_sung[2] * 0.72 + 1.00 * 0.28,
+    ]
+}
+
+/// Resolves effective alignment for a lyric line: when `duet_split` is active and the user chose
+/// `Center`, singer 1 aligns left and singer 2 aligns right for classic duet separation.
+#[inline]
+pub fn resolve_line_align(
+    user_align: DesktopLyricsAlign,
+    duet_split: bool,
+    is_duet_secondary: bool,
+    _is_rtl: bool,
+) -> DesktopLyricsAlign {
+    if duet_split && user_align == DesktopLyricsAlign::Center {
+        if is_duet_secondary {
+            DesktopLyricsAlign::Right
+        } else {
+            DesktopLyricsAlign::Left
+        }
+    } else {
+        user_align
+    }
+}
+
+fn words_signature(words: &[DesktopLyricWord]) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    fnv_mix(&mut h, &(words.len() as u64).to_le_bytes());
+    for w in words {
+        fnv_mix(&mut h, &w.utf16_start.to_le_bytes());
+        fnv_mix(&mut h, &w.utf16_len.to_le_bytes());
+    }
+    h
+}
+
+fn measure_word_spans(layout: &IDWriteTextLayout, words: &[DesktopLyricWord]) -> Vec<(f32, f32)> {
+    let mut out = Vec::with_capacity(words.len());
+    let mut buf = [DWRITE_HIT_TEST_METRICS::default(); 8];
+    for w in words {
+        if w.utf16_len == 0 {
+            out.push((0.0, 0.0));
+            continue;
+        }
+        let mut actual = 0u32;
+        let hr = unsafe {
+            layout.HitTestTextRange(
+                w.utf16_start,
+                w.utf16_len,
+                0.0,
+                0.0,
+                Some(&mut buf),
+                &mut actual,
+            )
+        };
+        let mut lo = f32::INFINITY;
+        let mut hi = f32::NEG_INFINITY;
+        if hr.is_ok() {
+            for m in &buf[..(actual as usize).min(buf.len())] {
+                lo = lo.min(m.left);
+                hi = hi.max(m.left + m.width);
+            }
+        } else if actual > 8 && actual <= 64 {
+            let mut dyn_buf = vec![DWRITE_HIT_TEST_METRICS::default(); actual as usize];
+            if unsafe {
+                layout.HitTestTextRange(
+                    w.utf16_start,
+                    w.utf16_len,
+                    0.0,
+                    0.0,
+                    Some(&mut dyn_buf),
+                    &mut actual,
+                )
+            }
+            .is_ok()
+            {
+                for m in &dyn_buf[..(actual as usize).min(dyn_buf.len())] {
+                    lo = lo.min(m.left);
+                    hi = hi.max(m.left + m.width);
+                }
+            }
+        }
+        if !lo.is_finite() || !hi.is_finite() {
+            let (mut x0, mut y0) = (0.0f32, 0.0f32);
+            let (mut x1, mut y1) = (0.0f32, 0.0f32);
+            let mut m = DWRITE_HIT_TEST_METRICS::default();
+            let ok0 = unsafe {
+                layout.HitTestTextPosition(w.utf16_start, false, &mut x0, &mut y0, &mut m)
+            }
+            .is_ok();
+            let ok1 = unsafe {
+                layout.HitTestTextPosition(
+                    w.utf16_start + w.utf16_len.saturating_sub(1),
+                    true,
+                    &mut x1,
+                    &mut y1,
+                    &mut m,
+                )
+            }
+            .is_ok();
+            if ok0 && ok1 {
+                lo = x0.min(x1);
+                hi = x0.max(x1);
+            } else {
+                lo = 0.0;
+                hi = 0.0;
+            }
+        }
+        out.push((lo, hi));
+    }
+    out
+}
+
+#[derive(Clone, Copy)]
+struct RenderSlice {
+    clip_l: f32,
+    clip_r: f32,
+    dy: f32,
+    active_boost: f32,
+}
+
+#[derive(Clone, Copy)]
+enum LayoutSlot {
+    Primary,
+    Secondary,
+    DuetSecondary,
+}
+
+struct VocalDrawParams<'a> {
+    layout: &'a IDWriteTextLayout,
+    word_spans: &'a [(f32, f32)],
+    words: &'a [DesktopLyricWord],
+    origin: windows_numerics::Vector2,
+    w_dip: f32,
+    h_dip: f32,
+    font_size: f32,
+    opacity: f32,
+    sweep: Sweep,
+    lyric_time_sec: f64,
+    sung_rgb: [f32; 3],
+    unsung_rgb: [f32; 3],
+    unsung_alpha_mul: f32,
+    sung_alpha_mul: f32,
+    outline_enabled: bool,
+    outline_r: f32,
+    float_enabled: bool,
+    float_scale: f32,
+    glow_enabled: bool,
+    glow_intensity: f32,
+    glow_scale: f32,
+    cjk_glow_factor: f32,
 }
 
 impl OverlayRenderer {
@@ -895,20 +1612,35 @@ impl OverlayRenderer {
         Err(last_err)
     }
 
-    fn ensure_formats(&mut self, font_size: f32) -> Result<(), String> {
-        if self.formats.as_ref().is_some_and(|f| f.0 == font_size) {
+    fn ensure_formats(&mut self, font_size: f32, font_weight: u16) -> Result<(), String> {
+        let weight = clamp_font_weight(font_weight);
+        if self
+            .formats
+            .as_ref()
+            .is_some_and(|f| f.font_size == font_size && f.font_weight == weight)
+        {
             return Ok(());
         }
-        let primary = self.make_format(font_size, 700)?;
-        let secondary = self.make_format(secondary_font_size(font_size), 500)?;
+        let sec_weight = weight.saturating_sub(150).max(FONT_WEIGHT_REGULAR) as i32;
+        let duet_sec_size = (font_size * 0.78).max(secondary_font_size(font_size));
+        let primary = self.make_format(font_size, weight as i32)?;
+        let secondary = self.make_format(secondary_font_size(font_size), sec_weight)?;
+        let duet_secondary = self.make_format(duet_sec_size, weight as i32)?;
         let control = self.make_format(13.0, 700)?;
-        self.formats = Some((font_size, primary, secondary, control));
+        self.formats = Some(CachedFormats {
+            font_size,
+            font_weight: weight,
+            primary,
+            secondary,
+            duet_secondary,
+            control,
+        });
         self.primary_layout = None;
         self.secondary_layout = None;
         Ok(())
     }
 
-    /// Single-line centred layout, shrunk (down to 62%) and then ellipsis-trimmed to fit `max_w`.
+    /// Single-line aligned layout, shrunk (down to 62%) and then ellipsis-trimmed to fit `max_w`.
     fn build_layout(
         &self,
         text: &str,
@@ -916,6 +1648,7 @@ impl OverlayRenderer {
         font_size: f32,
         max_w: f32,
         max_h: f32,
+        align: DesktopLyricsAlign,
     ) -> Result<IDWriteTextLayout, String> {
         let wide: Vec<u16> = text.encode_utf16().collect();
         unsafe {
@@ -924,7 +1657,7 @@ impl OverlayRenderer {
                 .CreateTextLayout(&wide, format, max_w, max_h)
                 .map_err(|e| format!("CreateTextLayout: {e}"))?;
             let _ = layout.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-            let _ = layout.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            let _ = layout.SetTextAlignment(align.as_dwrite());
             let _ = layout.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
             let mut m = DWRITE_TEXT_METRICS::default();
             let _ = layout.GetMetrics(&mut m);
@@ -955,42 +1688,69 @@ impl OverlayRenderer {
 
     fn cached_layout(
         &mut self,
-        secondary: bool,
+        slot_kind: LayoutSlot,
         text: &str,
         max_w: f32,
         max_h: f32,
-    ) -> Result<IDWriteTextLayout, String> {
-        let (font_size, format) = {
+        align: DesktopLyricsAlign,
+        words: &[DesktopLyricWord],
+    ) -> Result<(IDWriteTextLayout, Vec<(f32, f32)>), String> {
+        let (font_size, font_weight, format) = {
             let f = self.formats.as_ref().ok_or("formats missing")?;
-            if secondary {
-                (secondary_font_size(f.0), f.2.clone())
-            } else {
-                (f.0, f.1.clone())
+            match slot_kind {
+                LayoutSlot::Primary => (f.font_size, f.font_weight, f.primary.clone()),
+                LayoutSlot::Secondary => (
+                    secondary_font_size(f.font_size),
+                    f.font_weight,
+                    f.secondary.clone(),
+                ),
+                LayoutSlot::DuetSecondary => (
+                    (f.font_size * 0.78).max(secondary_font_size(f.font_size)),
+                    f.font_weight,
+                    f.duet_secondary.clone(),
+                ),
             }
         };
-        let slot = if secondary {
+        let is_secondary = !matches!(slot_kind, LayoutSlot::Primary);
+        let w_sig = words_signature(words);
+        let slot = if is_secondary {
             &self.secondary_layout
         } else {
             &self.primary_layout
         };
         if let Some(c) = slot {
-            if c.text == text && c.font_size == font_size && c.max_w == max_w {
-                return Ok(c.layout.clone());
+            if c.text == text
+                && c.font_size == font_size
+                && c.font_weight == font_weight
+                && c.max_w == max_w
+                && c.align == align
+                && c.words_sig == w_sig
+            {
+                return Ok((c.layout.clone(), c.word_spans.clone()));
             }
         }
-        let layout = self.build_layout(text, &format, font_size, max_w, max_h)?;
+        let layout = self.build_layout(text, &format, font_size, max_w, max_h, align)?;
+        let word_spans = if words.is_empty() {
+            Vec::new()
+        } else {
+            measure_word_spans(&layout, words)
+        };
         let entry = CachedLayout {
             text: text.to_string(),
             font_size,
+            font_weight,
             max_w,
+            align,
             layout: layout.clone(),
+            word_spans: word_spans.clone(),
+            words_sig: w_sig,
         };
-        if secondary {
+        if is_secondary {
             self.secondary_layout = Some(entry);
         } else {
             self.primary_layout = Some(entry);
         }
-        Ok(layout)
+        Ok((layout, word_spans))
     }
 
     pub fn render(&mut self, inp: &OverlayRenderInput<'_>) -> Result<(), String> {
@@ -998,8 +1758,9 @@ impl OverlayRenderer {
         let h = inp.height_px.max(1);
         let scale = inp.scale.max(0.5);
         let font_size = clamp_font_size(inp.style.font_size);
+        let font_weight = clamp_font_weight(inp.style.font_weight);
         self.ensure_surface(w, h, scale)?;
-        self.ensure_formats(font_size)?;
+        self.ensure_formats(font_size, font_weight)?;
 
         let w_dip = w as f32 / scale;
         let h_dip = h as f32 / scale;
@@ -1009,17 +1770,89 @@ impl OverlayRenderer {
         let line1_y = CONTROL_STRIP_H;
         let line2_y = line1_y + line1_h + 2.0;
 
-        let primary = self.cached_layout(false, inp.frame.primary, text_w, line1_h)?;
-        let secondary = match inp.frame.secondary {
-            Some(s) if !s.trim().is_empty() => Some(self.cached_layout(true, s, text_w, line2_h)?),
-            _ => None,
+        let duet_split = inp.style.multi_vocal_enabled
+            && inp.track.is_some_and(|tr| tr.has_duet);
+        let primary_align = resolve_line_align(
+            inp.style.align,
+            duet_split,
+            inp.frame.primary_is_duet_secondary,
+            inp.frame.primary_is_rtl,
+        );
+        let primary_words = inp
+            .track
+            .zip(inp.frame.line_idx)
+            .and_then(|(t, i)| t.lines.get(i))
+            .map(|l| l.words.as_slice())
+            .unwrap_or(&[]);
+        let (primary, primary_spans) = self.cached_layout(
+            LayoutSlot::Primary,
+            inp.frame.primary,
+            text_w,
+            line1_h,
+            primary_align,
+            primary_words,
+        )?;
+
+        let secondary_words: &[DesktopLyricWord] = match inp.frame.secondary_kind {
+            SecondaryKind::BackgroundVocal => inp
+                .track
+                .zip(inp.frame.secondary_line_idx)
+                .and_then(|(t, i)| t.lines.get(i))
+                .map(|l| l.bg_words.as_slice())
+                .unwrap_or(&[]),
+            SecondaryKind::DuetVocal => inp
+                .track
+                .zip(inp.frame.secondary_line_idx)
+                .and_then(|(t, i)| t.lines.get(i))
+                .map(|l| l.words.as_slice())
+                .unwrap_or(&[]),
+            SecondaryKind::Translation | SecondaryKind::NextLine => &[],
         };
-        let control_format = self.formats.as_ref().map(|f| f.3.clone()).ok_or("formats")?;
+        let secondary_align = match inp.frame.secondary_kind {
+            SecondaryKind::DuetVocal | SecondaryKind::BackgroundVocal => resolve_line_align(
+                inp.style.align,
+                duet_split,
+                inp.frame.secondary_is_duet_secondary,
+                inp.frame.secondary_is_rtl,
+            ),
+            SecondaryKind::Translation | SecondaryKind::NextLine => primary_align,
+        };
+        let secondary_slot = if inp.frame.secondary_kind == SecondaryKind::DuetVocal {
+            LayoutSlot::DuetSecondary
+        } else {
+            LayoutSlot::Secondary
+        };
+        let secondary = if inp.style.single_line {
+            None
+        } else {
+            match inp.frame.secondary {
+                Some(s) if !s.trim().is_empty() => Some(self.cached_layout(
+                    secondary_slot,
+                    s,
+                    text_w,
+                    line2_h,
+                    secondary_align,
+                    secondary_words,
+                )?),
+                _ => None,
+            }
+        };
+
+        let control_format = self.formats.as_ref().map(|f| f.control.clone()).ok_or("formats")?;
         let surface = self.surface.as_ref().ok_or("surface missing")?;
         let rt = &surface.rt;
         let brush = &surface.brush;
         let opacity = clamp_opacity(inp.style.opacity);
+        let glow_intensity = clamp_glow_intensity(inp.style.glow_intensity);
         let hover_t = inp.hover_t.clamp(0.0, 1.0);
+
+        let base_sung = sung_color(inp.style.accent);
+        let unsung_rgb = unsung_color_f32(inp.style.unsung_color);
+        let primary_sung = if inp.style.multi_vocal_enabled && inp.frame.primary_is_duet_secondary {
+            duet_secondary_color(base_sung)
+        } else {
+            base_sung
+        };
 
         unsafe {
             rt.BeginDraw();
@@ -1059,55 +1892,140 @@ impl OverlayRenderer {
 
             let outline_r = (font_size * 0.05).max(1.2);
             let origin1 = v2(PAD_X, line1_y);
-            Self::draw_legible_text(rt, brush, &primary, origin1, outline_r, opacity);
-            let sung = sung_color(inp.style.accent);
-            let sung_col = color(sung[0], sung[1], sung[2], opacity);
-            let base_col = color(1.0, 1.0, 1.0, 0.96 * opacity);
-            match inp.frame.sweep {
-                Sweep::None => {
-                    brush.SetColor(&base_col);
-                    rt.DrawTextLayout(origin1, &primary, brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
-                }
-                Sweep::Full => {
-                    brush.SetColor(&sung_col);
-                    rt.DrawTextLayout(origin1, &primary, brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
-                }
-                Sweep::Words { word, frac } => {
-                    brush.SetColor(&base_col);
-                    rt.DrawTextLayout(origin1, &primary, brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
-                    let words = inp
-                        .track
-                        .zip(inp.frame.line_idx)
-                        .and_then(|(t, i)| t.lines.get(i))
-                        .map(|l| l.words.as_slice())
-                        .unwrap_or(&[]);
-                    if let Some((lo, hi)) = sweep_clip_x(&primary, words, word, frac) {
-                        rt.PushAxisAlignedClip(
-                            &D2D_RECT_F {
-                                left: origin1.X + lo,
-                                top: 0.0,
-                                right: origin1.X + hi,
-                                bottom: h_dip,
+            let cjk_primary = crate::lyrics::cjk_glow_density_scale(inp.frame.primary)
+                .clamp(0.68, 1.0);
+            Self::draw_vocal_line(
+                rt,
+                brush,
+                &VocalDrawParams {
+                    layout: &primary,
+                    word_spans: &primary_spans,
+                    words: primary_words,
+                    origin: origin1,
+                    w_dip,
+                    h_dip,
+                    font_size,
+                    opacity,
+                    sweep: inp.frame.sweep,
+                    lyric_time_sec: inp.frame.lyric_time_sec,
+                    sung_rgb: primary_sung,
+                    unsung_rgb,
+                    unsung_alpha_mul: 1.0,
+                    sung_alpha_mul: 1.0,
+                    outline_enabled: inp.style.outline_enabled,
+                    outline_r,
+                    float_enabled: inp.style.float_enabled,
+                    float_scale: 1.0,
+                    glow_enabled: inp.style.glow_enabled,
+                    glow_intensity,
+                    glow_scale: 1.0,
+                    cjk_glow_factor: cjk_primary,
+                },
+            );
+
+            if let Some((sec_layout, sec_spans)) = secondary.as_ref() {
+                let origin2 = v2(PAD_X, line2_y);
+                let sec_txt = inp.frame.secondary.unwrap_or("");
+                let cjk_sec = crate::lyrics::cjk_glow_density_scale(sec_txt).clamp(0.68, 1.0);
+                match inp.frame.secondary_kind {
+                    SecondaryKind::DuetVocal => {
+                        let duet_font_sz = (font_size * 0.78).max(secondary_font_size(font_size));
+                        let sec_sung = if inp.frame.secondary_is_duet_secondary {
+                            duet_secondary_color(base_sung)
+                        } else {
+                            base_sung
+                        };
+                        Self::draw_vocal_line(
+                            rt,
+                            brush,
+                            &VocalDrawParams {
+                                layout: sec_layout,
+                                word_spans: sec_spans,
+                                words: secondary_words,
+                                origin: origin2,
+                                w_dip,
+                                h_dip,
+                                font_size: duet_font_sz,
+                                opacity,
+                                sweep: inp.frame.secondary_sweep,
+                                lyric_time_sec: inp.frame.lyric_time_sec,
+                                sung_rgb: sec_sung,
+                                unsung_rgb,
+                                unsung_alpha_mul: 0.90,
+                                sung_alpha_mul: 1.0,
+                                outline_enabled: inp.style.outline_enabled,
+                                outline_r: (outline_r * 0.85).max(1.0),
+                                float_enabled: inp.style.float_enabled,
+                                float_scale: 0.85,
+                                glow_enabled: inp.style.glow_enabled,
+                                glow_intensity,
+                                glow_scale: 0.85,
+                                cjk_glow_factor: cjk_sec,
                             },
-                            D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
                         );
-                        brush.SetColor(&sung_col);
-                        rt.DrawTextLayout(origin1, &primary, brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
-                        rt.PopAxisAlignedClip();
+                    }
+                    SecondaryKind::BackgroundVocal => {
+                        let bg_font_sz = secondary_font_size(font_size);
+                        let bg_sung = bg_vocal_sung_color(primary_sung);
+                        Self::draw_vocal_line(
+                            rt,
+                            brush,
+                            &VocalDrawParams {
+                                layout: sec_layout,
+                                word_spans: sec_spans,
+                                words: secondary_words,
+                                origin: origin2,
+                                w_dip,
+                                h_dip,
+                                font_size: bg_font_sz,
+                                opacity,
+                                sweep: inp.frame.secondary_sweep,
+                                lyric_time_sec: inp.frame.lyric_time_sec,
+                                sung_rgb: bg_sung,
+                                unsung_rgb,
+                                unsung_alpha_mul: 0.58,
+                                sung_alpha_mul: 0.88,
+                                outline_enabled: inp.style.outline_enabled,
+                                outline_r: 1.0,
+                                float_enabled: inp.style.float_enabled,
+                                float_scale: 0.72,
+                                glow_enabled: inp.style.glow_enabled,
+                                glow_intensity,
+                                glow_scale: 0.65,
+                                cjk_glow_factor: cjk_sec,
+                            },
+                        );
+                    }
+                    SecondaryKind::Translation | SecondaryKind::NextLine => {
+                        Self::draw_legible_text(
+                            rt,
+                            brush,
+                            sec_layout,
+                            origin2,
+                            1.0,
+                            opacity,
+                            inp.style.outline_enabled,
+                            None,
+                        );
+                        let a = if inp.frame.secondary_is_translation {
+                            0.88
+                        } else {
+                            0.64
+                        };
+                        brush.SetColor(&color(
+                            unsung_rgb[0],
+                            unsung_rgb[1],
+                            unsung_rgb[2],
+                            a * opacity,
+                        ));
+                        rt.DrawTextLayout(
+                            origin2,
+                            sec_layout,
+                            brush,
+                            D2D1_DRAW_TEXT_OPTIONS_NONE,
+                        );
                     }
                 }
-            }
-
-            if let Some(sec) = secondary.as_ref() {
-                let origin2 = v2(PAD_X, line2_y);
-                Self::draw_legible_text(rt, brush, sec, origin2, 1.0, opacity);
-                let a = if inp.frame.secondary_is_translation {
-                    0.88
-                } else {
-                    0.64
-                };
-                brush.SetColor(&color(1.0, 1.0, 1.0, a * opacity));
-                rt.DrawTextLayout(origin2, sec, brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
             }
 
             if hover_t > 0.004 {
@@ -1124,8 +2042,362 @@ impl OverlayRenderer {
         Ok(())
     }
 
-    /// Soft drop shadow + crisp dark outline under the glyph fill, so lyrics stay readable on
-    /// both white and black wallpapers without any GPU effect (works on software targets).
+    fn build_render_slices(p: &VocalDrawParams<'_>) -> Vec<RenderSlice> {
+        let single = vec![RenderSlice {
+            clip_l: 0.0,
+            clip_r: p.w_dip,
+            dy: 0.0,
+            active_boost: 1.0,
+        }];
+        if !p.float_enabled || p.words.is_empty() || p.word_spans.len() != p.words.len() {
+            return single;
+        }
+        let mut items: Vec<(f32, f32, f32)> = Vec::with_capacity(p.words.len());
+        let mut any_lifted = false;
+        for (i, w) in p.words.iter().enumerate() {
+            let (lo, hi) = p.word_spans[i];
+            if hi <= lo {
+                continue;
+            }
+            let raw_dy = eval_word_float_offset_dip(w, p.lyric_time_sec, p.font_size) * p.float_scale;
+            let dy = if raw_dy.abs() < 0.04 { 0.0 } else { raw_dy };
+            if dy != 0.0 {
+                any_lifted = true;
+            }
+            items.push((p.origin.X + lo, p.origin.X + hi, dy));
+        }
+        if !any_lifted || items.is_empty() {
+            return single;
+        }
+        items.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+        let n = items.len();
+        let mut raw_slices: Vec<RenderSlice> = Vec::with_capacity(n);
+        for i in 0..n {
+            let clip_l = if i == 0 {
+                0.0
+            } else {
+                0.5 * (items[i - 1].1 + items[i].0)
+            };
+            let clip_r = if i + 1 == n {
+                p.w_dip
+            } else {
+                0.5 * (items[i].1 + items[i + 1].0)
+            };
+            let dy = items[i].2;
+            let active_boost = if dy < -0.5 { 1.18 } else { 1.0 };
+            if let Some(last) = raw_slices.last_mut() {
+                if (last.dy - dy).abs() < 0.02 && (last.active_boost - active_boost).abs() < 0.01 {
+                    last.clip_r = clip_r;
+                    continue;
+                }
+            }
+            raw_slices.push(RenderSlice {
+                clip_l,
+                clip_r,
+                dy,
+                active_boost,
+            });
+        }
+        if raw_slices.is_empty() {
+            single
+        } else {
+            raw_slices
+        }
+    }
+
+    unsafe fn draw_vocal_line(
+        rt: &ID2D1RenderTarget,
+        brush: &ID2D1SolidColorBrush,
+        p: &VocalDrawParams<'_>,
+    ) {
+        let sung_span: Option<(f32, f32)> = match p.sweep {
+            Sweep::None => None,
+            Sweep::Full => Some((0.0, p.w_dip)),
+            Sweep::Words { word, frac } => {
+                sweep_clip_x(p.layout, p.words, word, frac).map(|(lo, hi)| (p.origin.X + lo, p.origin.X + hi))
+            }
+        };
+        let slices = Self::build_render_slices(p);
+        let multi_slice = slices.len() > 1;
+
+        // Pass 1: Soft radiant optical glow behind the outline & glyph fill on sung text.
+        if p.glow_enabled && p.glow_intensity > 0.01 {
+            if let Some((s_lo, s_hi)) = sung_span {
+                for sl in &slices {
+                    let g_lo = sl.clip_l.max(s_lo);
+                    let g_hi = sl.clip_r.min(s_hi);
+                    if g_hi - g_lo <= 0.1 {
+                        continue;
+                    }
+                    let need_clip = multi_slice || g_lo > 0.01 || g_hi < p.w_dip - 0.01;
+                    let clip_x = need_clip.then_some((g_lo, g_hi));
+                    Self::draw_optical_glow(
+                        rt,
+                        brush,
+                        p.layout,
+                        v2(p.origin.X, p.origin.Y + sl.dy),
+                        p.h_dip,
+                        p.font_size,
+                        p.sung_rgb,
+                        p.glow_intensity * p.glow_scale * p.cjk_glow_factor * sl.active_boost,
+                        p.opacity * p.sung_alpha_mul,
+                        clip_x,
+                    );
+                }
+            }
+        }
+
+        // Pass 2: Drop shadow + crisp dark outline (drawn over outer glow so light wallpapers stay razor sharp).
+        for sl in &slices {
+            let clip_x = multi_slice.then_some((sl.clip_l, sl.clip_r));
+            Self::draw_legible_text(
+                rt,
+                brush,
+                p.layout,
+                v2(p.origin.X, p.origin.Y + sl.dy),
+                p.outline_r,
+                p.opacity,
+                p.outline_enabled,
+                clip_x.map(|(l, r)| (l, r, p.h_dip)),
+            );
+        }
+
+        // Pass 3: Unsung base fill + sung accent fill (disjoint at the sweep frontier for pure color).
+        let sung_col = color(
+            p.sung_rgb[0],
+            p.sung_rgb[1],
+            p.sung_rgb[2],
+            p.opacity * p.sung_alpha_mul,
+        );
+        let unsung_col = color(
+            p.unsung_rgb[0],
+            p.unsung_rgb[1],
+            p.unsung_rgb[2],
+            p.opacity * p.unsung_alpha_mul,
+        );
+        for sl in &slices {
+            let origin = v2(p.origin.X, p.origin.Y + sl.dy);
+            match sung_span {
+                None => {
+                    Self::draw_clipped_fill(
+                        rt,
+                        brush,
+                        p.layout,
+                        origin,
+                        unsung_col,
+                        multi_slice.then_some((sl.clip_l, sl.clip_r, p.h_dip)),
+                    );
+                }
+                Some((s_lo, s_hi)) if s_lo <= sl.clip_l + 0.01 && s_hi >= sl.clip_r - 0.01 => {
+                    Self::draw_clipped_fill(
+                        rt,
+                        brush,
+                        p.layout,
+                        origin,
+                        sung_col,
+                        multi_slice.then_some((sl.clip_l, sl.clip_r, p.h_dip)),
+                    );
+                }
+                Some((s_lo, s_hi)) if s_hi <= sl.clip_l + 0.01 || s_lo >= sl.clip_r - 0.01 => {
+                    Self::draw_clipped_fill(
+                        rt,
+                        brush,
+                        p.layout,
+                        origin,
+                        unsung_col,
+                        multi_slice.then_some((sl.clip_l, sl.clip_r, p.h_dip)),
+                    );
+                }
+                Some((s_lo, s_hi)) => {
+                    let g_lo = sl.clip_l.max(s_lo);
+                    let g_hi = sl.clip_r.min(s_hi);
+                    // Unsung left remainder (if RTL or delayed start)
+                    if g_lo - sl.clip_l > 0.05 {
+                        Self::draw_clipped_fill(
+                            rt,
+                            brush,
+                            p.layout,
+                            origin,
+                            unsung_col,
+                            Some((sl.clip_l, g_lo, p.h_dip)),
+                        );
+                    }
+                    // Unsung right remainder
+                    if sl.clip_r - g_hi > 0.05 {
+                        Self::draw_clipped_fill(
+                            rt,
+                            brush,
+                            p.layout,
+                            origin,
+                            unsung_col,
+                            Some((g_hi, sl.clip_r, p.h_dip)),
+                        );
+                    }
+                    // Sung span
+                    if g_hi - g_lo > 0.05 {
+                        Self::draw_clipped_fill(
+                            rt,
+                            brush,
+                            p.layout,
+                            origin,
+                            sung_col,
+                            Some((g_lo, g_hi, p.h_dip)),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[inline]
+    unsafe fn draw_clipped_fill(
+        rt: &ID2D1RenderTarget,
+        brush: &ID2D1SolidColorBrush,
+        layout: &IDWriteTextLayout,
+        origin: windows_numerics::Vector2,
+        col: D2D1_COLOR_F,
+        clip_x: Option<(f32, f32, f32)>,
+    ) {
+        brush.SetColor(&col);
+        if let Some((l, r, h_dip)) = clip_x {
+            rt.PushAxisAlignedClip(
+                &D2D_RECT_F {
+                    left: l,
+                    top: 0.0,
+                    right: r,
+                    bottom: h_dip,
+                },
+                D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            );
+            rt.DrawTextLayout(origin, layout, brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
+            rt.PopAxisAlignedClip();
+        } else {
+            rt.DrawTextLayout(origin, layout, brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
+        }
+    }
+
+    /// Dual-ring soft radial optical bloom behind sung glyphs.
+    /// Shifts any horizontal clip alongside `dx` so neighbouring unsung glyphs never bleed into
+    /// the halo and the halo itself is never hard-cut at word boundaries.
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn draw_optical_glow(
+        rt: &ID2D1RenderTarget,
+        brush: &ID2D1SolidColorBrush,
+        layout: &IDWriteTextLayout,
+        origin: windows_numerics::Vector2,
+        h_dip: f32,
+        font_size: f32,
+        sung_rgb: [f32; 3],
+        intensity: f32,
+        opacity: f32,
+        clip_x: Option<(f32, f32)>,
+    ) {
+        const OUTER_DIRS: [(f32, f32); 12] = [
+            (1.0, 0.0),
+            (0.8660, 0.5),
+            (0.5, 0.8660),
+            (0.0, 1.0),
+            (-0.5, 0.8660),
+            (-0.8660, 0.5),
+            (-1.0, 0.0),
+            (-0.8660, -0.5),
+            (-0.5, -0.8660),
+            (0.0, -1.0),
+            (0.5, -0.8660),
+            (0.8660, -0.5),
+        ];
+        const INNER_DIRS: [(f32, f32); 8] = [
+            (1.0, 0.0),
+            (0.7071, 0.7071),
+            (0.0, 1.0),
+            (-0.7071, 0.7071),
+            (-1.0, 0.0),
+            (-0.7071, -0.7071),
+            (0.0, -1.0),
+            (0.7071, -0.7071),
+        ];
+        let g = intensity.clamp(0.0, 1.25);
+        if g <= 0.01 {
+            return;
+        }
+        // Subtle +14% luminance lift toward white gives the bloom an authentic optical radiance.
+        let glow_rgb = [
+            sung_rgb[0] + (1.0 - sung_rgb[0]) * 0.14,
+            sung_rgb[1] + (1.0 - sung_rgb[1]) * 0.14,
+            sung_rgb[2] + (1.0 - sung_rgb[2]) * 0.14,
+        ];
+        let r_out = (font_size * 0.21).clamp(4.2, 9.8) * (0.72 + 0.28 * g.min(1.0));
+        let r_in = (font_size * 0.095).clamp(2.2, 4.8) * (0.76 + 0.24 * g.min(1.0));
+        let a_out = (0.056 * g * opacity).clamp(0.0, 0.24);
+        let a_in = (0.11 * g * opacity).clamp(0.0, 0.36);
+
+        brush.SetColor(&color(glow_rgb[0], glow_rgb[1], glow_rgb[2], a_out));
+        for (ux, uy) in OUTER_DIRS {
+            let dx = ux * r_out;
+            let dy = uy * r_out;
+            if let Some((l, r)) = clip_x {
+                rt.PushAxisAlignedClip(
+                    &D2D_RECT_F {
+                        left: l + dx,
+                        top: 0.0,
+                        right: r + dx,
+                        bottom: h_dip,
+                    },
+                    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                );
+                rt.DrawTextLayout(
+                    v2(origin.X + dx, origin.Y + dy),
+                    layout,
+                    brush,
+                    D2D1_DRAW_TEXT_OPTIONS_NONE,
+                );
+                rt.PopAxisAlignedClip();
+            } else {
+                rt.DrawTextLayout(
+                    v2(origin.X + dx, origin.Y + dy),
+                    layout,
+                    brush,
+                    D2D1_DRAW_TEXT_OPTIONS_NONE,
+                );
+            }
+        }
+
+        brush.SetColor(&color(glow_rgb[0], glow_rgb[1], glow_rgb[2], a_in));
+        for (ux, uy) in INNER_DIRS {
+            let dx = ux * r_in;
+            let dy = uy * r_in;
+            if let Some((l, r)) = clip_x {
+                rt.PushAxisAlignedClip(
+                    &D2D_RECT_F {
+                        left: l + dx,
+                        top: 0.0,
+                        right: r + dx,
+                        bottom: h_dip,
+                    },
+                    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                );
+                rt.DrawTextLayout(
+                    v2(origin.X + dx, origin.Y + dy),
+                    layout,
+                    brush,
+                    D2D1_DRAW_TEXT_OPTIONS_NONE,
+                );
+                rt.PopAxisAlignedClip();
+            } else {
+                rt.DrawTextLayout(
+                    v2(origin.X + dx, origin.Y + dy),
+                    layout,
+                    brush,
+                    D2D1_DRAW_TEXT_OPTIONS_NONE,
+                );
+            }
+        }
+    }
+
+    /// Soft drop shadow + optional crisp dark outline under the glyph fill, so lyrics stay readable
+    /// on both white and black wallpapers without any GPU effect (works on software targets).
+    #[allow(clippy::too_many_arguments)]
     unsafe fn draw_legible_text(
         rt: &ID2D1RenderTarget,
         brush: &ID2D1SolidColorBrush,
@@ -1133,6 +2405,8 @@ impl OverlayRenderer {
         origin: windows_numerics::Vector2,
         outline_r: f32,
         opacity: f32,
+        outline_enabled: bool,
+        clip_x: Option<(f32, f32, f32)>,
     ) {
         const DIRS: [(f32, f32); 8] = [
             (1.0, 0.0),
@@ -1144,25 +2418,55 @@ impl OverlayRenderer {
             (0.0, -1.0),
             (0.7071, -0.7071),
         ];
+        const SOFT_DIRS: [(f32, f32); 4] = [
+            (0.7071, 0.7071),
+            (-0.7071, 0.7071),
+            (-0.7071, -0.7071),
+            (0.7071, -0.7071),
+        ];
+        let draw_tap = |dx: f32, dy: f32| {
+            if let Some((l, r, h_dip)) = clip_x {
+                rt.PushAxisAlignedClip(
+                    &D2D_RECT_F {
+                        left: l + dx,
+                        top: 0.0,
+                        right: r + dx,
+                        bottom: h_dip,
+                    },
+                    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                );
+                rt.DrawTextLayout(
+                    v2(origin.X + dx, origin.Y + dy),
+                    layout,
+                    brush,
+                    D2D1_DRAW_TEXT_OPTIONS_NONE,
+                );
+                rt.PopAxisAlignedClip();
+            } else {
+                rt.DrawTextLayout(
+                    v2(origin.X + dx, origin.Y + dy),
+                    layout,
+                    brush,
+                    D2D1_DRAW_TEXT_OPTIONS_NONE,
+                );
+            }
+        };
         let shadow_r = outline_r * 1.9;
         let shadow_dy = outline_r * 1.4;
-        brush.SetColor(&color(0.0, 0.0, 0.0, 0.13 * opacity));
-        for (dx, dy) in DIRS {
-            rt.DrawTextLayout(
-                v2(origin.X + dx * shadow_r, origin.Y + shadow_dy + dy * shadow_r),
-                layout,
-                brush,
-                D2D1_DRAW_TEXT_OPTIONS_NONE,
-            );
-        }
-        brush.SetColor(&color(0.02, 0.02, 0.03, 0.62 * opacity));
-        for (dx, dy) in DIRS {
-            rt.DrawTextLayout(
-                v2(origin.X + dx * outline_r, origin.Y + dy * outline_r),
-                layout,
-                brush,
-                D2D1_DRAW_TEXT_OPTIONS_NONE,
-            );
+        if outline_enabled {
+            brush.SetColor(&color(0.0, 0.0, 0.0, 0.13 * opacity));
+            for (ux, uy) in DIRS {
+                draw_tap(ux * shadow_r, shadow_dy + uy * shadow_r);
+            }
+            brush.SetColor(&color(0.02, 0.02, 0.03, 0.62 * opacity));
+            for (ux, uy) in DIRS {
+                draw_tap(ux * outline_r, uy * outline_r);
+            }
+        } else {
+            brush.SetColor(&color(0.0, 0.0, 0.0, 0.14 * opacity));
+            for (ux, uy) in SOFT_DIRS {
+                draw_tap(ux * outline_r * 1.2, outline_r * 1.2 + uy * outline_r * 0.9);
+            }
         }
     }
 
@@ -1504,6 +2808,7 @@ struct OverlayState {
     hover: bool,
     hover_t: f32,
     last_tick: Instant,
+    last_zorder_watch: Instant,
     hovered_button: Option<OverlayButton>,
     pressed_button: Option<OverlayButton>,
     drag: Option<DragState>,
@@ -1546,12 +2851,13 @@ fn primary_work_rect() -> ScreenRect {
 }
 
 /// Places the window fully on a connected monitor: clamp into the virtual desktop, then into the
-/// nearest monitor (covers gaps between differently sized monitors and unplugged displays).
-fn resolve_screen_pos(pos: Option<[i32; 2]>, size: (i32, i32)) -> [i32; 2] {
+/// nearest monitor (`rcMonitor` when `above_taskbar == true`, `rcWork` when `false`).
+fn resolve_screen_pos(pos: Option<[i32; 2]>, size: (i32, i32), above_taskbar: bool) -> [i32; 2] {
     let Some(p) = pos else {
         return default_overlay_pos(primary_work_rect(), size);
     };
-    let p = clamp_to_rect(p, size, virtual_screen_rect());
+    let virt = virtual_screen_rect();
+    let p = clamp_to_rect(p, size, virt);
     unsafe {
         let rc = RECT {
             left: p[0],
@@ -1568,7 +2874,14 @@ fn resolve_screen_pos(pos: Option<[i32; 2]>, size: (i32, i32)) -> [i32; 2] {
             ..Default::default()
         };
         if GetMonitorInfoW(mon, &mut mi).as_bool() {
-            clamp_to_rect(p, size, ScreenRect::from_rect(mi.rcMonitor))
+            clamp_pos_for_monitor(
+                p,
+                size,
+                virt,
+                ScreenRect::from_rect(mi.rcMonitor),
+                ScreenRect::from_rect(mi.rcWork),
+                above_taskbar,
+            )
         } else {
             p
         }
@@ -1622,8 +2935,8 @@ fn run_overlay(shared: &Arc<Shared>, main_hwnd: usize) {
         // Re-registration after a previous overlay session fails harmlessly.
         let _ = RegisterClassExW(&wc);
 
-        let size0 = overlay_size_px(snap.style.font_size, 1.0);
-        let pos0 = resolve_screen_pos(snap.pos, size0);
+        let size0 = overlay_size_px_for(snap.style.font_size, snap.style.single_line, 1.0);
+        let pos0 = resolve_screen_pos(snap.pos, size0, snap.style.above_taskbar);
         let hwnd = match CreateWindowExW(
             overlay_ex_style(snap.style.locked),
             class_name,
@@ -1651,9 +2964,10 @@ fn run_overlay(shared: &Arc<Shared>, main_hwnd: usize) {
         }
 
         let scale = window_scale(hwnd);
-        let size = overlay_size_px(snap.style.font_size, scale);
-        let pos = resolve_screen_pos(snap.pos, size);
+        let size = overlay_size_px_for(snap.style.font_size, snap.style.single_line, scale);
+        let pos = resolve_screen_pos(snap.pos, size, snap.style.above_taskbar);
         let locked = snap.style.locked;
+        let now_init = Instant::now();
         OVERLAY.with(|cell| {
             *cell.borrow_mut() = Some(OverlayState {
                 hwnd,
@@ -1668,7 +2982,8 @@ fn run_overlay(shared: &Arc<Shared>, main_hwnd: usize) {
                 applied_locked: locked,
                 hover: false,
                 hover_t: 0.0,
-                last_tick: Instant::now(),
+                last_tick: now_init,
+                last_zorder_watch: now_init,
                 hovered_button: None,
                 pressed_button: None,
                 drag: None,
@@ -1843,22 +3158,71 @@ impl OverlayState {
         self.dirty = true;
     }
 
+    fn assert_above_taskbar_zorder(&mut self, force: bool) {
+        if self.hidden || !self.snap.style.above_taskbar {
+            return;
+        }
+        unsafe {
+            let need_promote = force || GetWindow(self.hwnd, GW_HWNDPREV).is_ok();
+            if need_promote {
+                let _ = SetWindowPos(
+                    self.hwnd,
+                    Some(HWND_TOPMOST),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                );
+            }
+        }
+    }
+
     fn apply_snapshot(&mut self, snap: DesktopLyricsSnapshot) {
         let reposition = snap.pos_epoch != self.snap.pos_epoch;
-        let resized = snap.style.font_size != self.snap.style.font_size;
+        let resized = snap.style.font_size != self.snap.style.font_size
+            || snap.style.single_line != self.snap.style.single_line;
+        let above_changed = snap.style.above_taskbar != self.snap.style.above_taskbar;
         let locked = snap.style.locked;
         self.snap = snap;
         self.set_locked_style(locked);
         if resized {
-            let new_size = overlay_size_px(self.snap.style.font_size, self.scale);
+            let new_size = overlay_size_px_for(
+                self.snap.style.font_size,
+                self.snap.style.single_line,
+                self.scale,
+            );
             let anchored = resize_anchor_pos(self.pos, self.size, new_size);
             self.size = new_size;
-            self.pos = resolve_screen_pos(Some(anchored), new_size);
+            self.pos = resolve_screen_pos(Some(anchored), new_size, self.snap.style.above_taskbar);
             self.surface = None;
             self.post_main(DesktopLyricsCommand::Moved, pack_screen_pos(self.pos));
         }
         if reposition {
-            self.pos = resolve_screen_pos(self.snap.pos, self.size);
+            self.pos = resolve_screen_pos(self.snap.pos, self.size, self.snap.style.above_taskbar);
+        }
+        if above_changed {
+            if self.snap.style.above_taskbar {
+                self.last_zorder_watch = Instant::now();
+                self.assert_above_taskbar_zorder(true);
+            } else {
+                let clamped = resolve_screen_pos(Some(self.pos), self.size, false);
+                if clamped != self.pos {
+                    self.pos = clamped;
+                    unsafe {
+                        let _ = SetWindowPos(
+                            self.hwnd,
+                            None,
+                            self.pos[0],
+                            self.pos[1],
+                            0,
+                            0,
+                            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                        );
+                    }
+                    self.post_main(DesktopLyricsCommand::Moved, pack_screen_pos(self.pos));
+                }
+            }
         }
         self.dirty = true;
     }
@@ -1867,7 +3231,11 @@ impl OverlayState {
         let scale = window_scale(self.hwnd);
         if (scale - self.scale).abs() > 0.001 {
             self.scale = scale;
-            let new_size = overlay_size_px(self.snap.style.font_size, scale);
+            let new_size = overlay_size_px_for(
+                self.snap.style.font_size,
+                self.snap.style.single_line,
+                scale,
+            );
             self.pos = resize_anchor_pos(self.pos, self.size, new_size);
             self.size = new_size;
             self.surface = None;
@@ -1876,7 +3244,7 @@ impl OverlayState {
         }
         if self.needs_reclamp && self.drag.is_none() {
             self.needs_reclamp = false;
-            self.pos = resolve_screen_pos(Some(self.pos), self.size);
+            self.pos = resolve_screen_pos(Some(self.pos), self.size, self.snap.style.above_taskbar);
             self.dirty = true;
         }
     }
@@ -1890,6 +3258,13 @@ impl OverlayState {
             return;
         }
         self.sync_dpi_and_bounds();
+
+        if self.snap.style.above_taskbar
+            && now.saturating_duration_since(self.last_zorder_watch) >= ABOVE_TASKBAR_WATCH_INTERVAL
+        {
+            self.last_zorder_watch = now;
+            self.assert_above_taskbar_zorder(false);
+        }
 
         let dt = now.saturating_duration_since(self.last_tick).as_secs_f32().min(0.1);
         self.last_tick = now;
@@ -1909,13 +3284,15 @@ impl OverlayState {
 
         let t = self.snap.position_at(now);
         let track = self.snap.track.clone();
-        let frame = resolve_frame(
+        let frame = resolve_frame_ex(
             track.as_deref(),
             &self.snap.title_artist,
             t,
             self.snap.style.show_translation,
+            self.snap.style.single_line,
+            self.snap.style.multi_vocal_enabled,
         );
-        let key = self.visual_key(&frame);
+        let key = self.visual_key(&frame, track.as_deref());
         if !self.dirty && self.last_visual_key == Some(key) {
             return;
         }
@@ -1941,19 +3318,66 @@ impl OverlayState {
         self.present();
     }
 
-    fn visual_key(&self, frame: &DisplayFrame<'_>) -> u64 {
+    fn visual_key(&self, frame: &DisplayFrame<'_>, track: Option<&DesktopLyricsTrack>) -> u64 {
         let mut h = 0xcbf2_9ce4_8422_2325u64;
         fnv_mix(&mut h, frame.primary.as_bytes());
         fnv_mix(&mut h, &[0xfe]);
         fnv_mix(&mut h, frame.secondary.unwrap_or("").as_bytes());
-        let sweep_q: (u8, u64, u32) = match frame.sweep {
-            Sweep::None => (0, 0, 0),
-            Sweep::Full => (1, 0, 0),
-            Sweep::Words { word, frac } => (2, word as u64, (frac * 1024.0) as u32),
+        let mix_sweep = |h: &mut u64, sw: Sweep| {
+            let (tag, w, f): (u8, u64, u32) = match sw {
+                Sweep::None => (0, 0, 0),
+                Sweep::Full => (1, 0, 0),
+                Sweep::Words { word, frac } => (2, word as u64, (frac * 1024.0) as u32),
+            };
+            fnv_mix(h, &[tag]);
+            fnv_mix(h, &w.to_le_bytes());
+            fnv_mix(h, &f.to_le_bytes());
         };
-        fnv_mix(&mut h, &[sweep_q.0, frame.secondary_is_translation as u8]);
-        fnv_mix(&mut h, &sweep_q.1.to_le_bytes());
-        fnv_mix(&mut h, &sweep_q.2.to_le_bytes());
+        mix_sweep(&mut h, frame.sweep);
+        mix_sweep(&mut h, frame.secondary_sweep);
+        fnv_mix(
+            &mut h,
+            &[
+                frame.secondary_is_translation as u8,
+                frame.secondary_kind as u8,
+                frame.primary_is_duet_secondary as u8,
+                frame.secondary_is_duet_secondary as u8,
+            ],
+        );
+        if self.snap.style.float_enabled {
+            let fsz = clamp_font_size(self.snap.style.font_size);
+            if let Some(words) = track
+                .zip(frame.line_idx)
+                .and_then(|(tr, i)| tr.lines.get(i))
+                .map(|l| l.words.as_slice())
+            {
+                for w in words {
+                    let dy = eval_word_float_offset_dip(w, frame.lyric_time_sec, fsz);
+                    if dy.abs() >= 0.04 {
+                        fnv_mix(&mut h, &((dy * 32.0).round() as i16).to_le_bytes());
+                    }
+                }
+            }
+            let sec_words: &[DesktopLyricWord] = match frame.secondary_kind {
+                SecondaryKind::BackgroundVocal => track
+                    .zip(frame.secondary_line_idx)
+                    .and_then(|(tr, i)| tr.lines.get(i))
+                    .map(|l| l.bg_words.as_slice())
+                    .unwrap_or(&[]),
+                SecondaryKind::DuetVocal => track
+                    .zip(frame.secondary_line_idx)
+                    .and_then(|(tr, i)| tr.lines.get(i))
+                    .map(|l| l.words.as_slice())
+                    .unwrap_or(&[]),
+                SecondaryKind::Translation | SecondaryKind::NextLine => &[],
+            };
+            for w in sec_words {
+                let dy = eval_word_float_offset_dip(w, frame.lyric_time_sec, secondary_font_size(fsz));
+                if dy.abs() >= 0.04 {
+                    fnv_mix(&mut h, &((dy * 32.0).round() as i16).to_le_bytes());
+                }
+            }
+        }
         fnv_mix(&mut h, &((self.hover_t * 64.0) as u32).to_le_bytes());
         let btn = |b: Option<OverlayButton>| b.map_or(0xff, |b| b as u8);
         fnv_mix(
@@ -2016,14 +3440,19 @@ impl OverlayState {
         } else {
             0.0
         };
-        if self.hover_t != target {
-            return Some(FRAME_INTERVAL);
-        }
-        next_frame_delay(
-            self.snap.track.as_deref(),
-            self.snap.position_at(now),
-            self.snap.playing,
-        )
+        let anim_delay = if self.hover_t != target {
+            Some(FRAME_INTERVAL)
+        } else {
+            next_frame_delay_ex(
+                self.snap.track.as_deref(),
+                self.snap.position_at(now),
+                self.snap.playing,
+                self.snap.style.float_enabled,
+                self.snap.style.multi_vocal_enabled,
+                self.snap.style.single_line,
+            )
+        };
+        effective_overlay_wait_delay(anim_delay, self.snap.style.above_taskbar, self.hidden)
     }
 
     fn local_dip(&self, lparam: LPARAM) -> (f32, f32) {
@@ -2063,15 +3492,20 @@ impl OverlayState {
                 let next = drag_window_pos(drag.origin, drag.press_cursor, cur);
                 if next != self.pos {
                     self.pos = next;
+                    let (insert_after, flags) = if self.snap.style.above_taskbar {
+                        (Some(HWND_TOPMOST), SWP_NOSIZE | SWP_NOACTIVATE)
+                    } else {
+                        (None, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE)
+                    };
                     unsafe {
                         let _ = SetWindowPos(
                             self.hwnd,
-                            None,
+                            insert_after,
                             next[0],
                             next[1],
                             0,
                             0,
-                            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                            flags,
                         );
                     }
                 }
@@ -2107,16 +3541,21 @@ impl OverlayState {
     fn finish_drag(&mut self) {
         if let Some(drag) = self.drag.take() {
             if drag.moved {
-                self.pos = resolve_screen_pos(Some(self.pos), self.size);
+                self.pos = resolve_screen_pos(Some(self.pos), self.size, self.snap.style.above_taskbar);
+                let (insert_after, flags) = if self.snap.style.above_taskbar {
+                    (Some(HWND_TOPMOST), SWP_NOSIZE | SWP_NOACTIVATE)
+                } else {
+                    (None, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE)
+                };
                 unsafe {
                     let _ = SetWindowPos(
                         self.hwnd,
-                        None,
+                        insert_after,
                         self.pos[0],
                         self.pos[1],
                         0,
                         0,
-                        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                        flags,
                     );
                 }
                 self.post_main(DesktopLyricsCommand::Moved, pack_screen_pos(self.pos));
@@ -2204,6 +3643,20 @@ unsafe extern "system" fn overlay_wnd_proc(
             if let Ok(c) = cursor {
                 SetCursor(Some(c));
                 return LRESULT(1);
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_WINDOWPOSCHANGING => {
+            if lparam.0 != 0
+                && with_state(|st| st.snap.style.above_taskbar && !st.hidden).unwrap_or(false)
+            {
+                let wp = &mut *(lparam.0 as *mut WINDOWPOS);
+                if (wp.flags & SWP_HIDEWINDOW).0 == 0 {
+                    if (wp.flags & SWP_NOZORDER).0 == 0 && wp.hwndInsertAfter != HWND_TOPMOST {
+                        wp.hwndInsertAfter = HWND_TOPMOST;
+                    }
+                    wp.flags |= SWP_NOACTIVATE;
+                }
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
@@ -2717,5 +4170,448 @@ mod tests {
 
         assert_eq!(renderer.end_draw_errors(), 0, "zero D2D EndDraw errors");
         eprintln!("desktop lyrics render cost per frame: {timings:?}; PNGs in {}", out_dir.display());
+    }
+
+    fn multi_vocal_parsed() -> ParsedLyrics {
+        let mut l0 = word_line(
+            10.0,
+            &[
+                ("Shimmer ", 10.0, 10.55),
+                ("bright ", 10.55, 11.20),
+                ("tonight", 11.20, 12.10),
+            ],
+            Some("今夜闪耀光芒"),
+        );
+        l0.syllables[1].is_explicit_emphasis = true;
+        l0.bg_text = Some("(ooh, stay with me)".to_string());
+        let bg_parts = [
+            ("(ooh, ", 10.40, 10.80),
+            ("stay ", 10.80, 11.30),
+            ("with me)", 11.30, 12.20),
+        ];
+        let mut bg_off = 0u32;
+        for (txt, s, e) in bg_parts {
+            l0.bg_syllables.push(syl(txt, s, e, bg_off));
+            bg_off += txt.encode_utf16().count() as u32;
+        }
+
+        // Concurrent overlapping duet: v1 starts at 14.0..17.2, v2 overlaps at 14.8..18.0.
+        let l1 = word_line(
+            14.0,
+            &[
+                ("夜空", 14.0, 14.8),
+                ("星海", 14.8, 15.8),
+                ("为你闪亮", 15.8, 17.2),
+            ],
+            None,
+        );
+        let mut l2 = word_line(
+            14.8,
+            &[
+                ("Together ", 14.8, 15.6),
+                ("we ", 15.6, 16.3),
+                ("shine on", 16.3, 18.0),
+            ],
+            None,
+        );
+        l2.is_duet_secondary = true;
+
+        ParsedLyrics {
+            source_name: "test-multi-vocal".into(),
+            is_syllable_synced: true,
+            lines: vec![l0, l1, l2],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn desktop_lyrics_word_float_lift_curve_bounds_and_smooth_return() {
+        assert_eq!(clamp_glow_intensity(-1.0), GLOW_INTENSITY_MIN);
+        assert_eq!(clamp_glow_intensity(5.0), GLOW_INTENSITY_MAX);
+        assert_eq!(clamp_glow_intensity(f32::NAN), GLOW_INTENSITY_DEFAULT);
+        assert_eq!(clamp_font_weight(0), FONT_WEIGHT_DEFAULT);
+        assert_eq!(clamp_font_weight(300), FONT_WEIGHT_REGULAR);
+        assert_eq!(clamp_font_weight(580), FONT_WEIGHT_SEMIBOLD);
+        assert_eq!(clamp_font_weight(900), FONT_WEIGHT_BOLD);
+
+        let normal = DesktopLyricWord {
+            start_sec: 10.0,
+            end_sec: 10.5,
+            utf16_start: 0,
+            utf16_len: 5,
+            is_emphasized: false,
+        };
+        let emphasized = DesktopLyricWord {
+            start_sec: 10.0,
+            end_sec: 11.0,
+            utf16_start: 0,
+            utf16_len: 6,
+            is_emphasized: true,
+        };
+
+        // Before start => resting baseline 0.0
+        assert_eq!(eval_word_float_offset_dip(&normal, 9.9, 28.0), 0.0);
+        assert_eq!(eval_word_float_offset_dip(&normal, 10.0, 28.0), 0.0);
+        assert_eq!(eval_word_float_offset_dip(&normal, f64::NAN, 28.0), 0.0);
+
+        // Mid-word => upward lift strictly inside -4.5..=-2.0 DIP
+        let mid_norm = eval_word_float_offset_dip(&normal, 10.25, 28.0);
+        assert!(
+            (-FLOAT_LIFT_MAX_PEAK_DIP..=-FLOAT_LIFT_MIN_PEAK_DIP).contains(&mid_norm),
+            "normal word mid lift should be in [-4.5, -2.0] DIP, got {mid_norm}"
+        );
+        let mid_emph = eval_word_float_offset_dip(&emphasized, 10.5, 28.0);
+        assert!(
+            mid_emph < mid_norm && mid_emph >= -FLOAT_LIFT_MAX_PEAK_DIP,
+            "emphasized word ({mid_emph}) must float higher than normal ({mid_norm}) and stay >= -4.5"
+        );
+        // Even at max font size, lift never exceeds -4.5 DIP.
+        let max_size_lift = eval_word_float_offset_dip(&emphasized, 10.5, FONT_SIZE_MAX);
+        assert!(
+            (-FLOAT_LIFT_MAX_PEAK_DIP..=-FLOAT_LIFT_MIN_PEAK_DIP).contains(&max_size_lift),
+            "max font lift clamped inside [-4.5, -2.0], got {max_size_lift}"
+        );
+
+        // Smooth return after end_sec back to 0.0
+        let at_end = eval_word_float_offset_dip(&normal, 10.5, 28.0);
+        let mid_ret = eval_word_float_offset_dip(&normal, 10.5 + FLOAT_RETURN_SEC * 0.5, 28.0);
+        let after_ret = eval_word_float_offset_dip(&normal, 10.5 + FLOAT_RETURN_SEC + 0.01, 28.0);
+        assert!(at_end < -1.0, "still gently buoyed at word end: {at_end}");
+        assert!(
+            mid_ret > at_end && mid_ret < 0.0,
+            "smooth monotonic return midway: at_end={at_end}, mid_ret={mid_ret}"
+        );
+        assert_eq!(after_ret, 0.0, "fully settled back to 0.0 after return window");
+    }
+
+    #[test]
+    fn desktop_lyrics_multi_vocal_duet_bg_vocal_and_single_line_resolution() {
+        let track = DesktopLyricsTrack::from_parsed(&multi_vocal_parsed());
+        assert!(track.has_duet, "duet track flag must be detected");
+        assert_eq!(track.lines[0].bg_text.as_deref(), Some("(ooh, stay with me)"));
+        assert_eq!(track.lines[0].bg_words.len(), 3);
+        assert!(track.lines[2].is_duet_secondary);
+
+        // 1. Background vocal renders with synced sweep when multi_vocal is ON.
+        let bg_frame = resolve_frame_ex(Some(&track), "Song - Artist", 11.05, true, false, true);
+        assert_eq!(bg_frame.secondary_kind, SecondaryKind::BackgroundVocal);
+        assert_eq!(bg_frame.secondary, Some("(ooh, stay with me)"));
+        assert!(
+            matches!(bg_frame.secondary_sweep, Sweep::Words { word: 1, frac } if (frac - 0.5).abs() < 0.05),
+            "bg vocal must carry its own synced word sweep: {:?}",
+            bg_frame.secondary_sweep
+        );
+
+        // With multi_vocal OFF, falls back cleanly to translation.
+        let no_mv = resolve_frame_ex(Some(&track), "Song - Artist", 11.05, true, false, false);
+        assert_eq!(no_mv.secondary_kind, SecondaryKind::Translation);
+        assert_eq!(no_mv.secondary, Some("今夜闪耀光芒"));
+
+        // 2. Concurrent overlapping duet places v1 on row 1 and v2 on row 2 with independent sweeps.
+        let duet_frame = resolve_frame_ex(Some(&track), "Song - Artist", 15.2, true, false, true);
+        assert_eq!(duet_frame.secondary_kind, SecondaryKind::DuetVocal);
+        assert!(!duet_frame.primary_is_duet_secondary);
+        assert!(duet_frame.secondary_is_duet_secondary);
+        assert_eq!(duet_frame.primary, "夜空星海为你闪亮");
+        assert_eq!(duet_frame.secondary, Some("Together we shine on"));
+        assert!(matches!(duet_frame.sweep, Sweep::Words { word: 1, .. }));
+        assert!(matches!(duet_frame.secondary_sweep, Sweep::Words { word: 0, .. }));
+
+        // 3. Duet alignment & distinct secondary vocal color.
+        assert_eq!(
+            resolve_line_align(DesktopLyricsAlign::Center, true, false, false),
+            DesktopLyricsAlign::Left
+        );
+        assert_eq!(
+            resolve_line_align(DesktopLyricsAlign::Center, true, true, false),
+            DesktopLyricsAlign::Right
+        );
+        assert_eq!(
+            resolve_line_align(DesktopLyricsAlign::Right, true, false, false),
+            DesktopLyricsAlign::Right,
+            "explicit user alignment overrides duet auto-split"
+        );
+        let p_col = sung_color([250, 45, 72]);
+        let s_col = duet_secondary_color(p_col);
+        let col_diff = (p_col[0] - s_col[0]).abs()
+            + (p_col[1] - s_col[1]).abs()
+            + (p_col[2] - s_col[2]).abs();
+        assert!(
+            col_diff > 0.65,
+            "duet secondary tint must clearly differentiate from primary ({p_col:?} vs {s_col:?})"
+        );
+
+        // 4. Single-line mode omits secondary line and uses compact overlay height.
+        let single = resolve_frame_ex(Some(&track), "Song - Artist", 15.2, true, true, true);
+        assert!(single.secondary.is_none());
+        let (_, h_dual) = overlay_size_dip_for(FONT_SIZE_DEFAULT, false);
+        let (_, h_single) = overlay_size_dip_for(FONT_SIZE_DEFAULT, true);
+        assert!(
+            h_single < h_dual - 20.0,
+            "single-line height ({h_single}) must be compact vs dual-line ({h_dual})"
+        );
+    }
+
+    #[test]
+    fn desktop_lyrics_above_taskbar_clamping_and_zero_cpu_sleep() {
+        let virt = ScreenRect {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        let monitor = virt;
+        // Standard 48 px Windows taskbar at bottom of 1080p display.
+        let work = ScreenRect {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1032,
+        };
+        let size = (840, 121);
+        let taskbar_y = 1080 - size.1; // 959 -> bottom edge sits flush at 1080 over taskbar
+
+        // above_taskbar == true: clamped to rcMonitor, freely overlaps the taskbar band.
+        let allowed = clamp_pos_for_monitor([500, taskbar_y], size, virt, monitor, work, true);
+        assert_eq!(allowed, [500, taskbar_y]);
+        // Dragging past bottom edge of monitor clamps to monitor.bottom - size.1.
+        let clamped_mon = clamp_pos_for_monitor([500, 1050], size, virt, monitor, work, true);
+        assert_eq!(clamped_mon, [500, taskbar_y]);
+
+        // above_taskbar == false: clamped politely to rcWork (excludes taskbar band).
+        let polite = clamp_pos_for_monitor([500, taskbar_y], size, virt, monitor, work, false);
+        assert_eq!(polite, [500, 1032 - size.1]);
+        assert!(polite[1] + size.1 <= work.bottom);
+
+        // Zero-CPU wait delay semantics:
+        assert_eq!(effective_overlay_wait_delay(None, false, false), None);
+        assert_eq!(
+            effective_overlay_wait_delay(None, true, false),
+            Some(ABOVE_TASKBAR_WATCH_INTERVAL)
+        );
+        assert_eq!(
+            effective_overlay_wait_delay(Some(FRAME_INTERVAL), true, false),
+            Some(FRAME_INTERVAL)
+        );
+        assert_eq!(effective_overlay_wait_delay(None, true, true), None);
+        assert_eq!(
+            effective_overlay_wait_delay(Some(FRAME_INTERVAL), true, true),
+            None
+        );
+    }
+
+    #[test]
+    fn desktop_lyrics_v2_effects_float_glow_multi_vocal_real_offscreen_proof() {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        }
+        let mut renderer = OverlayRenderer::new().expect("renderer");
+        let track = DesktopLyricsTrack::from_parsed(&multi_vocal_parsed());
+        let scale = 1.5f32;
+        let out_dir = proof_dir();
+        let _ = std::fs::create_dir_all(&out_dir);
+
+        // 1. Glow energy verification: glow ON produces markedly higher colored bloom energy than glow OFF.
+        let base_style = DesktopLyricsStyle {
+            accent: [250, 45, 72],
+            float_enabled: false,
+            glow_enabled: false,
+            glow_intensity: 0.90,
+            ..Default::default()
+        };
+        let (w, h) = overlay_size_px_for(base_style.font_size, false, scale);
+        let frame_bg = resolve_frame_ex(Some(&track), "Song - Artist", 10.90, true, false, true);
+        let render_case = |r: &mut OverlayRenderer, style: DesktopLyricsStyle, frame: DisplayFrame<'_>| {
+            let (cw, ch) = overlay_size_px_for(style.font_size, style.single_line, scale);
+            r.render(&OverlayRenderInput {
+                width_px: cw as u32,
+                height_px: ch as u32,
+                scale,
+                style,
+                frame,
+                track: Some(&track),
+                hover_t: 0.0,
+                hovered_button: None,
+                pressed_button: None,
+                playing: true,
+            })
+            .expect("render");
+            r.read_pixels().expect("pixels")
+        };
+
+        let (pw, ph, px_no_glow) = render_case(&mut renderer, base_style, frame_bg);
+        let (_, _, px_with_glow) = render_case(
+            &mut renderer,
+            DesktopLyricsStyle {
+                glow_enabled: true,
+                glow_intensity: 0.90,
+                ..base_style
+            },
+            frame_bg,
+        );
+        let line1_y0 = ((CONTROL_STRIP_H - 12.0) * scale) as u32;
+        let line1_y1 = ((CONTROL_STRIP_H + primary_line_h(base_style.font_size) + 8.0) * scale) as u32;
+        let red_halo_energy = |px: &[u8]| -> u64 {
+            let mut sum = 0u64;
+            for y in line1_y0..line1_y1.min(ph) {
+                for x in 0..pw {
+                    let i = ((y * pw + x) * 4) as usize;
+                    let (b, g, r, a) = (px[i] as i32, px[i + 1] as i32, px[i + 2] as i32, px[i + 3]);
+                    // Semi-transparent accent-dominated halo pixels outside the opaque glyph core.
+                    if a > 8 && a < 215 && r > g + 10 && r > b + 6 {
+                        sum += (r - g) as u64;
+                    }
+                }
+            }
+            sum
+        };
+        let e_off = red_halo_energy(&px_no_glow);
+        let e_on = red_halo_energy(&px_with_glow);
+        assert!(
+            e_on > e_off + 25_000,
+            "optical glow must measurably increase radiant halo energy (off={e_off}, on={e_on})"
+        );
+
+        // 2. Word float upward vertical displacement verification (`mean_y` shifts upward in active word).
+        let (_, _, px_with_float) = render_case(
+            &mut renderer,
+            DesktopLyricsStyle {
+                float_enabled: true,
+                glow_enabled: false,
+                ..base_style
+            },
+            frame_bg,
+        );
+        let sung_mean_y = |px: &[u8]| -> f64 {
+            let mut y_sum = 0.0f64;
+            let mut w_sum = 0.0f64;
+            // At t = 10.90, word 0 ("Shimmer ", 10.0..10.55) has settled back to 0.0 while
+            // word 1 ("bright ", 10.55..11.20) is near peak upward lift (~-3.5 DIP = -5.25 px).
+            for y in line1_y0..line1_y1.min(ph) {
+                for x in 0..pw {
+                    let i = ((y * pw + x) * 4) as usize;
+                    let (b, g, r, a) = (px[i] as i32, px[i + 1] as i32, px[i + 2] as i32, px[i + 3]);
+                    if a > 180 && r > g + 80 && r > b + 50 {
+                        y_sum += y as f64;
+                        w_sum += 1.0;
+                    }
+                }
+            }
+            assert!(w_sum > 100.0, "expected solid sung pixels in line 1, got {w_sum}");
+            y_sum / w_sum
+        };
+        let mean_y_flat = sung_mean_y(&px_no_glow);
+        let mean_y_float = sung_mean_y(&px_with_float);
+        assert!(
+            mean_y_float < mean_y_flat - 1.5,
+            "word float must visibly lift active word upward (flat={mean_y_flat:.2}, float={mean_y_float:.2})"
+        );
+
+        // 3. Outline toggle verification on light wallpaper.
+        let (_, _, px_outline_off) = render_case(
+            &mut renderer,
+            DesktopLyricsStyle {
+                outline_enabled: false,
+                ..base_style
+            },
+            frame_bg,
+        );
+        let s_out_on = band_stats(
+            &composite(&px_no_glow, [244, 244, 246]),
+            pw,
+            line1_y0,
+            line1_y1,
+            [250, 45, 72],
+        );
+        let s_out_off = band_stats(
+            &composite(&px_outline_off, [244, 244, 246]),
+            pw,
+            line1_y0,
+            line1_y1,
+            [250, 45, 72],
+        );
+        assert!(
+            s_out_on.dark > s_out_off.dark * 3 + 200,
+            "outline_enabled=false must remove crisp dark stroke (on={}, off={})",
+            s_out_on.dark,
+            s_out_off.dark
+        );
+
+        // 4. Full v2 visual proofs: Background Vocal + Float + Glow (dark & light wallpapers).
+        let full_v2 = DesktopLyricsStyle {
+            accent: [250, 45, 72],
+            float_enabled: true,
+            glow_enabled: true,
+            glow_intensity: 0.78,
+            multi_vocal_enabled: true,
+            outline_enabled: true,
+            ..Default::default()
+        };
+        let (pw, ph, px_bg_v2) = render_case(&mut renderer, full_v2, frame_bg);
+        assert_eq!((pw, ph), (w as u32, h as u32));
+        for (bg_name, bg) in [("dark", [16u8, 16, 20]), ("light", [244u8, 244, 246])] {
+            let comp = composite(&px_bg_v2, bg);
+            let p = out_dir.join(format!("desktop_lyrics_v2_bg_vocal_{bg_name}.png"));
+            write_png(&p, pw, ph, &comp);
+            assert!(std::fs::metadata(&p).map(|m| m.len() > 1500).unwrap_or(false));
+        }
+
+        // 5. Concurrent Duet (`v1` Left Red + `v2` Right Cyan) + Float + Glow (dark & light).
+        let frame_duet = resolve_frame_ex(Some(&track), "Song - Artist", 15.65, true, false, true);
+        let (pw, ph, px_duet) = render_case(&mut renderer, full_v2, frame_duet);
+        let line2_y0 = ((CONTROL_STRIP_H + primary_line_h(full_v2.font_size)) * scale) as u32;
+        let line2_y1 = ph;
+        let duet_sec_f32 = duet_secondary_color(sung_color(full_v2.accent));
+        for (bg_name, bg) in [("dark", [16u8, 16, 20]), ("light", [244u8, 244, 246])] {
+            let comp = composite(&px_duet, bg);
+            let s1 = band_stats(
+                &comp,
+                pw,
+                line1_y0,
+                line1_y1,
+                sung_color(full_v2.accent).map(|v| (v * 255.0).round() as u8),
+            );
+            let duet_expected: [u8; 3] = std::array::from_fn(|c| {
+                let fg = duet_sec_f32[c] * 255.0;
+                (fg * full_v2.opacity + bg[c] as f32 * (1.0 - full_v2.opacity))
+                    .round()
+                    .clamp(0.0, 255.0) as u8
+            });
+            let s2 = band_stats(&comp, pw, line2_y0, line2_y1, duet_expected);
+            assert!(
+                s1.accent > 250,
+                "duet/{bg_name}: row 1 must show primary singer accent ({})",
+                s1.accent
+            );
+            assert!(
+                s2.accent > 180,
+                "duet/{bg_name}: row 2 must show distinct secondary duet tint ({})",
+                s2.accent
+            );
+            let p = out_dir.join(format!("desktop_lyrics_v2_duet_{bg_name}.png"));
+            write_png(&p, pw, ph, &comp);
+            assert!(std::fs::metadata(&p).map(|m| m.len() > 1500).unwrap_or(false));
+        }
+
+        // 6. Single-line compact + Right align + Custom colors (Amber Gold sung, Ice Blue unsung).
+        let compact_style = DesktopLyricsStyle {
+            accent: [255, 179, 25],
+            unsung_color: [214, 236, 255],
+            single_line: true,
+            align: DesktopLyricsAlign::Right,
+            font_weight: FONT_WEIGHT_SEMIBOLD,
+            float_enabled: true,
+            glow_enabled: true,
+            glow_intensity: 0.72,
+            ..Default::default()
+        };
+        let frame_single = resolve_frame_ex(Some(&track), "Song - Artist", 10.90, true, true, true);
+        let (sw, sh, px_single) = render_case(&mut renderer, compact_style, frame_single);
+        assert!(sh < ph, "single-line overlay must render compact height");
+        let p_single = out_dir.join("desktop_lyrics_v2_single_compact_dark.png");
+        write_png(&p_single, sw, sh, &composite(&px_single, [16, 16, 20]));
+        assert!(std::fs::metadata(&p_single).map(|m| m.len() > 1200).unwrap_or(false));
+
+        assert_eq!(renderer.end_draw_errors(), 0, "zero D2D EndDraw errors");
     }
 }

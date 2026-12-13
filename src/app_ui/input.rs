@@ -966,6 +966,16 @@ impl AppUi {
                     self.apply_drag_at(x, false);
                     return true;
                 }
+                UiAction::ScrubDesktopLyricsOpacity(bar_r) => {
+                    self.active_drag = Some(ActiveDrag::DesktopLyricsOpacity(bar_r));
+                    self.apply_drag_at(x, false);
+                    return true;
+                }
+                UiAction::ScrubDesktopLyricsGlowIntensity(bar_r) => {
+                    self.active_drag = Some(ActiveDrag::DesktopLyricsGlowIntensity(bar_r));
+                    self.apply_drag_at(x, false);
+                    return true;
+                }
                 UiAction::ScrubVizCustomFps(bar_r) => {
                     self.active_drag = Some(ActiveDrag::VizCustomFps(bar_r));
                     self.apply_drag_at(x, false);
@@ -1348,6 +1358,27 @@ impl AppUi {
             }
             ActiveDrag::LiquidGlassTintAlpha(bar) => {
                 self.apply_liquid_glass_tint_alpha(bar, x, commit);
+            }
+            ActiveDrag::DesktopLyricsOpacity(bar) => {
+                let t = ((x - bar.x) / bar.w.max(1.0)).clamp(0.0, 1.0);
+                let raw = crate::desktop_lyrics::OPACITY_MIN
+                    + t * (crate::desktop_lyrics::OPACITY_MAX - crate::desktop_lyrics::OPACITY_MIN);
+                let snapped = (raw * 20.0).round() / 20.0;
+                self.settings.desktop_lyrics_opacity = crate::desktop_lyrics::clamp_opacity(snapped);
+                self.sync_desktop_lyrics();
+                if commit && self.wake_hwnd != 0 {
+                    self.save_settings();
+                }
+            }
+            ActiveDrag::DesktopLyricsGlowIntensity(bar) => {
+                let t = ((x - bar.x) / bar.w.max(1.0)).clamp(0.0, 1.0);
+                let snapped = (t * 20.0).round() / 20.0;
+                self.settings.desktop_lyrics_glow_intensity =
+                    crate::desktop_lyrics::clamp_glow_intensity(snapped);
+                self.sync_desktop_lyrics();
+                if commit && self.wake_hwnd != 0 {
+                    self.save_settings();
+                }
             }
             ActiveDrag::VizCustomFps(bar) => {
                 let t = ((x - bar.x) / bar.w.max(1.0)).clamp(0.0, 1.0);

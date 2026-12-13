@@ -13437,3 +13437,266 @@ fn layout_bg_hover_real_d2d_1280x820_proof() {
     drop(renderer);
     destroy_offscreen_test_window(hwnd, com_init);
 }
+
+#[test]
+fn desktop_lyrics_v2_settings_serde_clamping_actions_and_bridge_sync() {
+    use crate::desktop_lyrics::{
+        DesktopLyricsAlign, DEFAULT_UNSUNG_RGB, FONT_WEIGHT_BOLD, FONT_WEIGHT_REGULAR,
+        FONT_WEIGHT_SEMIBOLD, GLOW_INTENSITY_DEFAULT, GLOW_INTENSITY_MAX, OPACITY_DEFAULT,
+    };
+
+    // 1. Legacy JSON without any v2 fields deserializes cleanly to exact defaults.
+    let legacy: AppSettings = serde_json::from_str(r#"{"storefront":"cn"}"#)
+        .expect("legacy AppSettings must deserialize");
+    assert!(legacy.desktop_lyrics_float_enabled);
+    assert!(legacy.desktop_lyrics_glow_enabled);
+    assert!((legacy.desktop_lyrics_glow_intensity - GLOW_INTENSITY_DEFAULT).abs() < 1e-5);
+    assert!(legacy.desktop_lyrics_multi_vocal_enabled);
+    assert!(!legacy.desktop_lyrics_single_line);
+    assert_eq!(legacy.desktop_lyrics_align, DesktopLyricsAlign::Center);
+    assert_eq!(legacy.desktop_lyrics_font_weight, FONT_WEIGHT_BOLD);
+    assert_eq!(legacy.desktop_lyrics_sung_color, None);
+    assert_eq!(legacy.desktop_lyrics_unsung_color, None);
+    assert!(legacy.desktop_lyrics_outline_enabled);
+    assert!(!legacy.desktop_lyrics_above_taskbar);
+
+    // 2. Out-of-range persisted values clamp safely.
+    let clamped: AppSettings = serde_json::from_str(
+        r#"{
+            "desktop_lyrics_glow_intensity": 8.5,
+            "desktop_lyrics_font_weight": 0,
+            "desktop_lyrics_opacity": 0.95
+        }"#,
+    )
+    .expect("clamped deserialize");
+    assert_eq!(clamped.desktop_lyrics_glow_intensity, GLOW_INTENSITY_MAX);
+    assert_eq!(clamped.desktop_lyrics_font_weight, FONT_WEIGHT_BOLD);
+
+    let clamped_low: AppSettings = serde_json::from_str(
+        r#"{
+            "desktop_lyrics_glow_intensity": -3.0,
+            "desktop_lyrics_font_weight": 300
+        }"#,
+    )
+    .expect("clamped low deserialize");
+    assert_eq!(clamped_low.desktop_lyrics_glow_intensity, 0.0);
+    assert_eq!(clamped_low.desktop_lyrics_font_weight, FONT_WEIGHT_REGULAR);
+
+    // 3. Round-trip every v2 field.
+    let mut full = AppSettings::default();
+    full.desktop_lyrics_float_enabled = false;
+    full.desktop_lyrics_glow_enabled = false;
+    full.desktop_lyrics_glow_intensity = 0.35;
+    full.desktop_lyrics_multi_vocal_enabled = false;
+    full.desktop_lyrics_single_line = true;
+    full.desktop_lyrics_align = DesktopLyricsAlign::Right;
+    full.desktop_lyrics_font_weight = FONT_WEIGHT_SEMIBOLD;
+    full.desktop_lyrics_sung_color = Some([50, 215, 255]);
+    full.desktop_lyrics_unsung_color = Some([214, 236, 255]);
+    full.desktop_lyrics_outline_enabled = false;
+    full.desktop_lyrics_above_taskbar = true;
+    let json = serde_json::to_string(&full).expect("serialize v2 AppSettings");
+    let rt: AppSettings = serde_json::from_str(&json).expect("deserialize v2 AppSettings");
+    assert!(!rt.desktop_lyrics_float_enabled);
+    assert!(!rt.desktop_lyrics_glow_enabled);
+    assert!((rt.desktop_lyrics_glow_intensity - 0.35).abs() < 1e-5);
+    assert!(!rt.desktop_lyrics_multi_vocal_enabled);
+    assert!(rt.desktop_lyrics_single_line);
+    assert_eq!(rt.desktop_lyrics_align, DesktopLyricsAlign::Right);
+    assert_eq!(rt.desktop_lyrics_font_weight, FONT_WEIGHT_SEMIBOLD);
+    assert_eq!(rt.desktop_lyrics_sung_color, Some([50, 215, 255]));
+    assert_eq!(rt.desktop_lyrics_unsung_color, Some([214, 236, 255]));
+    assert!(!rt.desktop_lyrics_outline_enabled);
+    assert!(rt.desktop_lyrics_above_taskbar);
+
+    // 4. Actions propagate live to DesktopLyricsBridge snapshot.
+    let mut ui = AppUi::new(0);
+    ui.execute_action(UiAction::ToggleDesktopLyrics);
+    assert!(ui.settings.desktop_lyrics_enabled);
+    assert_eq!(
+        ui.desktop_lyrics.last_pushed().unwrap().style.unsung_color,
+        DEFAULT_UNSUNG_RGB
+    );
+    assert!((ui.desktop_lyrics.last_pushed().unwrap().style.opacity - OPACITY_DEFAULT).abs() < 1e-5);
+
+    ui.execute_action(UiAction::ToggleDesktopLyricsAboveTaskbar);
+    ui.execute_action(UiAction::ToggleDesktopLyricsFloat);
+    ui.execute_action(UiAction::ToggleDesktopLyricsGlow);
+    ui.execute_action(UiAction::SetDesktopLyricsGlowIntensity(0.45));
+    ui.execute_action(UiAction::ToggleDesktopLyricsMultiVocal);
+    ui.execute_action(UiAction::SetDesktopLyricsSingleLine(true));
+    ui.execute_action(UiAction::SetDesktopLyricsAlign(DesktopLyricsAlign::Left));
+    ui.execute_action(UiAction::SetDesktopLyricsFontWeight(FONT_WEIGHT_SEMIBOLD));
+    ui.execute_action(UiAction::SetDesktopLyricsOpacity(0.80));
+    ui.execute_action(UiAction::ToggleDesktopLyricsOutline);
+    ui.execute_action(UiAction::SetThemeColor(
+        ThemeColorTarget::DesktopLyricsSung,
+        Some([50, 215, 255]),
+    ));
+    ui.execute_action(UiAction::SetThemeColor(
+        ThemeColorTarget::DesktopLyricsUnsung,
+        Some([255, 244, 224]),
+    ));
+
+    let pushed = ui.desktop_lyrics.last_pushed().unwrap().style;
+    assert!(pushed.above_taskbar);
+    assert!(!pushed.float_enabled);
+    assert!(!pushed.glow_enabled);
+    assert!((pushed.glow_intensity - 0.45).abs() < 1e-5);
+    assert!(!pushed.multi_vocal_enabled);
+    assert!(pushed.single_line);
+    assert_eq!(pushed.align, DesktopLyricsAlign::Left);
+    assert_eq!(pushed.font_weight, FONT_WEIGHT_SEMIBOLD);
+    assert!((pushed.opacity - 0.80).abs() < 1e-5);
+    assert!(!pushed.outline_enabled);
+    assert_eq!(pushed.accent, [50, 215, 255]);
+    assert_eq!(pushed.unsung_color, [255, 244, 224]);
+
+    // Resetting colors falls back to global theme/default crisp white.
+    ui.execute_action(UiAction::SetThemeColor(ThemeColorTarget::DesktopLyricsSung, None));
+    ui.execute_action(UiAction::SetThemeColor(ThemeColorTarget::DesktopLyricsUnsung, None));
+    let reset_style = ui.desktop_lyrics.last_pushed().unwrap().style;
+    assert_eq!(reset_style.unsung_color, DEFAULT_UNSUNG_RGB);
+}
+
+#[test]
+fn desktop_lyrics_v2_settings_panel_real_d2d_proof() {
+    use super::settings_widgets::SettingsToggleId;
+    use windows::core::w;
+
+    let prev_light = Theme::is_light();
+    let (hwnd, com_init, mut renderer) =
+        create_offscreen_test_renderer(w!("AMLightDesktopLyricsV2SettingsProof"));
+    renderer.resize(1280, 960, 1.0);
+
+    let mut ui = AppUi::new(0);
+    ui.settings.language = AppLanguage::ZhCn;
+    i18n::set_active_language(AppLanguage::ZhCn);
+    ui.settings.reduce_motion = false;
+    ui.settings.desktop_lyrics_enabled = true;
+    ui.settings.desktop_lyrics_above_taskbar = true;
+    ui.settings.desktop_lyrics_float_enabled = true;
+    ui.settings.desktop_lyrics_glow_enabled = true;
+    ui.settings.desktop_lyrics_glow_intensity = 0.75;
+    ui.settings.desktop_lyrics_multi_vocal_enabled = true;
+    ui.settings.desktop_lyrics_sung_color = Some([50, 215, 255]);
+    ui.route = PageRoute::Settings;
+    ui.route_trans = 1.0;
+    ui.settings_nav.mode = settings_nav::SettingsDockMode::Docked;
+    ui.settings_nav.dock_alpha_spring.snap(1.0);
+    ui.settings_nav.set_disclosure_open(
+        settings_nav::SettingsDisclosureSection::DesktopLyricsStyle,
+        true,
+    );
+
+    // Prime layout to measure Lyrics offset, then scroll straight to Desktop Lyrics panel.
+    ui.step_and_render_ex(&mut renderer, 0.016, false);
+    let lyr_y = ui.settings_nav.section_offsets_y[settings_nav::SettingsSectionId::Lyrics.index()];
+    ui.scroll_y = lyr_y.max(0.0);
+    ui.scroll_target_y = ui.scroll_y;
+    for _ in 0..30 {
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+    }
+    assert!(!ui.has_settling_toggle, "all v2 desktop lyrics toggles must settle to 0 idle CPU");
+    for id in [
+        SettingsToggleId::LyricsDesktopOverlay,
+        SettingsToggleId::LyricsDesktopLocked,
+        SettingsToggleId::LyricsDesktopAboveTaskbar,
+        SettingsToggleId::LyricsDesktopFloat,
+        SettingsToggleId::LyricsDesktopGlow,
+        SettingsToggleId::LyricsDesktopMultiVocal,
+        SettingsToggleId::LyricsDesktopTranslation,
+        SettingsToggleId::LyricsDesktopOutline,
+    ] {
+        assert!(
+            ui.toggle_slide_anims.contains_key(&(id as u64)),
+            "expected toggle {id:?} to render and settle"
+        );
+    }
+
+    assert!(ui
+        .hit_regions
+        .iter()
+        .any(|hr| matches!(hr.action, UiAction::ToggleDesktopLyricsAboveTaskbar)));
+    assert!(ui
+        .hit_regions
+        .iter()
+        .any(|hr| matches!(hr.action, UiAction::ToggleDesktopLyricsFloat)));
+    assert!(ui
+        .hit_regions
+        .iter()
+        .any(|hr| matches!(hr.action, UiAction::ToggleDesktopLyricsGlow)));
+    assert!(ui
+        .hit_regions
+        .iter()
+        .any(|hr| matches!(hr.action, UiAction::ScrubDesktopLyricsGlowIntensity(_))));
+    assert!(ui
+        .hit_regions
+        .iter()
+        .any(|hr| matches!(hr.action, UiAction::ToggleDesktopLyricsMultiVocal)));
+    assert!(ui
+        .hit_regions
+        .iter()
+        .any(|hr| matches!(hr.action, UiAction::SetDesktopLyricsSingleLine(true))));
+    assert!(ui
+        .hit_regions
+        .iter()
+        .any(|hr| matches!(hr.action, UiAction::SetDesktopLyricsAlign(_))));
+    assert!(ui
+        .hit_regions
+        .iter()
+        .any(|hr| matches!(hr.action, UiAction::SetDesktopLyricsFontWeight(_))));
+    assert!(ui
+        .hit_regions
+        .iter()
+        .any(|hr| matches!(hr.action, UiAction::ScrubDesktopLyricsOpacity(_))));
+    assert!(ui
+        .hit_regions
+        .iter()
+        .any(|hr| matches!(hr.action, UiAction::ToggleDesktopLyricsOutline)));
+    assert!(ui.hit_regions.iter().any(|hr| matches!(
+        hr.action,
+        UiAction::SetThemeColor(ThemeColorTarget::DesktopLyricsSung, _)
+    )));
+    assert!(ui.hit_regions.iter().any(|hr| matches!(
+        hr.action,
+        UiAction::SetThemeColor(ThemeColorTarget::DesktopLyricsUnsung, _)
+    )));
+
+    if let Some(dir) = std::env::var_os("AM_LIGHT_DESKTOP_LYRICS_PROOF_DIR") {
+        let dir = std::path::PathBuf::from(dir);
+        let _ = std::fs::create_dir_all(&dir);
+        renderer
+            .save_backbuffer_to_png(&dir.join("desktop_lyrics_v2_settings_top_dark_1280x960.png"))
+            .expect("save settings top dark PNG");
+
+        // Scroll slightly down to showcase alignment, weight, opacity, outline, and both color pickers.
+        ui.scroll_y = (lyr_y + 390.0).min(ui.max_scroll_y);
+        ui.scroll_target_y = ui.scroll_y;
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+        renderer
+            .save_backbuffer_to_png(&dir.join("desktop_lyrics_v2_settings_colors_dark_1280x960.png"))
+            .expect("save settings colors dark PNG");
+
+        // Also capture in Light Mode to verify contrast on Porcelain Light canvas.
+        ui.execute_action(UiAction::SetThemeMode(AppThemeMode::Light));
+        ui.scroll_y = lyr_y.max(0.0);
+        ui.scroll_target_y = ui.scroll_y;
+        for _ in 0..3 {
+            ui.step_and_render_ex(&mut renderer, 0.016, false);
+        }
+        renderer
+            .save_backbuffer_to_png(&dir.join("desktop_lyrics_v2_settings_top_light_1280x960.png"))
+            .expect("save settings top light PNG");
+    }
+
+    assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+    ui.execute_action(UiAction::SetThemeMode(if prev_light {
+        AppThemeMode::Light
+    } else {
+        AppThemeMode::Dark
+    }));
+    Theme::set_light_mode(prev_light);
+    drop(renderer);
+    destroy_offscreen_test_window(hwnd, com_init);
+}

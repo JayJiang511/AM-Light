@@ -831,6 +831,8 @@ pub enum ActiveDrag {
     PerfCpuAmpleCeiling(RectF),
     ThemeColorChannel(ThemeColorTarget, RgbChannel, RectF),
     LiquidGlassTintAlpha(RectF),
+    DesktopLyricsOpacity(RectF),
+    DesktopLyricsGlowIntensity(RectF),
     SearchTextSelect,
 }
 
@@ -847,6 +849,10 @@ pub enum ThemeColorTarget {
     Text,
     /// `液态玻璃底色` (`AppSettings::liquid_glass_tint_rgb`).
     GlassTint,
+    /// `已唱歌词颜色` (`AppSettings::desktop_lyrics_sung_color`).
+    DesktopLyricsSung,
+    /// `未唱歌词颜色` (`AppSettings::desktop_lyrics_unsung_color`).
+    DesktopLyricsUnsung,
 }
 
 impl ThemeColorTarget {
@@ -1298,9 +1304,21 @@ pub enum UiAction {
     ToggleDesktopLyrics,
     ToggleDesktopLyricsLocked,
     SetDesktopLyricsLocked(bool),
+    ToggleDesktopLyricsAboveTaskbar,
     SetDesktopLyricsFontSize(f32),
     ResetDesktopLyricsPos,
     ToggleDesktopLyricsShowTranslation,
+    ToggleDesktopLyricsFloat,
+    ToggleDesktopLyricsGlow,
+    SetDesktopLyricsGlowIntensity(f32),
+    ScrubDesktopLyricsGlowIntensity(RectF),
+    ToggleDesktopLyricsMultiVocal,
+    SetDesktopLyricsSingleLine(bool),
+    SetDesktopLyricsAlign(crate::desktop_lyrics::DesktopLyricsAlign),
+    SetDesktopLyricsFontWeight(u16),
+    SetDesktopLyricsOpacity(f32),
+    ScrubDesktopLyricsOpacity(RectF),
+    ToggleDesktopLyricsOutline,
     SetLyricsFontScale(f32),
     ScrubLyricsFontScale(RectF),
     SetLyricsFontWeight(d2d_renderer::LyricsFontWeightPreset),

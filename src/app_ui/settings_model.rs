@@ -251,6 +251,30 @@ pub(in crate::app_ui) const TEXT_SWATCHES_LIGHT: [([u8; 3], &str); 8] = [
     ([10, 10, 12], "Carbon"),
 ];
 
+/// Curated sung highlight presets (`已唱歌词颜色`) for floating desktop lyrics.
+pub(in crate::app_ui) const DESKTOP_LYRICS_SUNG_SWATCHES: [([u8; 3], &str); 8] = [
+    ([250, 45, 72], "Apple Red"),
+    ([255, 159, 10], "Amber"),
+    ([48, 209, 88], "Mint"),
+    ([50, 215, 255], "Cyan"),
+    ([10, 132, 255], "Blue"),
+    ([191, 90, 242], "Orchid"),
+    ([255, 105, 145], "Sakura"),
+    ([255, 255, 255], "White"),
+];
+
+/// Curated unsung base presets (`未唱歌词颜色`) tuned for legibility on dark and light desktops.
+pub(in crate::app_ui) const DESKTOP_LYRICS_UNSUNG_SWATCHES: [([u8; 3], &str); 8] = [
+    ([245, 245, 250], "Crisp White"),
+    ([210, 214, 224], "Silver"),
+    ([255, 244, 224], "Warm Cream"),
+    ([214, 236, 255], "Ice Blue"),
+    ([255, 222, 232], "Blush"),
+    ([216, 248, 232], "Mint Mist"),
+    ([232, 222, 255], "Lavender"),
+    ([255, 232, 184], "Champagne"),
+];
+
 pub(in crate::app_ui) fn default_custom_bg_color() -> [u8; 3] {
     [28, 74, 142]
 }
@@ -289,6 +313,14 @@ pub(in crate::app_ui) fn default_desktop_lyrics_font_size() -> f32 {
 
 pub(in crate::app_ui) fn default_desktop_lyrics_opacity() -> f32 {
     crate::desktop_lyrics::OPACITY_DEFAULT
+}
+
+pub(in crate::app_ui) fn default_desktop_lyrics_glow_intensity() -> f32 {
+    crate::desktop_lyrics::GLOW_INTENSITY_DEFAULT
+}
+
+pub(in crate::app_ui) fn default_desktop_lyrics_font_weight() -> u16 {
+    crate::desktop_lyrics::FONT_WEIGHT_DEFAULT
 }
 
 /// Modifier bitflags matching Win32 `RegisterHotKey` (`MOD_ALT`, `MOD_CONTROL`, `MOD_SHIFT`, `MOD_WIN`).
@@ -890,6 +922,39 @@ pub struct AppSettings {
     /// Show translation line (when available) on desktop lyrics overlay (default `true`).
     #[serde(default = "default_true")]
     pub desktop_lyrics_show_translation: bool,
+    /// Enable per-word/syllable vertical float lift animation on desktop lyrics (default `true`).
+    #[serde(default = "default_true")]
+    pub desktop_lyrics_float_enabled: bool,
+    /// Enable soft radiant optical glow behind sung desktop lyrics (default `true`).
+    #[serde(default = "default_true")]
+    pub desktop_lyrics_glow_enabled: bool,
+    /// Optical glow intensity (`0.0..=1.0`, default `0.65`).
+    #[serde(default = "default_desktop_lyrics_glow_intensity")]
+    pub desktop_lyrics_glow_intensity: f32,
+    /// Enable multi-vocal / duet / background vocal rendering on desktop lyrics (default `true`).
+    #[serde(default = "default_true")]
+    pub desktop_lyrics_multi_vocal_enabled: bool,
+    /// Compact single-line desktop lyrics mode (default `false` = dual-line).
+    #[serde(default)]
+    pub desktop_lyrics_single_line: bool,
+    /// Horizontal alignment of desktop lyrics (`Left` / `Center` [default] / `Right`).
+    #[serde(default)]
+    pub desktop_lyrics_align: crate::desktop_lyrics::DesktopLyricsAlign,
+    /// Font weight for primary desktop lyrics (`400` / `600` / `700`, default `700`).
+    #[serde(default = "default_desktop_lyrics_font_weight")]
+    pub desktop_lyrics_font_weight: u16,
+    /// Optional custom RGB for sung desktop lyrics (`None` = follow global theme/backend accent).
+    #[serde(default)]
+    pub desktop_lyrics_sung_color: Option<[u8; 3]>,
+    /// Optional custom RGB for unsung desktop lyrics (`None` = crisp white `[245, 245, 250]`).
+    #[serde(default)]
+    pub desktop_lyrics_unsung_color: Option<[u8; 3]>,
+    /// Render crisp dark text outline & shadow for legibility on light/dark wallpapers (default `true`).
+    #[serde(default = "default_true")]
+    pub desktop_lyrics_outline_enabled: bool,
+    /// Allow dragging onto the Windows taskbar and keep desktop lyrics layered above it (default `false`).
+    #[serde(default)]
+    pub desktop_lyrics_above_taskbar: bool,
 }
 
 impl serde::Serialize for AppSettings {
@@ -942,6 +1007,10 @@ impl<'de> serde::Deserialize<'de> for AppSettings {
         s.desktop_lyrics_font_size =
             crate::desktop_lyrics::clamp_font_size(s.desktop_lyrics_font_size);
         s.desktop_lyrics_opacity = crate::desktop_lyrics::clamp_opacity(s.desktop_lyrics_opacity);
+        s.desktop_lyrics_glow_intensity =
+            crate::desktop_lyrics::clamp_glow_intensity(s.desktop_lyrics_glow_intensity);
+        s.desktop_lyrics_font_weight =
+            crate::desktop_lyrics::clamp_font_weight(s.desktop_lyrics_font_weight);
         Ok(s)
     }
 }
@@ -1069,6 +1138,17 @@ impl Default for AppSettings {
             desktop_lyrics_font_size: default_desktop_lyrics_font_size(),
             desktop_lyrics_opacity: default_desktop_lyrics_opacity(),
             desktop_lyrics_show_translation: true,
+            desktop_lyrics_float_enabled: true,
+            desktop_lyrics_glow_enabled: true,
+            desktop_lyrics_glow_intensity: default_desktop_lyrics_glow_intensity(),
+            desktop_lyrics_multi_vocal_enabled: true,
+            desktop_lyrics_single_line: false,
+            desktop_lyrics_align: crate::desktop_lyrics::DesktopLyricsAlign::Center,
+            desktop_lyrics_font_weight: default_desktop_lyrics_font_weight(),
+            desktop_lyrics_sung_color: None,
+            desktop_lyrics_unsung_color: None,
+            desktop_lyrics_outline_enabled: true,
+            desktop_lyrics_above_taskbar: false,
         }
     }
 }
