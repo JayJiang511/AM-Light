@@ -22,8 +22,10 @@ impl AppUi {
             AppThemeMode::System => Theme::is_light(),
         };
         Theme::set_light_mode(frame_is_light);
-        Theme::set_accent_rgb(self.settings.custom_accent_rgb);
+        self.settings.sync_theme_globals();
+        let surface_style = self.surface_style();
         r.set_light_mode(frame_is_light);
+        r.set_surface_style(surface_style);
         self.comments_modal.light = frame_is_light;
         let _ = r.set_lyrics_font_style(&self.settings.lyrics_font_style);
         let raw_dt = if dt_sec.is_finite() {
@@ -130,10 +132,10 @@ impl AppUi {
         self.perf_directives = perf_d;
         self.motion_art
             .set_viewport_slot_cap(perf_d.home_motion_slot_cap);
-        r.set_glass_refraction_blend(if self.glass_off() {
-            0.0
-        } else {
-            perf_d.glass_refraction_alpha
+        r.set_glass_refraction_blend(match surface_style {
+            UiSurfaceStyle::LiquidGlass => perf_d.glass_refraction_alpha,
+            UiSurfaceStyle::FrostedGlass => 1.0,
+            UiSurfaceStyle::Solid => 0.0,
         });
         r.set_liquid_glass_tuning(LiquidGlassTuning {
             style: self.settings.liquid_glass_style,
@@ -261,6 +263,7 @@ impl AppUi {
         let win_h = r.logical_height();
         let win_rect = RectF::new(0.0, 0.0, win_w, win_h);
         self.last_win_w = win_w;
+        self.last_win_h = win_h;
         if self.pending_open_lyrics_after_minimal_exit
             && (!self.show_lyrics_overlay || win_w >= 640.0)
         {
@@ -1103,7 +1106,7 @@ impl AppUi {
                     if !is_narrow
                         && !viz_fullscreen
                         && sb_open_t > 0.003
-                        && !self.glass_off()
+                        && self.surface_style().uses_live_backdrop()
                         && card_rect.x < content_area.x + 180.0
                     {
                         let glow_y0 = (card_rect.y - 72.0).max(0.0);
@@ -1361,18 +1364,24 @@ impl AppUi {
                 let decay = (-5.8 * dt).exp();
                 let visited = &self.visited_hover_keys;
                 let mut offscreen_settling = false;
-                self.hover_alphas.retain(|k, v| {
+                let hover_alphas_ref = &mut self.hover_alphas;
+                let hover_bands_ref = &mut self.hover_backdrop_bands;
+                hover_alphas_ref.retain(|k, v| {
                     if !visited.contains(k) {
                         *v *= decay;
                         offscreen_settling = true;
                     }
-                    *v > 0.008
+                    let keep = *v > 0.008;
+                    if !keep {
+                        hover_bands_ref.remove(k);
+                    }
+                    keep
                 });
                 if offscreen_settling {
                     self.has_settling_hover = true;
                 }
             }
-            self.has_active_glass_motion = !self.glass_off() && r.has_active_glass_motion();
+            self.has_active_glass_motion = r.has_active_glass_motion();
             self.sync_window_transition_to_renderer(r);
             let sync_int = if live_resize_no_vsync {
                 0
@@ -1425,6 +1434,7 @@ impl AppUi {
             r.release_lyrics_transition_surfaces();
             self.release_inactive_visualizer_resources(r, false);
             self.hover_alphas.clear();
+            self.hover_backdrop_bands.clear();
             self.hit_regions.clear();
             let art_key = self.smtc.artwork_url.clone();
             // P0-1/P0-2: Unified full-frame Present on expanded Lyrics (zero PushAxisAlignedClip /
@@ -1437,7 +1447,7 @@ impl AppUi {
             }
             self.live_ctx_anchor_this_frame = None;
             let lyr_key = self.current_lyrics_key.clone();
-            let glass_off = self.glass_off();
+            let backdrop_off = !self.surface_style().uses_live_backdrop();
             self.lyrics_view.draw(
                 r,
                 win_rect,
@@ -1456,7 +1466,7 @@ impl AppUi {
                 self.is_window_maximized,
                 self.settings.reduce_motion,
                 self.settings.reduce_transparency,
-                glass_off,
+                backdrop_off,
                 self.settings.lyrics_latin_by_word,
                 self.settings.lyrics_non_emphasis_effect,
                 self.settings.lyrics_auto_emphasis,
@@ -1513,7 +1523,7 @@ impl AppUi {
             if self.close_prompt_open || self.close_prompt_open_spring.value > 0.012 {
                 self.draw_close_prompt_modal(r, win_rect);
             }
-            self.has_active_glass_motion = !self.glass_off() && r.has_active_glass_motion();
+            self.has_active_glass_motion = r.has_active_glass_motion();
             self.sync_window_transition_to_renderer(r);
             let sync_int = if live_resize_no_vsync {
                 0
@@ -1728,6 +1738,11 @@ impl AppUi {
         // the Z=0 pre-fill so `draw_ipad_sidebar` renders frosted glass + live right-content
         // ambient reflection AFTER `draw_main_content_layer`!
         let docked_sb_visible = !is_narrow && !viz_fullscreen && sb_open_t > 0.003;
+        self.last_sb_right_x = if docked_sb_visible {
+            sb_layout_w
+        } else {
+            0.0
+        };
         let docked_sb_x = -(1.0 - sb_open_t) * Theme::SIDEBAR_WIDTH;
         let docked_sb_rect = RectF::new(docked_sb_x, 0.0, Theme::SIDEBAR_WIDTH, win_h);
         let docked_sb_alpha = (sb_open_t * 1.28).clamp(0.0, 1.0);
@@ -1894,7 +1909,9 @@ impl AppUi {
                     } else {
                         false
                     };
+                    self.drawing_sidebar = true;
                     self.draw_ipad_sidebar(r, docked_sb_rect, false, true);
+                    self.drawing_sidebar = false;
                     if pushed_sb {
                         r.pop_layer();
                     }
@@ -1908,7 +1925,9 @@ impl AppUi {
                 } else {
                     false
                 };
+                self.drawing_sidebar = true;
                 self.draw_ipad_sidebar(r, docked_sb_rect, !pushed_sb, docked_sb_backdrop_at_z0);
+                self.drawing_sidebar = false;
                 if pushed_sb {
                     r.pop_layer();
                 }
@@ -1961,14 +1980,14 @@ impl AppUi {
                 );
             }
         }
-        let glass_off_now = self.glass_off();
+        let need_live_backdrop = surface_style.uses_live_backdrop();
         let chrome_hud_alpha = if viz_fullscreen {
             self.immersive_viz_hud_alpha.clamp(0.0, 1.0)
         } else {
             1.0
         };
         if chrome_hud_alpha > 0.02 {
-            if !glass_off_now {
+            if need_live_backdrop {
                 let has_hero_launch = self.cover_launch_anim.is_some()
                     && matches!(self.route, PageRoute::ContainerDetail { .. });
                 let trans_t = self.route_trans.clamp(0.0, 1.0);
@@ -2100,7 +2119,7 @@ impl AppUi {
             if pushed_chrome_hud {
                 r.pop_layer();
             }
-            if !glass_off_now {
+            if need_live_backdrop {
                 r.end_glass_backdrop_snapshot();
             }
         } else {
@@ -2116,7 +2135,9 @@ impl AppUi {
             });
             let sb_x = -(1.0 - sb_open_t) * Theme::SIDEBAR_WIDTH;
             let sb_rect = RectF::new(sb_x, 0.0, Theme::SIDEBAR_WIDTH, win_h);
+            self.drawing_sidebar = true;
             self.draw_ipad_sidebar(r, sb_rect, true, false);
+            self.drawing_sidebar = false;
         }
 
         if self.show_queue_popover || self.queue_popover_open_spring.value > 0.012 {
@@ -2192,12 +2213,18 @@ impl AppUi {
             let decay = (-5.8 * dt).exp();
             let visited = &self.visited_hover_keys;
             let mut offscreen_settling = false;
-            self.hover_alphas.retain(|k, v| {
+            let hover_alphas_ref = &mut self.hover_alphas;
+            let hover_bands_ref = &mut self.hover_backdrop_bands;
+            hover_alphas_ref.retain(|k, v| {
                 if !visited.contains(k) {
                     *v *= decay;
                     offscreen_settling = true;
                 }
-                *v > 0.008
+                let keep = *v > 0.008;
+                if !keep {
+                    hover_bands_ref.remove(k);
+                }
+                keep
             });
             if offscreen_settling {
                 self.has_settling_hover = true;
@@ -2231,7 +2258,7 @@ impl AppUi {
             };
             let art_key = self.smtc.artwork_url.clone();
             let lyr_key = self.current_lyrics_key.clone();
-            let glass_off = self.glass_off();
+            let glass_off = !self.surface_style().uses_live_backdrop();
 
             if bg_blur_sigma > 0.25 {
                 r.blur_current_backbuffer_in_place(bg_blur_sigma);
@@ -2330,7 +2357,7 @@ impl AppUi {
         self.maybe_flush_viewport_local_covers();
 
         // Never combine Present(1..=4, 0) VBlank block with explicit hr_timer wait!
-        self.has_active_glass_motion = !self.glass_off() && r.has_active_glass_motion();
+        self.has_active_glass_motion = r.has_active_glass_motion();
         self.sync_window_transition_to_renderer(r);
         let sync_int = if live_resize_no_vsync {
             0

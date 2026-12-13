@@ -4052,6 +4052,7 @@ fn test_liquid_glass_rework_v2_ruthless_visual_and_pixel_qa() {
             media_path: svg_anim_path.to_string_lossy().to_string(),
             dim: 0.22,
             blur_dip: 0.0,
+            ..Default::default()
         };
         let full_area = RectF::new(0.0, 0.0, 1400.0, 880.0);
         r.pending_capture_path = Some(out_dir.join("qa_3d_animated_svg_t0.png"));

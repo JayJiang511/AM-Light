@@ -223,6 +223,10 @@ pub struct GlassSurfaceParams {
     /// When `true`, renders bright Apple HIG Light Mode frosted optical glass
     /// (luminous white inner rim, crisp dark outer hairline, no dark-mode dimming blobs).
     pub light_mode: bool,
+    /// When `true`, renders the rebuilt lightweight `FrostedGlass` surface: single-tap
+    /// Gaussian-blurred backdrop from the shared mip pyramid, translucent frost glaze, crisp dark
+    /// outer rim, and cursor-tracking hover border gradient highlight (zero refraction/dispersion).
+    pub frosted_only: bool,
 }
 
 /// Which cached zero-banding GPU dithered ambient surface slot to render into.
@@ -772,13 +776,71 @@ float4 main(PSIn i) : SV_Target {
     float n1 = hash12(i.pos.yx + float2(83.0, 11.0));
     float dither = (n0 - n1) * (0.85 / 255.0);
 
-    float lightMode = step(0.5, uBackdropBounds.w);
+    float frostedFlag = step(1.5, uBackdropBounds.w);
+    float lightMode = step(0.5, uBackdropBounds.w - 2.0 * frostedFlag);
     float3 shadowCol = lerp(float3(0.0, 0.0, 0.0), float3(0.059, 0.090, 0.165), lightMode);
 
     // Exterior shadow early-out BEFORE analytical normals, pow(), opticalNormal, lensShift & chroma!
     if (d > 2.2 * edgeAA) {
         float sa = (shadowA > 0.002) ? saturate(shadowA + dither * 0.65) : 0.0;
         return float4(shadowCol * sa, sa);
+    }
+
+    // Rebuilt FrostedGlass fast path: single shared Gaussian mip-pyramid tap, crisp dark outer rim,
+    // subtle inner bevel, and directional cursor-tracking hover border gradient highlight.
+    // Skips 100% of lens refraction, opticalNormal, chromatic RGB dispersion & caustic math!
+    [branch]
+    if (frostedFlag > 0.5) {
+        float cov = 1.0 - smoothstep(-edgeAA, edgeAA, d);
+        float2 uv = pt / res;
+        float blurR = max(uOptics1.y, 12.0 * dpr);
+        float3 frostedBg = softBackdropLite(uv, blurR);
+        // Subtle frosted contrast softening + translucent glaze tint
+        float3 col = lerp(frostedBg, uTint.rgb, saturate(uTint.a));
+
+        // Subtle inner bevel hairline (1.0..2.2 DIP inside edge)
+        float innerMask = smoothstep(-2.4 * dpr, -1.2 * dpr, d)
+            * (1.0 - smoothstep(-1.1 * dpr, -0.15 * dpr, d));
+        float innerA = lerp(0.11, 0.54, lightMode);
+        col = lerp(col, float3(1.0, 1.0, 1.0), innerMask * innerA);
+
+        // Crisp dark outer perimeter rim (`rgba(0,0,0,0.44)` Dark / `rgba(15,23,42,0.24)` Light)
+        float rimBand = smoothstep(-1.55 * dpr, -0.45 * dpr, d)
+            * (1.0 - smoothstep(0.25 * dpr, 1.15 * dpr, d));
+        float3 darkRimCol = lerp(float3(0.0, 0.0, 0.0), float3(0.059, 0.090, 0.165), lightMode);
+        float darkRimA = lerp(0.46, 0.25, lightMode);
+        col = lerp(col, darkRimCol, rimBand * darkRimA);
+
+        // Directional cursor-tracking hover border gradient highlight along the perimeter
+        float hoverT = saturate(uShapeParams.z);
+        float pressT = saturate(uShapeParams.w);
+        [branch]
+        if (hoverT > 0.005) {
+            float2 cVec = uLightCaustic.zw - uShapeGeom.xy;
+            float cLen = length(cVec);
+            float2 cDir = (cLen > 1.0) ? (cVec / cLen) : float2(0.0, -1.0);
+            float2 pVec = pt - uShapeGeom.xy;
+            float pLen = length(pVec);
+            float2 pDir = (pLen > 1.0) ? (pVec / pLen) : cDir;
+            float dirW = pow(saturate(dot(pDir, cDir) * 0.5 + 0.5), 1.65);
+            float2 deltaC = pt - uLightCaustic.zw;
+            float spotVar = max(dot(uShapeGeom.zw, uShapeGeom.zw) * 0.34, 4200.0 * dpr * dpr);
+            float distProx = exp(-dot(deltaC, deltaC) / spotVar);
+            float gradW = saturate(dirW * 0.52 + distProx * 0.68);
+            float hBand = smoothstep(-2.1 * dpr, -0.55 * dpr, d)
+                * (1.0 - smoothstep(0.30 * dpr, 1.25 * dpr, d));
+            float hStrength = hoverT * (1.0 - 0.22 * pressT);
+            float3 hiCol = lerp(float3(1.0, 1.0, 1.0), float3(0.118, 0.161, 0.231), lightMode);
+            float hiPeak = lerp(0.90, 0.54, lightMode);
+            float hiTail = lerp(0.16, 0.10, lightMode);
+            float hiA = (hiTail + (hiPeak - hiTail) * gradW) * hStrength * hBand;
+            col = lerp(col, hiCol, saturate(hiA));
+        }
+
+        col = saturate(col + dither);
+        float outA = saturate(cov + shadowA * (1.0 - cov));
+        float3 outRgb = col * cov + shadowCol * (shadowA * (1.0 - cov));
+        return float4(outRgb, outA);
     }
 
     float2 center = uShapeGeom.xy;
@@ -1185,6 +1247,27 @@ float4 main(PSIn i) : SV_Target {
         float bodyA = saturate(sheetMask * alpha);
         float totalA = bodyA + extShadow * (1.0 - bodyA);
         return float4(col * bodyA, totalA);
+    }
+
+    // Mode 3: Smooth anti-banded 2-stop or 3-stop angled linear gradient for Custom Background.
+    // `uBaseTop.rgb` = start color, `uBaseBot.rgb` = end color, `uOrbCol[0].rgb` = optional mid stop
+    // (`uOrbCol[0].a > 0.5` enables 3-stop interpolation), `uExpandParams.xy` = `(cos(angle), sin(angle))`.
+    if (mode == 3) {
+        float2 dir = uExpandParams.xy;
+        float2 centered = i.uv - float2(0.5, 0.5);
+        float span = max(abs(dir.x) + abs(dir.y), 1e-4);
+        float t = saturate(dot(centered, dir) / span + 0.5);
+        float3 col;
+        if (uOrbCol[0].a > 0.5) {
+            col = (t < 0.5)
+                ? lerp(uBaseTop.rgb, uOrbCol[0].rgb, t * 2.0)
+                : lerp(uOrbCol[0].rgb, uBaseBot.rgb, (t - 0.5) * 2.0);
+        } else {
+            col = lerp(uBaseTop.rgb, uBaseBot.rgb, t);
+        }
+        col = saturate(col + dither);
+        float outA = saturate(uSheen.w);
+        return float4(col * outA, outA);
     }
 
     // Mode 0: Left Sidebar / Solid Custom Background / Zero-banding ambient wash
@@ -2424,6 +2507,19 @@ impl LiquidGlassGpu {
         w: u32,
         h: u32,
     ) -> bool {
+        self.capture_and_build_pyramid_ex(slot, active_tgt, src_x, src_y, w, h, false)
+    }
+
+    pub fn capture_and_build_pyramid_ex(
+        &mut self,
+        slot: GlassBackdropSlot,
+        active_tgt: &ID2D1Bitmap1,
+        src_x: u32,
+        src_y: u32,
+        w: u32,
+        h: u32,
+        fast_frosted: bool,
+    ) -> bool {
         if w < 2 || h < 2 || matches!(slot, GlassBackdropSlot::SolidColor) {
             return false;
         }
@@ -2490,7 +2586,7 @@ impl LiquidGlassGpu {
             };
             let down_ps = if !hw_srgb {
                 self.ps_down_sw.clone()
-            } else if visual_tier >= 2 {
+            } else if fast_frosted || visual_tier >= 2 {
                 self.ps_down_fast.clone()
             } else {
                 self.ps_down.clone()
@@ -2718,7 +2814,11 @@ impl LiquidGlassGpu {
             ],
             optics1: [
                 opt.frost,
-                opt.backdrop_blur_px,
+                if params.frosted_only {
+                    (params.sigma_dip.max(12.0) * dpr).clamp(12.0, 28.0)
+                } else {
+                    opt.backdrop_blur_px
+                },
                 opt.body,
                 opt.absorption,
             ],
@@ -2729,12 +2829,20 @@ impl LiquidGlassGpu {
                 opt.vibrancy_sat,
                 params.refraction_blend.clamp(0.0, 1.0),
             ],
-            tint: [
-                opt.tint_rgb[0],
-                opt.tint_rgb[1],
-                opt.tint_rgb[2],
-                opt.tint_opacity,
-            ],
+            tint: if params.frosted_only {
+                let glazed = match params.tuning.user_tint {
+                    Some(ut) => ut.glaze_color(params.tint),
+                    None => params.tint,
+                };
+                [glazed.r, glazed.g, glazed.b, glazed.a.clamp(0.0, 1.0)]
+            } else {
+                [
+                    opt.tint_rgb[0],
+                    opt.tint_rgb[1],
+                    opt.tint_rgb[2],
+                    opt.tint_opacity,
+                ]
+            },
             light_caustic: [
                 light_dir[0],
                 light_dir[1],
@@ -2758,7 +2866,8 @@ impl LiquidGlassGpu {
                 bg_bounds[0],
                 bg_bounds[1],
                 quality_tier,
-                if params.light_mode { 1.0 } else { 0.0 },
+                (if params.light_mode { 1.0 } else { 0.0 })
+                    + (if params.frosted_only { 2.0 } else { 0.0 }),
             ],
         };
 
@@ -2968,6 +3077,7 @@ mod tests {
             blur_boost: 0.0,
             tuning: LiquidGlassTuning::default(),
             light_mode: false,
+            frosted_only: false,
         };
         let btn_opt = resolve_glass_optics(&base);
         assert_eq!(btn_opt.shape_kind, 2, "34x34 r=17 must resolve to Circle");
@@ -3262,6 +3372,7 @@ mod tests {
             blur_boost: 0.0,
             tuning: LiquidGlassTuning::default(),
             light_mode: false,
+            frosted_only: false,
         }
     }
 

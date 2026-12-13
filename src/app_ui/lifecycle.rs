@@ -327,6 +327,8 @@ impl AppUi {
             show_more_popover: false,
             accent_rgb_expanded: false,
             glass_tint_rgb_expanded: false,
+            active_theme_role: ThemeColorRole::Accent,
+            active_custom_bg_stop: CustomBgGradientStop::Start,
             viz_state,
             immersive_viz_hud_alpha: 1.0,
             latest_viz_snap: LiveVisualizerSnapshot::default(),
@@ -476,10 +478,14 @@ impl AppUi {
             lyrics_req_seq: 0,
             eq_bars_smooth: [0.0; 5],
             hover_alphas: HashMap::with_capacity(64),
+            hover_backdrop_bands: HashMap::with_capacity(64),
             visited_hover_keys: HashSet::with_capacity(64),
             has_settling_hover: false,
+            drawing_sidebar: false,
             narrow_sidebar_overlay_open: false,
             last_win_w: 1280.0,
+            last_win_h: 820.0,
+            last_sb_right_x: Theme::SIDEBAR_WIDTH,
             motion_art: MotionArtManager::new(),
             visible_home_motion_urls: Vec::with_capacity(MAX_VIEWPORT_SLOTS),
             visible_home_motion_targets: Vec::with_capacity(MAX_VIEWPORT_SLOTS),
@@ -905,6 +911,7 @@ impl AppUi {
         self.settings.theme_mode = mode;
         let is_light = mode.resolve_is_light();
         Theme::set_light_mode(is_light);
+        self.settings.sync_theme_globals();
         self.backdrop_fp.valid = false;
         self.settled_home_baseline_valid = false;
         if self.wake_hwnd != 0 {
@@ -928,6 +935,7 @@ impl AppUi {
         let next_light = crate::theme::detect_system_light_theme();
         let prev_light = Theme::is_light();
         Theme::set_light_mode(next_light);
+        self.settings.sync_theme_globals();
         if next_light != prev_light {
             self.backdrop_fp.valid = false;
             self.settled_home_baseline_valid = false;
@@ -2093,11 +2101,32 @@ impl AppUi {
         };
         if next <= 0.008 && !is_hovered {
             self.hover_alphas.remove(&key_id);
+            self.hover_backdrop_bands.remove(&key_id);
             if cur > 0.008 {
                 self.has_settling_hover = true;
             }
             0.0
         } else {
+            if is_hovered {
+                let bands = if self.drawing_sidebar {
+                    0u8
+                } else {
+                    let (mx, my) = self.mouse_pos;
+                    let win_h = self.last_win_h.max(320.0);
+                    let mut b = 0u8;
+                    if my < 78.0 + 220.0 {
+                        b |= HOVER_BAND_TOP;
+                    }
+                    if my > (win_h - 106.0 - 220.0).max(0.0) {
+                        b |= HOVER_BAND_BOTTOM;
+                    }
+                    if mx < self.last_sb_right_x + 260.0 {
+                        b |= HOVER_BAND_SIDEBAR_REFL;
+                    }
+                    b
+                };
+                self.hover_backdrop_bands.insert(key_id, bands);
+            }
             if (next - cur).abs() > 0.002 || (is_hovered && next < 0.996) {
                 self.has_settling_hover = true;
             }
@@ -2107,14 +2136,23 @@ impl AppUi {
     }
 
     #[inline]
+    pub fn surface_style(&self) -> UiSurfaceStyle {
+        self.settings.effective_surface_style()
+    }
+
+    #[inline]
     pub fn glass_off(&self) -> bool {
-        !self.settings.liquid_glass_enabled || self.settings.reduce_transparency
+        self.surface_style() != UiSurfaceStyle::LiquidGlass
     }
 
     pub fn custom_bg_config(&self) -> CustomBgConfig {
         CustomBgConfig {
             mode: self.settings.custom_bg_mode,
             color_rgb: self.settings.custom_bg_color,
+            solid_gradient_enabled: self.settings.custom_bg_gradient_enabled,
+            solid_gradient_end_rgb: self.settings.custom_bg_gradient_end_color,
+            solid_gradient_mid_rgb: self.settings.custom_bg_gradient_mid_color,
+            solid_gradient_angle_deg: self.settings.custom_bg_gradient_angle_deg,
             media_path: self.settings.custom_bg_path.clone(),
             dim: self.settings.custom_bg_dim,
             blur_dip: self.settings.custom_bg_blur,
@@ -2411,8 +2449,12 @@ impl AppUi {
         self.mouse_pos.0.to_bits().hash(&mut h);
         self.mouse_pos.1.to_bits().hash(&mut h);
         self.mouse_down.hash(&mut h);
-        let mut hover_fold = self.hover_alphas.len() as u64;
+        let mut hover_fold = 0u64;
         for (&k, &v) in &self.hover_alphas {
+            let bands = self.hover_backdrop_bands.get(&k).copied().unwrap_or(0);
+            if (bands & HOVER_BAND_SIDEBAR_REFL) == 0 {
+                continue;
+            }
             let q = (v.clamp(0.0, 1.0) * 255.0).round() as u64;
             hover_fold ^= k.rotate_left((q & 31) as u32) ^ (q << 40);
         }
@@ -2439,10 +2481,13 @@ impl AppUi {
         self.sidebar_playlists.len().hash(&mut h);
         self.settings.hidden_sidebar_keys.hash(&mut h);
         self.settings.liquid_glass_enabled.hash(&mut h);
+        self.surface_style().as_u8().hash(&mut h);
         self.settings.liquid_glass_style.as_u8().hash(&mut h);
         (self.settings.liquid_glass_refraction * 100.0).round().to_bits().hash(&mut h);
         (self.settings.liquid_glass_dispersion * 100.0).round().to_bits().hash(&mut h);
         self.settings.custom_accent_rgb.hash(&mut h);
+        self.settings.custom_theme_dark.hash(&mut h);
+        self.settings.custom_theme_light.hash(&mut h);
         self.settings.liquid_glass_tint_rgb.hash(&mut h);
         (self.settings.liquid_glass_tint_alpha * 100.0).round().to_bits().hash(&mut h);
         self.custom_bg_config().fingerprint().hash(&mut h);
@@ -2829,10 +2874,15 @@ impl AppUi {
             }
             PageRoute::Settings => {
                 self.settings.liquid_glass_enabled.hash(&mut ch);
+                self.surface_style().as_u8().hash(&mut ch);
                 self.settings.liquid_glass_style.as_u8().hash(&mut ch);
                 (self.settings.liquid_glass_refraction * 100.0).round().to_bits().hash(&mut ch);
                 (self.settings.liquid_glass_dispersion * 100.0).round().to_bits().hash(&mut ch);
                 self.settings.custom_accent_rgb.hash(&mut ch);
+                self.settings.custom_theme_dark.hash(&mut ch);
+                self.settings.custom_theme_light.hash(&mut ch);
+                self.active_theme_role.hash(&mut ch);
+                std::mem::discriminant(&self.active_custom_bg_stop).hash(&mut ch);
                 self.settings.liquid_glass_tint_rgb.hash(&mut ch);
                 (self.settings.liquid_glass_tint_alpha * 100.0).round().to_bits().hash(&mut ch);
                 self.accent_rgb_expanded.hash(&mut ch);
@@ -2956,10 +3006,21 @@ impl AppUi {
         }
         let content_hash = ch.finish();
 
-        let mut hover_hash = self.hover_alphas.len() as u64;
+        let mut hover_top_hash = 0u64;
+        let mut hover_bottom_hash = 0u64;
         for (&k, &v) in &self.hover_alphas {
+            let bands = self.hover_backdrop_bands.get(&k).copied().unwrap_or(0);
+            if bands == 0 {
+                continue;
+            }
             let q = (v.clamp(0.0, 1.0) * 255.0).round() as u64;
-            hover_hash ^= k.rotate_left((q & 31) as u32) ^ (q << 40);
+            let mix = k.rotate_left((q & 31) as u32) ^ (q << 40);
+            if (bands & HOVER_BAND_TOP) != 0 {
+                hover_top_hash ^= mix;
+            }
+            if (bands & HOVER_BAND_BOTTOM) != 0 {
+                hover_bottom_hash ^= mix;
+            }
         }
 
         let top_overlap_y = 78.0f32;
@@ -3120,7 +3181,8 @@ impl AppUi {
                 (tb_guard_a * 255.0).round() as u32
             },
             content_hash,
-            hover_hash,
+            hover_top_hash,
+            hover_bottom_hash,
             motion_top_hash,
             motion_bottom_hash,
             eq_top_hash,
@@ -3139,18 +3201,19 @@ impl AppUi {
             || prev.sb_layout_w_bits != next.sb_layout_w_bits
             || prev.trans_dy_bits != next.trans_dy_bits
             || prev.content_hash != next.content_hash
-            || prev.hover_hash != next.hover_hash
         {
             return BACKDROP_DIRTY_ALL;
         }
         let mut mask = 0u32;
         if prev.tb_guard_bits != next.tb_guard_bits
+            || prev.hover_top_hash != next.hover_top_hash
             || prev.motion_top_hash != next.motion_top_hash
             || prev.eq_top_hash != next.eq_top_hash
         {
             mask |= BACKDROP_DIRTY_TOP;
         }
-        if prev.motion_bottom_hash != next.motion_bottom_hash
+        if prev.hover_bottom_hash != next.hover_bottom_hash
+            || prev.motion_bottom_hash != next.motion_bottom_hash
             || prev.eq_bottom_hash != next.eq_bottom_hash
         {
             mask |= BACKDROP_DIRTY_BOTTOM;

@@ -1,5 +1,53 @@
 use super::*;
 
+/// Unified 3-way visual surface material for floating controls, pills, sidebars, and popovers.
+/// - [`Self::LiquidGlass`]: optical D3D11 HLSL refraction & chromatic dispersion shader.
+/// - [`Self::FrostedGlass`]: shared half-res Gaussian-blurred frosted glass backdrop (zero heavy
+///   refraction/dispersion), crisp dark outer rim border, and directional hover border highlight.
+/// - [`Self::Solid`]: opaque solid fill with identical crisp outer rim and hover border highlight,
+///   zero backdrop capture, and zero Gaussian blur.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize,
+)]
+pub enum UiSurfaceStyle {
+    #[default]
+    LiquidGlass,
+    FrostedGlass,
+    Solid,
+}
+
+impl UiSurfaceStyle {
+    pub const ALL: [Self; 3] = [Self::LiquidGlass, Self::FrostedGlass, Self::Solid];
+
+    #[inline]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::LiquidGlass => "液态玻璃",
+            Self::FrostedGlass => "毛玻璃",
+            Self::Solid => "Solid",
+        }
+    }
+
+    #[inline]
+    pub const fn as_u8(self) -> u8 {
+        match self {
+            Self::LiquidGlass => 0,
+            Self::FrostedGlass => 1,
+            Self::Solid => 2,
+        }
+    }
+
+    #[inline]
+    pub const fn uses_live_backdrop(self) -> bool {
+        !matches!(self, Self::Solid)
+    }
+
+    #[inline]
+    pub const fn uses_liquid_refraction(self) -> bool {
+        matches!(self, Self::LiquidGlass)
+    }
+}
+
 /// Three-tier optical letter-spacing presets for English / Latin synced lyrics.
 /// Applies ONLY to non-CJK Latin character runs (CJK / Han / Kana / Hangul stay at `0.0` DIP).
 #[derive(
@@ -1314,7 +1362,6 @@ pub const BACKDROP_DIRTY_ALL: u32 = BACKDROP_DIRTY_TOP | BACKDROP_DIRTY_BOTTOM;
 pub(in crate::d2d_renderer) const GLASS_EFFECT_POOL_SIZE: usize = 12;
 pub(in crate::d2d_renderer) const LINEAR_GRAD_CACHE_CAP: usize = 128;
 pub(in crate::d2d_renderer) const RADIAL_GLOW_CACHE_CAP: usize = 64;
-pub(in crate::d2d_renderer) const GLASS_SHADOW_CACHE_CAP: usize = 48;
 pub const MOTION_TEXTURE_LRU_CAP: usize = 28;
 pub const DIRTY_RECT_FULL_FALLBACK_RATIO: f32 = 0.55;
 pub const DIRTY_RECT_RING_DEPTH: usize = 3;
@@ -1691,11 +1738,6 @@ pub(in crate::d2d_renderer) struct GlassEffectSlot {
     pub(in crate::d2d_renderer) last_xf_bytes: [u8; 24],
     pub(in crate::d2d_renderer) last_scale_bytes: [u8; 4],
     pub(in crate::d2d_renderer) state_valid: bool,
-}
-
-pub(in crate::d2d_renderer) struct CachedShadowPair {
-    pub(in crate::d2d_renderer) far_geom: Option<ID2D1PathGeometry>,
-    pub(in crate::d2d_renderer) close_geom: Option<ID2D1PathGeometry>,
 }
 
 #[derive(Clone, Copy, Debug)]

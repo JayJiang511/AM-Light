@@ -1551,8 +1551,14 @@ pub(in crate::app_ui) fn ui_action_label(act: &UiAction) -> &'static str {
         | UiAction::ToggleBinauralBypass
         | UiAction::SetBinauralPreset(_) => "BinauralConfig",
         UiAction::CheckForUpdates | UiAction::StartAutoUpdateNow => "Updater",
+        UiAction::SetUiSurfaceStyle(_) => "SetUiSurfaceStyle",
         UiAction::SetCustomBgMode(_)
         | UiAction::SetCustomBgColor(_)
+        | UiAction::ToggleCustomBgGradient
+        | UiAction::SetCustomBgGradientStop(_)
+        | UiAction::ToggleCustomBgGradientMid
+        | UiAction::SetCustomBgGradientAngle(_)
+        | UiAction::ScrubCustomBgGradientAngle(_)
         | UiAction::ScrubCustomBgRed(_)
         | UiAction::ScrubCustomBgGreen(_)
         | UiAction::ScrubCustomBgBlue(_)
@@ -1560,7 +1566,10 @@ pub(in crate::app_ui) fn ui_action_label(act: &UiAction) -> &'static str {
         | UiAction::ScrubCustomBgBlur(_)
         | UiAction::PickCustomBgFile
         | UiAction::ClearCustomBgFile => "CustomBackground",
-        UiAction::SetThemeColor(..)
+        UiAction::ApplyThemePreset(_)
+        | UiAction::SetActiveThemeRole(_)
+        | UiAction::ResetCustomTheme
+        | UiAction::SetThemeColor(..)
         | UiAction::ToggleThemeColorRgb(_)
         | UiAction::ScrubThemeColorChannel(..)
         | UiAction::ScrubLiquidGlassTintAlpha(_) => "ThemeColors",

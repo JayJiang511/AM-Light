@@ -309,6 +309,9 @@ impl AppUi {
                 self.settings_nav.disclosures.hash(&mut h);
                 ((self.settings_nav.dock_alpha_spring.value * 64.0).round() as i32).hash(&mut h);
                 self.settings.liquid_glass_enabled.hash(&mut h);
+                self.surface_style().as_u8().hash(&mut h);
+                self.settings.custom_theme_dark.hash(&mut h);
+                self.settings.custom_theme_light.hash(&mut h);
                 self.settings.global_hotkeys_enabled.hash(&mut h);
                 self.settings.am_exclusive_enabled.hash(&mut h);
             }
@@ -330,8 +333,9 @@ impl AppUi {
         self.last_sidebar_eq_rect = None;
         let is_floating = self.last_win_w < Theme::SIDEBAR_AUTO_COLLAPSE_WIDTH;
         let is_light = Theme::is_light();
-        if !self.glass_off() && allow_live_glass && is_floating {
-            // Narrow-window floating sidebar drawer refracts live album covers underneath with unified clear glass!
+        let live_backdrop = self.surface_style().uses_live_backdrop();
+        if live_backdrop && allow_live_glass && is_floating {
+            // Narrow-window floating sidebar drawer uses LiquidGlass or rebuilt FrostedGlass!
             let sb_t = self.sidebar_open_spring.value.clamp(0.0, 1.0);
             let sb_alpha = smoothstep(0.0, 0.25, sb_t);
             let sb_blur_boost = (1.0 - sb_t).powf(1.5) * 6.0;
@@ -346,7 +350,7 @@ impl AppUi {
                 sb_blur_boost,
                 false,
             );
-        } else if !self.glass_off() {
+        } else if live_backdrop {
             if !skip_backdrop && allow_live_glass {
                 let sb_base = self.sidebar_frosted_base_tint();
                 let reflect_fp = self.compute_sidebar_right_reflection_fp(r, sb, is_light);
@@ -3319,17 +3323,9 @@ impl AppUi {
             action: UiAction::SwallowClick,
         });
 
-        // When glass is off, draw subtle opaque elevation shadow in Dark Mode; in Light Mode
-        // keep glass controls crisp and airy via rim contrast without a heavy dark drop shadow.
-        if self.glass_off() && !Theme::is_light() {
-            r.fill_rounded_rect(
-                RectF::new(pill.x + 4.0, pill.y + 5.0, pill.w - 8.0, pill.h),
-                31.0,
-                Color::rgba(0, 0, 0, 0.40),
-            );
-        }
-
-        // True GPU two-zone optical Liquid Glass material over live scrolled content!
+        // True GPU Liquid Glass / rebuilt FrostedGlass / opaque Solid MiniPlayer capsule!
+        // Exterior elevation shadow is rendered strictly outside the pill by `draw_liquid_glass_ex`
+        // so FrostedGlass keeps a pure blurred backdrop without dark bleed-through.
         r.draw_liquid_glass(
             pill,
             31.0,
@@ -3338,6 +3334,8 @@ impl AppUi {
             Theme::glass_rim_light(),
             self.glass_off(),
         );
+        let pill_hov = pill.contains(self.mouse_pos.0, self.mouse_pos.1);
+        r.draw_surface_hover_border_highlight(pill, 31.0, pill_hov, false, self.mouse_pos);
 
         let cy = pill.center_y();
         let is_playing = self.smtc.status == "Playing";

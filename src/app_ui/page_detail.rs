@@ -1033,9 +1033,9 @@ impl AppUi {
             let mut tx_chip = rx;
             let max_chip_x = rx + rw.min(560.0);
             if detail_has_hires_tracks && !has_hires_tag {
-                let bw = 82.0f32;
-                let br = RectF::new(tx_chip, y + 89.5, bw, 21.0);
-                r.draw_hires_badge(br, true, Color::rgb(245, 222, 147));
+                let bw = 66.0f32;
+                let br = RectF::new(tx_chip, y + 91.5, bw, 17.0);
+                r.draw_hires_badge(br, false, Theme::text_secondary());
                 tx_chip += bw + 8.0;
             }
             for tag in self.detail_extra_tags.iter().take(4) {
@@ -1044,12 +1044,12 @@ impl AppUi {
                     continue;
                 }
                 if t.eq_ignore_ascii_case("Hi-Res") {
-                    let bw = 82.0f32;
+                    let bw = 66.0f32;
                     if tx_chip + bw > max_chip_x && tx_chip > rx {
                         break;
                     }
-                    let cr = RectF::new(tx_chip, y + 89.5, bw, 21.0);
-                    r.draw_hires_badge(cr, true, Color::rgb(245, 222, 147));
+                    let cr = RectF::new(tx_chip, y + 91.5, bw, 17.0);
+                    r.draw_hires_badge(cr, false, Theme::text_secondary());
                     tx_chip += bw + 8.0;
                     continue;
                 }

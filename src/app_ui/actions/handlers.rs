@@ -2125,12 +2125,98 @@ impl AppUi {
         self.playlist_transfer_cancel = Some(cancel);
     }
 
+    pub(in crate::app_ui) fn active_theme_is_light(&self) -> bool {
+        match self.settings.theme_mode {
+            AppThemeMode::Dark => false,
+            AppThemeMode::Light => true,
+            AppThemeMode::System => Theme::is_light(),
+        }
+    }
+
+    pub(in crate::app_ui) fn active_custom_bg_stop_rgb(&self) -> [u8; 3] {
+        if !self.settings.custom_bg_gradient_enabled {
+            return self.settings.custom_bg_color;
+        }
+        match self.active_custom_bg_stop {
+            CustomBgGradientStop::Start => self.settings.custom_bg_color,
+            CustomBgGradientStop::End => self.settings.custom_bg_gradient_end_color,
+            CustomBgGradientStop::Mid => {
+                self.settings.custom_bg_gradient_mid_color.unwrap_or_else(|| {
+                    let s = self.settings.custom_bg_color;
+                    let e = self.settings.custom_bg_gradient_end_color;
+                    [
+                        ((s[0] as u16 + e[0] as u16) / 2) as u8,
+                        ((s[1] as u16 + e[1] as u16) / 2) as u8,
+                        ((s[2] as u16 + e[2] as u16) / 2) as u8,
+                    ]
+                })
+            }
+        }
+    }
+
+    pub(in crate::app_ui) fn set_active_custom_bg_stop_rgb(&mut self, rgb: [u8; 3]) {
+        if !self.settings.custom_bg_gradient_enabled {
+            self.settings.custom_bg_color = rgb;
+            return;
+        }
+        match self.active_custom_bg_stop {
+            CustomBgGradientStop::Start => self.settings.custom_bg_color = rgb,
+            CustomBgGradientStop::End => self.settings.custom_bg_gradient_end_color = rgb,
+            CustomBgGradientStop::Mid => self.settings.custom_bg_gradient_mid_color = Some(rgb),
+        }
+    }
+
+    pub(in crate::app_ui) fn apply_custom_bg_stop_channel(
+        &mut self,
+        ch: RgbChannel,
+        bar: RectF,
+        x: f32,
+        commit: bool,
+    ) {
+        let t = ((x - bar.x) / bar.w.max(1.0)).clamp(0.0, 1.0);
+        let mut rgb = self.active_custom_bg_stop_rgb();
+        rgb[ch.index()] = (t * 255.0).round().clamp(0.0, 255.0) as u8;
+        self.set_active_custom_bg_stop_rgb(rgb);
+        self.settings.custom_bg_mode = CustomBgMode::SolidColor;
+        if commit && self.wake_hwnd != 0 {
+            self.save_settings();
+        }
+    }
+
     pub(in crate::app_ui) fn effective_theme_color_rgb(&self, target: ThemeColorTarget) -> [u8; 3] {
+        let is_light = self.active_theme_is_light();
         match target {
-            ThemeColorTarget::Accent => self.settings.custom_accent_rgb.unwrap_or([250, 45, 72]),
             ThemeColorTarget::GlassTint => {
                 self.settings.liquid_glass_tint_rgb.unwrap_or([255, 255, 255])
             }
+            _ => {
+                let role = target.as_role().unwrap_or(ThemeColorRole::Accent);
+                self.settings.theme_palette(is_light).effective_rgb(role, is_light)
+            }
+        }
+    }
+
+    pub(in crate::app_ui) fn handle_action_apply_theme_preset(&mut self, idx: usize) {
+        let Some(preset) = THEME_PRESETS.get(idx) else {
+            return;
+        };
+        let is_light = self.active_theme_is_light();
+        let pal = preset.palette_for(is_light);
+        *self.settings.theme_palette_mut(is_light) = pal;
+        self.settings.custom_accent_rgb = pal.accent_rgb;
+        self.settings.sync_theme_globals();
+        if self.wake_hwnd != 0 {
+            self.save_settings();
+        }
+    }
+
+    pub(in crate::app_ui) fn handle_action_reset_custom_theme(&mut self) {
+        let is_light = self.active_theme_is_light();
+        *self.settings.theme_palette_mut(is_light) = CustomThemePalette::default();
+        self.settings.custom_accent_rgb = None;
+        self.settings.sync_theme_globals();
+        if self.wake_hwnd != 0 {
+            self.save_settings();
         }
     }
 
@@ -2139,10 +2225,19 @@ impl AppUi {
         target: ThemeColorTarget,
         rgb: Option<[u8; 3]>,
     ) {
+        let is_light = self.active_theme_is_light();
         match target {
             ThemeColorTarget::Accent => {
                 self.settings.custom_accent_rgb = rgb;
-                Theme::set_accent_rgb(rgb);
+                self.settings.custom_theme_dark.accent_rgb = rgb;
+                self.settings.custom_theme_light.accent_rgb = rgb;
+                self.settings.sync_theme_globals();
+            }
+            ThemeColorTarget::Canvas | ThemeColorTarget::Surface | ThemeColorTarget::Text => {
+                if let Some(role) = target.as_role() {
+                    self.settings.theme_palette_mut(is_light).set_slot(role, rgb);
+                    self.settings.sync_theme_globals();
+                }
             }
             ThemeColorTarget::GlassTint => {
                 self.settings.liquid_glass_tint_rgb = rgb;
@@ -2158,10 +2253,10 @@ impl AppUi {
 
     pub(in crate::app_ui) fn handle_action_toggle_theme_color_rgb(&mut self, target: ThemeColorTarget) {
         match target {
-            ThemeColorTarget::Accent => self.accent_rgb_expanded = !self.accent_rgb_expanded,
             ThemeColorTarget::GlassTint => {
                 self.glass_tint_rgb_expanded = !self.glass_tint_rgb_expanded
             }
+            _ => self.accent_rgb_expanded = !self.accent_rgb_expanded,
         }
     }
 
@@ -2176,10 +2271,21 @@ impl AppUi {
         let t = ((x - bar.x) / bar.w.max(1.0)).clamp(0.0, 1.0);
         let mut rgb = self.effective_theme_color_rgb(target);
         rgb[ch.index()] = (t * 255.0).round().clamp(0.0, 255.0) as u8;
+        let is_light = self.active_theme_is_light();
         match target {
             ThemeColorTarget::Accent => {
                 self.settings.custom_accent_rgb = Some(rgb);
-                Theme::set_accent_rgb(Some(rgb));
+                self.settings.custom_theme_dark.accent_rgb = Some(rgb);
+                self.settings.custom_theme_light.accent_rgb = Some(rgb);
+                self.settings.sync_theme_globals();
+            }
+            ThemeColorTarget::Canvas | ThemeColorTarget::Surface | ThemeColorTarget::Text => {
+                if let Some(role) = target.as_role() {
+                    self.settings
+                        .theme_palette_mut(is_light)
+                        .set_slot(role, Some(rgb));
+                    self.settings.sync_theme_globals();
+                }
             }
             ThemeColorTarget::GlassTint => {
                 self.settings.liquid_glass_tint_rgb = Some(rgb);
@@ -2231,7 +2337,12 @@ impl AppUi {
         } else {
             (self.smtc.position_sec.max(0.0), self.playhead_anchor_inst)
         };
-        let accent = self.settings.custom_accent_rgb.unwrap_or_else(|| {
+        let accent = self
+            .settings
+            .theme_palette(self.active_theme_is_light())
+            .accent_rgb
+            .or(self.settings.custom_accent_rgb)
+            .unwrap_or_else(|| {
             let acc = self.effective_playing_backend().accent_color();
             [
                 (acc.r * 255.0).round().clamp(0.0, 255.0) as u8,

@@ -2575,7 +2575,7 @@ impl AppUi {
         }
 
         // --------------------------------------------------------------------
-        // Section 4: 外观与显示 (Liquid Glass, Custom Background, Close Action + Collapsible 高级显示与动效)
+        // Section 4: 外观与显示 (Surface Style, 4-Slot Custom Theme, Custom Gradient/Media Bg, Close Action + 高级显示与动效)
         // --------------------------------------------------------------------
         self.settings_nav
             .record_section_offset(settings_nav::SettingsSectionId::Appearance, y - sec1_base_y);
@@ -2583,9 +2583,10 @@ impl AppUi {
             let adv_open = self
                 .settings_nav
                 .is_disclosure_open(settings_nav::SettingsDisclosureSection::AppearanceAdvanced);
-            let show_glass_tuning =
-                self.settings.liquid_glass_enabled && !self.settings.reduce_transparency;
-            let accent_h = Self::theme_color_block_height(false, self.accent_rgb_expanded);
+            let surface_style = self.surface_style();
+            let show_glass_tuning = surface_style == UiSurfaceStyle::LiquidGlass;
+            let custom_theme_h =
+                74.0 + 48.0 + Self::theme_color_block_height(false, self.accent_rgb_expanded);
             let show_glass_tint_alpha =
                 show_glass_tuning && self.settings.liquid_glass_tint_rgb.is_some();
             let glass_tint_h = if show_glass_tuning {
@@ -2600,17 +2601,23 @@ impl AppUi {
             };
             let custom_bg_detail_h = match self.settings.custom_bg_mode {
                 CustomBgMode::Default => 0.0,
-                CustomBgMode::SolidColor => 76.0 + 126.0 + 60.0,
+                CustomBgMode::SolidColor => {
+                    if self.settings.custom_bg_gradient_enabled {
+                        48.0 + 52.0 + 76.0 + 126.0 + 94.0 + 60.0
+                    } else {
+                        48.0 + 76.0 + 126.0 + 60.0
+                    }
+                }
                 CustomBgMode::CustomMedia => 76.0 + 60.0 + 60.0,
             };
             let custom_bg_h = 52.0 + custom_bg_detail_h;
             let adv_expanded_h = if adv_open {
-                glass_tuning_h + 48.0 + 48.0 + 82.0
+                glass_tuning_h + 48.0 + 82.0
             } else {
                 0.0
             };
             let card_h =
-                52.0 + accent_h + 48.0 + glass_tint_h + custom_bg_h + 52.0 + 48.0 + adv_expanded_h;
+                52.0 + custom_theme_h + 52.0 + glass_tint_h + custom_bg_h + 52.0 + 48.0 + adv_expanded_h;
             let foot_h = 34.0f32;
             let sec_h = 27.0 + card_h + 6.0 + foot_h + 14.0;
             if y + sec_h >= -60.0 && y <= view_h + 60.0 {
@@ -2618,6 +2625,7 @@ impl AppUi {
                 let card = RectF::new(cx, cy, cw, card_h);
                 Self::draw_ipad_card_box(r, card, false);
                 let mut py = cy;
+                let top_guard = self.settings_top_guard_y();
 
                 // Row 0: Appearance Mode (`外观模式`: 深色 / 浅色 / 跟随系统)
                 r.draw_text(
@@ -2657,31 +2665,232 @@ impl AppUi {
                 py += 52.0;
                 Self::draw_ipad_divider(r, cx, cw, py);
 
-                // Row 1: Global Theme Accent Color (`全局主题色`: curated swatches + RGB + Reset)
+                // Row 1a: Curated 1-Click Theme Presets (`主题预设`: 6 presets + 1-click Reset) — 74px
+                let active_pal = *self.settings.theme_palette(is_light);
+                r.draw_text(
+                    "主题预设",
+                    RectF::new(cx + 18.0, py + 8.0, 160.0, 22.0),
+                    14.2,
+                    400,
+                    Theme::text_primary(),
+                    TextAlign::Left,
+                    true,
+                    false,
+                );
+                if !active_pal.is_empty() {
+                    let rst_w = 72.0f32;
+                    let rst_r = RectF::new(cx + cw - 18.0 - rst_w, py + 7.0, rst_w, 24.0);
+                    let hov = self.mouse_pos.1 >= top_guard
+                        && rst_r.contains(self.mouse_pos.0, self.mouse_pos.1);
+                    r.fill_rounded_rect(
+                        rst_r,
+                        12.0,
+                        if hov {
+                            Theme::control_fill_hover()
+                        } else {
+                            Theme::control_fill()
+                        },
+                    );
+                    r.stroke_rounded_rect(rst_r, 12.0, Theme::control_border(), 1.0);
+                    r.draw_text(
+                        "重置主题",
+                        rst_r,
+                        11.4,
+                        500,
+                        Theme::text_secondary(),
+                        TextAlign::Center,
+                        true,
+                        false,
+                    );
+                    self.hit_regions.push(HitRegion {
+                        rect: rst_r,
+                        action: UiAction::ResetCustomTheme,
+                    });
+                }
+                let preset_gap = 8.0f32;
+                let preset_count = THEME_PRESETS.len() as f32;
+                let preset_w = ((cw - 36.0 - preset_gap * (preset_count - 1.0)) / preset_count).max(58.0);
+                let preset_y = py + 36.0;
+                for (idx, preset) in THEME_PRESETS.iter().enumerate() {
+                    let pr = RectF::new(
+                        cx + 18.0 + (idx as f32) * (preset_w + preset_gap),
+                        preset_y,
+                        preset_w,
+                        28.0,
+                    );
+                    let pal_p = preset.palette_for(is_light);
+                    let active = active_pal == pal_p;
+                    let hov = self.mouse_pos.1 >= top_guard
+                        && pr.contains(self.mouse_pos.0, self.mouse_pos.1);
+                    r.fill_rounded_rect(
+                        pr,
+                        9.0,
+                        if active {
+                            Theme::accent_soft()
+                        } else if hov {
+                            Theme::control_fill_hover()
+                        } else {
+                            Theme::control_fill()
+                        },
+                    );
+                    r.stroke_rounded_rect(
+                        pr,
+                        9.0,
+                        if active {
+                            Theme::accent().with_alpha(0.65)
+                        } else {
+                            Theme::control_border()
+                        },
+                        if active { 1.2 } else { 1.0 },
+                    );
+                    let dot_rgb = pal_p.effective_rgb(ThemeColorRole::Accent, is_light);
+                    let dot_bg = pal_p.effective_rgb(ThemeColorRole::Canvas, is_light);
+                    let dot_cx = pr.x + 12.5;
+                    let dot_cy = pr.center_y();
+                    r.fill_circle(dot_cx, dot_cy, 6.2, Color::rgb(dot_bg[0], dot_bg[1], dot_bg[2]));
+                    r.fill_circle(dot_cx + 3.2, dot_cy, 4.4, Color::rgb(dot_rgb[0], dot_rgb[1], dot_rgb[2]));
+                    r.draw_text(
+                        preset.name,
+                        RectF::new(pr.x + 21.0, pr.y, (pr.w - 24.0).max(24.0), pr.h),
+                        11.6,
+                        if active { 600 } else { 500 },
+                        if active {
+                            Theme::accent()
+                        } else {
+                            Theme::text_primary()
+                        },
+                        TextAlign::Center,
+                        true,
+                        false,
+                    );
+                    self.hit_regions.push(HitRegion {
+                        rect: pr,
+                        action: UiAction::ApplyThemePreset(idx),
+                    });
+                }
+                py += 74.0;
+                Self::draw_ipad_divider(r, cx, cw, py);
+
+                // Row 1b: 4-Slot Custom Theme Role Selector (`强调色 | 背景 | 表面 | 文字`) — 48px
+                r.draw_text(
+                    "自定义配色",
+                    RectF::new(cx + 18.0, py, 148.0, 48.0),
+                    14.2,
+                    400,
+                    Theme::text_primary(),
+                    TextAlign::Left,
+                    true,
+                    false,
+                );
+                let role_seg_w = (cw - 184.0).clamp(240.0, 340.0);
+                self.draw_ipad_segmented(
+                    r,
+                    RectF::new(cx + cw - 18.0 - role_seg_w, py + 8.0, role_seg_w, 32.0),
+                    [
+                        (
+                            ThemeColorRole::Accent.label(),
+                            self.active_theme_role == ThemeColorRole::Accent,
+                            UiAction::SetActiveThemeRole(ThemeColorRole::Accent),
+                        ),
+                        (
+                            ThemeColorRole::Canvas.label(),
+                            self.active_theme_role == ThemeColorRole::Canvas,
+                            UiAction::SetActiveThemeRole(ThemeColorRole::Canvas),
+                        ),
+                        (
+                            ThemeColorRole::Surface.label(),
+                            self.active_theme_role == ThemeColorRole::Surface,
+                            UiAction::SetActiveThemeRole(ThemeColorRole::Surface),
+                        ),
+                        (
+                            ThemeColorRole::Text.label(),
+                            self.active_theme_role == ThemeColorRole::Text,
+                            UiAction::SetActiveThemeRole(ThemeColorRole::Text),
+                        ),
+                    ],
+                    11.8,
+                    false,
+                );
+                py += 48.0;
+                Self::draw_ipad_divider(r, cx, cw, py);
+
+                // Row 1c: Active Theme Role Swatches + #RRGGBB + RGB Sliders + Reset
+                let (role_title, role_swatches) = match self.active_theme_role {
+                    ThemeColorRole::Accent => ("强调色", ACCENT_SWATCHES),
+                    ThemeColorRole::Canvas => (
+                        "主背景画布色",
+                        if is_light {
+                            CANVAS_SWATCHES_LIGHT
+                        } else {
+                            CANVAS_SWATCHES_DARK
+                        },
+                    ),
+                    ThemeColorRole::Surface => (
+                        "侧栏与卡片表面色",
+                        if is_light {
+                            SURFACE_SWATCHES_LIGHT
+                        } else {
+                            SURFACE_SWATCHES_DARK
+                        },
+                    ),
+                    ThemeColorRole::Text => (
+                        "主文字基色",
+                        if is_light {
+                            TEXT_SWATCHES_LIGHT
+                        } else {
+                            TEXT_SWATCHES_DARK
+                        },
+                    ),
+                };
                 py = self.draw_theme_color_picker_block(
                     r,
                     cx,
                     py,
                     cw,
-                    ThemeColorTarget::Accent,
-                    "全局主题色",
-                    ACCENT_SWATCHES,
+                    ThemeColorTarget::from_role(self.active_theme_role),
+                    role_title,
+                    role_swatches,
                     false,
                     self.accent_rgb_expanded,
                 );
                 Self::draw_ipad_divider(r, cx, cw, py);
 
-                // Row 2: Liquid Glass master toggle (always visible)
-                self.draw_ipad_toggle_row(
-                    r,
-                    RectF::new(cx, py, cw, 48.0),
-                    SettingsToggleId::AppearanceLiquidGlass,
-                    "液态玻璃材质",
-                    "",
-                    self.settings.liquid_glass_enabled,
-                    UiAction::ToggleLiquidGlass,
+                // Row 2: Unified 3-Way Surface Style (`表面材质`: 液态玻璃 | 毛玻璃 | Solid) — 52px
+                r.draw_text(
+                    "表面材质",
+                    RectF::new(cx + 18.0, py, 148.0, 52.0),
+                    14.2,
+                    400,
+                    Theme::text_primary(),
+                    TextAlign::Left,
+                    true,
+                    false,
                 );
-                py += 48.0;
+                let surf_seg_w = (cw - 184.0).clamp(236.0, 340.0);
+                self.draw_ipad_segmented(
+                    r,
+                    RectF::new(cx + cw - 18.0 - surf_seg_w, py + 10.0, surf_seg_w, 32.0),
+                    [
+                        (
+                            UiSurfaceStyle::LiquidGlass.label(),
+                            surface_style == UiSurfaceStyle::LiquidGlass,
+                            UiAction::SetUiSurfaceStyle(UiSurfaceStyle::LiquidGlass),
+                        ),
+                        (
+                            UiSurfaceStyle::FrostedGlass.label(),
+                            surface_style == UiSurfaceStyle::FrostedGlass,
+                            UiAction::SetUiSurfaceStyle(UiSurfaceStyle::FrostedGlass),
+                        ),
+                        (
+                            UiSurfaceStyle::Solid.label(),
+                            surface_style == UiSurfaceStyle::Solid,
+                            UiAction::SetUiSurfaceStyle(UiSurfaceStyle::Solid),
+                        ),
+                    ],
+                    12.0,
+                    false,
+                );
+                py += 52.0;
                 Self::draw_ipad_divider(r, cx, cw, py);
 
                 if show_glass_tuning {
@@ -2700,7 +2909,7 @@ impl AppUi {
                     Self::draw_ipad_divider(r, cx, cw, py);
                 }
 
-                // Row 2: Custom Background Mode (`应用背景`: 默认深黑 / 纯色背景 / 图片与矢量)
+                // Row 4: Custom Background Mode (`应用背景`: 默认深黑 / 纯色 / 渐变 / 图片与矢量)
                 r.draw_text(
                     "应用背景",
                     RectF::new(cx + 18.0, py, 148.0, 52.0),
@@ -2722,7 +2931,7 @@ impl AppUi {
                             UiAction::SetCustomBgMode(CustomBgMode::Default),
                         ),
                         (
-                            "纯色背景",
+                            "纯色 / 渐变",
                             self.settings.custom_bg_mode == CustomBgMode::SolidColor,
                             UiAction::SetCustomBgMode(CustomBgMode::SolidColor),
                         ),
@@ -2741,13 +2950,174 @@ impl AppUi {
                 match self.settings.custom_bg_mode {
                     CustomBgMode::Default => {}
                     CustomBgMode::SolidColor => {
-                        let [cr, cg, cb] = self.settings.custom_bg_color;
+                        // Gradient toggle row (48px)
+                        self.draw_ipad_toggle_row(
+                            r,
+                            RectF::new(cx, py, cw, 48.0),
+                            SettingsToggleId::AppearanceCustomBgGradient,
+                            "启用自定义渐变",
+                            "",
+                            self.settings.custom_bg_gradient_enabled,
+                            UiAction::ToggleCustomBgGradient,
+                        );
+                        py += 48.0;
+                        Self::draw_ipad_divider(r, cx, cw, py);
+
+                        if self.settings.custom_bg_gradient_enabled {
+                            // Stop selector (`起点色 | 中间色 | 终点色`) + Mid toggle pill (52px)
+                            let has_mid = self.settings.custom_bg_gradient_mid_color.is_some();
+                            let mid_btn_w = 78.0f32;
+                            let mid_btn_r =
+                                RectF::new(cx + cw - 18.0 - mid_btn_w, py + 11.0, mid_btn_w, 30.0);
+                            let mid_hov = self.mouse_pos.1 >= top_guard
+                                && mid_btn_r.contains(self.mouse_pos.0, self.mouse_pos.1);
+                            r.fill_rounded_rect(
+                                mid_btn_r,
+                                9.0,
+                                if has_mid {
+                                    Theme::accent_soft()
+                                } else if mid_hov {
+                                    Theme::control_fill_hover()
+                                } else {
+                                    Theme::control_fill()
+                                },
+                            );
+                            r.stroke_rounded_rect(
+                                mid_btn_r,
+                                9.0,
+                                if has_mid {
+                                    Theme::accent().with_alpha(0.50)
+                                } else {
+                                    Theme::control_border()
+                                },
+                                1.0,
+                            );
+                            r.draw_text(
+                                if has_mid { "移除中间色" } else { "+ 中间色" },
+                                mid_btn_r,
+                                11.2,
+                                500,
+                                if has_mid {
+                                    Theme::accent()
+                                } else {
+                                    Theme::text_secondary()
+                                },
+                                TextAlign::Center,
+                                true,
+                                false,
+                            );
+                            self.hit_regions.push(HitRegion {
+                                rect: mid_btn_r,
+                                action: UiAction::ToggleCustomBgGradientMid,
+                            });
+
+                            // Gradient preview bar + stop segmented selector
+                            let prev_bar = RectF::new(cx + 18.0, py + 15.0, 64.0, 22.0);
+                            let sc = Color::rgb(
+                                self.settings.custom_bg_color[0],
+                                self.settings.custom_bg_color[1],
+                                self.settings.custom_bg_color[2],
+                            );
+                            let ec = Color::rgb(
+                                self.settings.custom_bg_gradient_end_color[0],
+                                self.settings.custom_bg_gradient_end_color[1],
+                                self.settings.custom_bg_gradient_end_color[2],
+                            );
+                            if let Some([mr, mg, mb]) = self.settings.custom_bg_gradient_mid_color {
+                                let mc = Color::rgb(mr, mg, mb);
+                                let half_w = prev_bar.w * 0.5;
+                                let left_clip = RectF::new(prev_bar.x, prev_bar.y, half_w + 0.5, prev_bar.h);
+                                let right_clip = RectF::new(prev_bar.x + half_w, prev_bar.y, half_w + 0.5, prev_bar.h);
+                                r.push_clip(left_clip);
+                                r.fill_linear_gradient_rect(
+                                    prev_bar,
+                                    8.0,
+                                    prev_bar.x,
+                                    prev_bar.center_y(),
+                                    prev_bar.x + half_w,
+                                    prev_bar.center_y(),
+                                    sc,
+                                    mc,
+                                );
+                                r.pop_clip();
+                                r.push_clip(right_clip);
+                                r.fill_linear_gradient_rect(
+                                    prev_bar,
+                                    8.0,
+                                    prev_bar.x + half_w,
+                                    prev_bar.center_y(),
+                                    prev_bar.right(),
+                                    prev_bar.center_y(),
+                                    mc,
+                                    ec,
+                                );
+                                r.pop_clip();
+                            } else {
+                                r.fill_linear_gradient_rect(
+                                    prev_bar,
+                                    8.0,
+                                    prev_bar.x,
+                                    prev_bar.center_y(),
+                                    prev_bar.right(),
+                                    prev_bar.center_y(),
+                                    sc,
+                                    ec,
+                                );
+                            }
+                            r.stroke_rounded_rect(prev_bar, 8.0, Theme::ink(0.24), 1.0);
+
+                            let stop_seg_x = prev_bar.right() + 12.0;
+                            let stop_seg_w = (mid_btn_r.x - 10.0 - stop_seg_x).clamp(160.0, 260.0);
+                            self.draw_ipad_segmented(
+                                r,
+                                RectF::new(stop_seg_x, py + 10.0, stop_seg_w, 32.0),
+                                [
+                                    (
+                                        CustomBgGradientStop::Start.label(),
+                                        self.active_custom_bg_stop == CustomBgGradientStop::Start,
+                                        UiAction::SetCustomBgGradientStop(
+                                            CustomBgGradientStop::Start,
+                                        ),
+                                    ),
+                                    (
+                                        CustomBgGradientStop::Mid.label(),
+                                        self.active_custom_bg_stop == CustomBgGradientStop::Mid,
+                                        UiAction::SetCustomBgGradientStop(
+                                            CustomBgGradientStop::Mid,
+                                        ),
+                                    ),
+                                    (
+                                        CustomBgGradientStop::End.label(),
+                                        self.active_custom_bg_stop == CustomBgGradientStop::End,
+                                        UiAction::SetCustomBgGradientStop(
+                                            CustomBgGradientStop::End,
+                                        ),
+                                    ),
+                                ],
+                                11.4,
+                                false,
+                            );
+                            py += 52.0;
+                            Self::draw_ipad_divider(r, cx, cw, py);
+                        }
+
+                        let active_rgb = self.active_custom_bg_stop_rgb();
+                        let [cr, cg, cb] = active_rgb;
                         let preview_col = Color::rgb(cr, cg, cb);
                         let hex_str = format!("#{cr:02X}{cg:02X}{cb:02X}");
 
                         // Swatches + live color preview pill & #RRGGBB readout (76px)
+                        let swatch_hdr = if self.settings.custom_bg_gradient_enabled {
+                            match self.active_custom_bg_stop {
+                                CustomBgGradientStop::Start => "起点色预设与自定义",
+                                CustomBgGradientStop::Mid => "中间色预设与自定义",
+                                CustomBgGradientStop::End => "终点色预设与自定义",
+                            }
+                        } else {
+                            "预设与自定义颜色"
+                        };
                         r.draw_text(
-                            "预设与自定义颜色",
+                            swatch_hdr,
                             RectF::new(cx + 18.0, py + 9.0, 210.0, 22.0),
                             13.6,
                             500,
@@ -2783,8 +3153,8 @@ impl AppUi {
                         let mut sx = cx + 18.0;
                         for (rgb, _name) in CUSTOM_BG_SWATCHES {
                             let sr = RectF::new(sx, sw_y, sw_sz, sw_sz);
-                            let selected = self.settings.custom_bg_color == rgb;
-                            let hov = self.mouse_pos.1 >= self.settings_top_guard_y()
+                            let selected = active_rgb == rgb;
+                            let hov = self.mouse_pos.1 >= top_guard
                                 && sr.contains(self.mouse_pos.0, self.mouse_pos.1);
                             let col = Color::rgb(rgb[0], rgb[1], rgb[2]);
                             if selected {
@@ -2887,6 +3257,77 @@ impl AppUi {
                         }
                         py += 126.0;
                         Self::draw_ipad_divider(r, cx, cw, py);
+
+                        if self.settings.custom_bg_gradient_enabled {
+                            // Gradient Angle Presets (`0° / 45° / 90° / 135° / 180°`) + Slider (94px)
+                            let cur_ang = self.settings.custom_bg_gradient_angle_deg.rem_euclid(360.0);
+                            r.draw_text(
+                                "渐变角度",
+                                RectF::new(cx + 18.0, py + 8.0, 140.0, 22.0),
+                                13.8,
+                                400,
+                                Theme::text_primary(),
+                                TextAlign::Left,
+                                true,
+                                false,
+                            );
+                            r.draw_mono_text(
+                                &format!("{:.0}°", cur_ang),
+                                RectF::new(cx + cw - 82.0, py + 8.0, 64.0, 22.0),
+                                12.6,
+                                500,
+                                muted_62,
+                                TextAlign::Right,
+                                true,
+                            );
+                            let ang_seg_w = (cw - 36.0).min(300.0);
+                            self.draw_ipad_segmented(
+                                r,
+                                RectF::new(cx + 18.0, py + 34.0, ang_seg_w, 28.0),
+                                [
+                                    (
+                                        "0°",
+                                        (cur_ang - 0.0).abs() < 1.5,
+                                        UiAction::SetCustomBgGradientAngle(0.0),
+                                    ),
+                                    (
+                                        "45°",
+                                        (cur_ang - 45.0).abs() < 1.5,
+                                        UiAction::SetCustomBgGradientAngle(45.0),
+                                    ),
+                                    (
+                                        "90°",
+                                        (cur_ang - 90.0).abs() < 1.5,
+                                        UiAction::SetCustomBgGradientAngle(90.0),
+                                    ),
+                                    (
+                                        "135°",
+                                        (cur_ang - 135.0).abs() < 1.5,
+                                        UiAction::SetCustomBgGradientAngle(135.0),
+                                    ),
+                                    (
+                                        "180°",
+                                        (cur_ang - 180.0).abs() < 1.5,
+                                        UiAction::SetCustomBgGradientAngle(180.0),
+                                    ),
+                                ],
+                                11.4,
+                                true,
+                            );
+                            let ang_bar = RectF::new(cx + 22.0, py + 74.0, (cw - 44.0).max(120.0), 4.0);
+                            let ang_hit =
+                                RectF::new(ang_bar.x - 6.0, py + 62.0, ang_bar.w + 12.0, 28.0);
+                            self.draw_ipad_slider(
+                                r,
+                                ang_bar,
+                                ang_hit,
+                                cur_ang / 360.0,
+                                matches!(self.active_drag, Some(ActiveDrag::CustomBgGradientAngle(_))),
+                                UiAction::ScrubCustomBgGradientAngle(ang_bar),
+                            );
+                            py += 94.0;
+                            Self::draw_ipad_divider(r, cx, cw, py);
+                        }
 
                         // Dimming scrim slider (60px)
                         let cur_dim = self.settings.custom_bg_dim.clamp(0.0, 0.85);
@@ -3159,9 +3600,6 @@ impl AppUi {
                     adv_parts.push(i18n::translate_ui_text(style_zh).into_owned());
                 }
                 adv_parts.push(format!("{:.0}px", cur_rad));
-                if self.settings.reduce_transparency {
-                    adv_parts.push(i18n::translate_ui_text("低透明").into_owned());
-                }
                 if self.settings.reduce_motion {
                     adv_parts.push(i18n::translate_ui_text("已减弱动效").into_owned());
                 }
@@ -3294,18 +3732,6 @@ impl AppUi {
                         py += 62.0;
                         Self::draw_ipad_divider(r, cx, cw, py);
                     }
-
-                    self.draw_ipad_toggle_row(
-                        r,
-                        RectF::new(cx, py, cw, 48.0),
-                        SettingsToggleId::AppearanceReduceTransparency,
-                        "降低透明度",
-                        "",
-                        self.settings.reduce_transparency,
-                        UiAction::ToggleReduceTransparency,
-                    );
-                    py += 48.0;
-                    Self::draw_ipad_divider(r, cx, cw, py);
 
                     self.draw_ipad_toggle_row(
                         r,
@@ -5683,11 +6109,7 @@ impl AppUi {
                 }
             }
             SettingsSectionId::Appearance => {
-                if self.glass_off() {
-                    "标准材质".to_string()
-                } else {
-                    "液态玻璃".to_string()
-                }
+                self.settings.effective_surface_style().label().to_string()
             }
             SettingsSectionId::Performance => match self.settings.visual_render_tier {
                 VisualRenderTier::Lossless => "渲染：高".to_string(),
@@ -5875,6 +6297,16 @@ impl AppUi {
             0.0,
             self.glass_off(),
         );
+        if interactive && dock_alpha > 0.5 {
+            let bar_hov = bar_rect.contains(self.mouse_pos.0, self.mouse_pos.1);
+            r.draw_surface_hover_border_highlight(
+                bar_rect,
+                settings_nav::DOCK_BAR_RADIUS,
+                bar_hov,
+                false,
+                self.mouse_pos,
+            );
+        }
 
         let ov_hov = interactive && overview_btn.contains(self.mouse_pos.0, self.mouse_pos.1);
         let ov_pressed = ov_hov && self.mouse_down;
@@ -6235,9 +6667,13 @@ impl AppUi {
         show_alpha: bool,
         rgb_expanded: bool,
     ) -> f32 {
+        let is_light = self.active_theme_is_light();
         let custom_opt = match target {
-            ThemeColorTarget::Accent => self.settings.custom_accent_rgb,
             ThemeColorTarget::GlassTint => self.settings.liquid_glass_tint_rgb,
+            _ => {
+                let role = target.as_role().unwrap_or(ThemeColorRole::Accent);
+                self.settings.theme_palette(is_light).slot(role)
+            }
         };
         let eff_rgb = self.effective_theme_color_rgb(target);
         let [cr, cg, cb] = eff_rgb;
@@ -6371,12 +6807,15 @@ impl AppUi {
         let mut sx = cx + 18.0;
         for (rgb, _name) in swatches {
             let sr = RectF::new(sx, sw_y, sw_sz, sw_sz);
+            let default_rgb = target
+                .as_role()
+                .map(|role| CustomThemePalette::default().effective_rgb(role, is_light));
             let selected = match target {
-                ThemeColorTarget::Accent => match custom_opt {
-                    None => rgb == [250, 45, 72],
+                ThemeColorTarget::GlassTint => custom_opt == Some(rgb),
+                _ => match custom_opt {
+                    None => default_rgb == Some(rgb),
                     Some(cur) => cur == rgb,
                 },
-                ThemeColorTarget::GlassTint => custom_opt == Some(rgb),
             };
             let hov = self.mouse_pos.1 >= top_guard && sr.contains(self.mouse_pos.0, self.mouse_pos.1);
             let col = Color::rgb(rgb[0], rgb[1], rgb[2]);
@@ -6410,7 +6849,7 @@ impl AppUi {
                 },
                 1.0,
             );
-            let click_val = if target == ThemeColorTarget::Accent && rgb == [250, 45, 72] {
+            let click_val = if default_rgb == Some(rgb) && target != ThemeColorTarget::GlassTint {
                 None
             } else {
                 Some(rgb)

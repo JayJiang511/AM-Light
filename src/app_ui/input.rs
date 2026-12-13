@@ -790,18 +790,17 @@ impl AppUi {
         self.last_hovered_interactive = over_now;
         // Only wake idle/paused renders when pointer actually hits/leaves an interactive control,
         // enters/exits topbar or open glass popover, or while hover/toggle/glass springs are settling!
-        // Never return unconditionally `!self.glass_off()` (eliminates paused 125-300+ FPS mouse storms!).
-        let near_glass_overlay = !self.glass_off()
-            && (now_in_tb
-                || self.context_menu.is_some()
-                || self.show_queue_popover
-                || self.show_more_popover
-                || self.show_output_device_popover
-                || self.close_prompt_open
-                || self.artist_picker_modal.is_some()
-                || self.transfer_modal.is_some()
-                || self.update_modal.is_some()
-                || self.whats_new_modal.is_some());
+        // Never return unconditionally (eliminates paused 125-300+ FPS mouse storms!).
+        let near_glass_overlay = now_in_tb
+            || self.context_menu.is_some()
+            || self.show_queue_popover
+            || self.show_more_popover
+            || self.show_output_device_popover
+            || self.close_prompt_open
+            || self.artist_picker_modal.is_some()
+            || self.transfer_modal.is_some()
+            || self.update_modal.is_some()
+            || self.whats_new_modal.is_some();
         over_now
             || changed_over
             || tb_changed
@@ -932,6 +931,11 @@ impl AppUi {
                 }
                 UiAction::ScrubCustomBgBlur(bar_r) => {
                     self.active_drag = Some(ActiveDrag::CustomBgBlur(bar_r));
+                    self.apply_drag_at(x, false);
+                    return true;
+                }
+                UiAction::ScrubCustomBgGradientAngle(bar_r) => {
+                    self.active_drag = Some(ActiveDrag::CustomBgGradientAngle(bar_r));
                     self.apply_drag_at(x, false);
                     return true;
                 }
@@ -1288,28 +1292,13 @@ impl AppUi {
                 }
             }
             ActiveDrag::CustomBgRed(bar) => {
-                let t = ((x - bar.x) / bar.w.max(1.0)).clamp(0.0, 1.0);
-                self.settings.custom_bg_color[0] = (t * 255.0).round().clamp(0.0, 255.0) as u8;
-                self.settings.custom_bg_mode = CustomBgMode::SolidColor;
-                if commit && self.wake_hwnd != 0 {
-                    self.save_settings();
-                }
+                self.apply_custom_bg_stop_channel(RgbChannel::R, bar, x, commit);
             }
             ActiveDrag::CustomBgGreen(bar) => {
-                let t = ((x - bar.x) / bar.w.max(1.0)).clamp(0.0, 1.0);
-                self.settings.custom_bg_color[1] = (t * 255.0).round().clamp(0.0, 255.0) as u8;
-                self.settings.custom_bg_mode = CustomBgMode::SolidColor;
-                if commit && self.wake_hwnd != 0 {
-                    self.save_settings();
-                }
+                self.apply_custom_bg_stop_channel(RgbChannel::G, bar, x, commit);
             }
             ActiveDrag::CustomBgBlue(bar) => {
-                let t = ((x - bar.x) / bar.w.max(1.0)).clamp(0.0, 1.0);
-                self.settings.custom_bg_color[2] = (t * 255.0).round().clamp(0.0, 255.0) as u8;
-                self.settings.custom_bg_mode = CustomBgMode::SolidColor;
-                if commit && self.wake_hwnd != 0 {
-                    self.save_settings();
-                }
+                self.apply_custom_bg_stop_channel(RgbChannel::B, bar, x, commit);
             }
             ActiveDrag::CustomBgDim(bar) => {
                 let t = ((x - bar.x) / bar.w.max(1.0)).clamp(0.0, 1.0);
@@ -1323,6 +1312,16 @@ impl AppUi {
                 let t = ((x - bar.x) / bar.w.max(1.0)).clamp(0.0, 1.0);
                 let v = (t * 24.0).round();
                 self.settings.custom_bg_blur = v.clamp(0.0, 24.0);
+                if commit && self.wake_hwnd != 0 {
+                    self.save_settings();
+                }
+            }
+            ActiveDrag::CustomBgGradientAngle(bar) => {
+                let t = ((x - bar.x) / bar.w.max(1.0)).clamp(0.0, 1.0);
+                let deg = (t * 360.0).round().clamp(0.0, 360.0);
+                self.settings.custom_bg_gradient_angle_deg = if deg >= 360.0 { 0.0 } else { deg };
+                self.settings.custom_bg_mode = CustomBgMode::SolidColor;
+                self.settings.custom_bg_gradient_enabled = true;
                 if commit && self.wake_hwnd != 0 {
                     self.save_settings();
                 }

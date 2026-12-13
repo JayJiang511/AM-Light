@@ -823,6 +823,7 @@ pub enum ActiveDrag {
     CustomBgBlue(RectF),
     CustomBgDim(RectF),
     CustomBgBlur(RectF),
+    CustomBgGradientAngle(RectF),
     VizCustomFps(RectF),
     LyricsCustomFps(RectF),
     LyricsFontScale(RectF),
@@ -833,13 +834,62 @@ pub enum ActiveDrag {
     SearchTextSelect,
 }
 
-/// Which user-customizable color a Settings control edits.
+/// Which user-customizable color slot a Settings control edits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ThemeColorTarget {
-    /// `全局主题色` (`AppSettings::custom_accent_rgb`).
+    /// Primary accent (`强调色`).
     Accent,
+    /// Primary canvas background (`背景`).
+    Canvas,
+    /// Sidebar & card surface (`表面`).
+    Surface,
+    /// Primary & derived text ink (`文字`).
+    Text,
     /// `液态玻璃底色` (`AppSettings::liquid_glass_tint_rgb`).
     GlassTint,
+}
+
+impl ThemeColorTarget {
+    #[inline]
+    pub const fn from_role(role: ThemeColorRole) -> Self {
+        match role {
+            ThemeColorRole::Accent => Self::Accent,
+            ThemeColorRole::Canvas => Self::Canvas,
+            ThemeColorRole::Surface => Self::Surface,
+            ThemeColorRole::Text => Self::Text,
+        }
+    }
+
+    #[inline]
+    pub const fn as_role(self) -> Option<ThemeColorRole> {
+        match self {
+            Self::Accent => Some(ThemeColorRole::Accent),
+            Self::Canvas => Some(ThemeColorRole::Canvas),
+            Self::Surface => Some(ThemeColorRole::Surface),
+            Self::Text => Some(ThemeColorRole::Text),
+            Self::GlassTint => None,
+        }
+    }
+}
+
+/// Active gradient stop being edited in Settings -> Appearance -> Solid / Gradient background.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum CustomBgGradientStop {
+    #[default]
+    Start,
+    Mid,
+    End,
+}
+
+impl CustomBgGradientStop {
+    #[inline]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Start => "起点色",
+            Self::Mid => "中间色",
+            Self::End => "终点色",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1162,17 +1212,29 @@ pub enum UiAction {
     SetWindowCornerRadius(f32),
     ScrubWindowCornerRadius(RectF),
     ToggleLiquidGlass,
+    SetUiSurfaceStyle(UiSurfaceStyle),
     SetLiquidGlassStyle(LiquidGlassStyle),
     ScrubLiquidGlassRefraction(RectF),
     ScrubLiquidGlassDispersion(RectF),
     SetCustomBgMode(CustomBgMode),
     SetCustomBgColor([u8; 3]),
+    ToggleCustomBgGradient,
+    SetCustomBgGradientStop(CustomBgGradientStop),
+    ToggleCustomBgGradientMid,
+    SetCustomBgGradientAngle(f32),
+    ScrubCustomBgGradientAngle(RectF),
     ScrubCustomBgRed(RectF),
     ScrubCustomBgGreen(RectF),
     ScrubCustomBgBlue(RectF),
     ScrubCustomBgDim(RectF),
     ScrubCustomBgBlur(RectF),
-    /// Sets (`Some`) or resets to default (`None`) the accent or Liquid Glass tint color.
+    /// Applies one of the curated 1-click theme presets (`THEME_PRESETS[idx]`).
+    ApplyThemePreset(usize),
+    /// Switches the active 4-slot theme color editor tab (`强调色 | 背景 | 表面 | 文字`).
+    SetActiveThemeRole(ThemeColorRole),
+    /// Resets all 4 custom theme slots for the active appearance back to built-in defaults.
+    ResetCustomTheme,
+    /// Sets (`Some`) or resets to default (`None`) the accent, palette slot, or Liquid Glass tint color.
     SetThemeColor(ThemeColorTarget, Option<[u8; 3]>),
     ToggleThemeColorRgb(ThemeColorTarget),
     ScrubThemeColorChannel(ThemeColorTarget, RgbChannel, RectF),
@@ -1737,6 +1799,10 @@ impl Default for LocalSearchCache {
     }
 }
 
+pub(in crate::app_ui) const HOVER_BAND_TOP: u8 = 1 << 0;
+pub(in crate::app_ui) const HOVER_BAND_BOTTOM: u8 = 1 << 1;
+pub(in crate::app_ui) const HOVER_BAND_SIDEBAR_REFL: u8 = 1 << 2;
+
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub(in crate::app_ui) struct BackdropFingerprint {
     pub(in crate::app_ui) valid: bool,
@@ -1749,7 +1815,8 @@ pub(in crate::app_ui) struct BackdropFingerprint {
     pub(in crate::app_ui) trans_dy_bits: u32,
     pub(in crate::app_ui) tb_guard_bits: u32,
     pub(in crate::app_ui) content_hash: u64,
-    pub(in crate::app_ui) hover_hash: u64,
+    pub(in crate::app_ui) hover_top_hash: u64,
+    pub(in crate::app_ui) hover_bottom_hash: u64,
     pub(in crate::app_ui) motion_top_hash: u64,
     pub(in crate::app_ui) motion_bottom_hash: u64,
     pub(in crate::app_ui) eq_top_hash: u64,

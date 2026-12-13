@@ -10285,7 +10285,7 @@ fn theme_glass_porcelain_custom_tint_and_hires_badges_real_d2d_proof() {
             .expect("save shot 2");
     }
 
-    // Shot 3: Light Mode Detail page with gold-framed Hi-Res hero badge + borderless monochrome inline row badges
+    // Shot 3: Light Mode Detail page with borderless monochrome Hi-Res hero & inline row badges
     let make_track = |id: &str, name: &str, artist: &str, hires: bool| AgentTrackInput {
         id: id.to_string(),
         name: name.to_string(),
@@ -10335,7 +10335,7 @@ fn theme_glass_porcelain_custom_tint_and_hires_badges_real_d2d_proof() {
             .expect("save shot 3");
     }
 
-    // Shot 4: Lyrics Overlay with prominent metallic-gold Hi-Res badge between timestamps
+    // Shot 4: Lyrics Overlay with crisp borderless monochrome Hi-Res badge between timestamps
     ui.show_lyrics_overlay = true;
     ui.lyrics_open_spring.snap(1.0);
     for _ in 0..4 {
@@ -10349,7 +10349,7 @@ fn theme_glass_porcelain_custom_tint_and_hires_badges_real_d2d_proof() {
     }
     ui.show_lyrics_overlay = false;
 
-    // Shot 5: Visualizer AudioInspector with prominent gold-framed Hi-Res verdict badge
+    // Shot 5: Visualizer AudioInspector with borderless monochrome Hi-Res verdict badge
     ui.route = PageRoute::Visualizer;
     ui.viz_state.style = VizStyle::AudioInspector;
     ui.latest_viz_snap = LiveVisualizerSnapshot {
@@ -11776,6 +11776,1108 @@ fn desktop_lyrics_settings_toggles_unique_and_entry_points_real_d2d_proof() {
     );
     assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
 
+    drop(renderer);
+    destroy_offscreen_test_window(hwnd, com_init);
+}
+
+#[test]
+fn gpu_frame_timing_and_cache_thrash_probe() {
+    let (hwnd, com_init, mut renderer) =
+        create_offscreen_test_renderer(windows::core::w!("AMLightGpuBenchProbe"));
+    renderer.resize(1280, 820, 1.0);
+    let mut ui = AppUi::new(0);
+    ui.settings.reduce_motion = false;
+    ui.settings.theme_mode = AppThemeMode::Light;
+    ui.route = PageRoute::Settings;
+    ui.scroll_y = 0.0;
+    ui.scroll_target_y = 0.0;
+
+    let median_range = |mut samples: Vec<u128>| -> (u128, u128, u128) {
+        samples.sort_unstable();
+        let med = samples[samples.len() / 2];
+        (med, *samples.first().unwrap_or(&0), *samples.last().unwrap_or(&0))
+    };
+
+    // Scenario A: Light Settings steady-state (exposes draw_ambient_shadow squircle thrash)
+    for _ in 0..4 {
+        ui.step_and_render_ex(&mut renderer, 1.0 / 60.0, true);
+    }
+    let mut times_a = Vec::new();
+    let mut sq_a = 0u64;
+    let mut sh_a = 0u64;
+    let mut fl_a = 0u64;
+    let mut bl_a = 0u64;
+    for _ in 0..7 {
+        renderer.reset_squircle_geom_build_count();
+        let t0 = std::time::Instant::now();
+        ui.step_and_render_ex(&mut renderer, 1.0 / 60.0, true);
+        times_a.push(t0.elapsed().as_micros());
+        sq_a += renderer.squircle_geom_build_count();
+        let st = renderer.frame_stats();
+        sh_a += st.glass_shadow_geom_allocs as u64;
+        fl_a += st.glass_snapshot_flushes as u64;
+        bl_a += st.glass_snapshot_blurs as u64;
+    }
+    let (med_a, min_a, max_a) = median_range(times_a);
+    eprintln!(
+        "[GPU_BENCH] LightSettings_Steady (7 runs): median={med_a}us range={min_a}..{max_a}us sq_builds_total={sq_a} sh_allocs_total={sh_a} flushes_total={fl_a} blurs_total={bl_a} err={}",
+        renderer.total_d2d_end_draw_errors()
+    );
+
+    // Scenario B: Dark LocalMusic hover-animating buttons (exposes exterior shadow & linear_grad hover churn)
+    ui.settings.theme_mode = AppThemeMode::Dark;
+    ui.route = PageRoute::LocalMusic;
+    ui.local_songs = (0..18)
+        .map(|i| AgentTrackInput {
+            id: format!("local:bench_{i}"),
+            name: format!("Lossless Symphony #{i}"),
+            artist_name: "Benchmark Orchestra".to_string(),
+            album_name: "Reference Masters".to_string(),
+            duration_sec: 215.0 + i as f64,
+            audio_traits: vec!["hi-res-lossless".to_string()],
+            ..Default::default()
+        })
+        .collect();
+    for i in 0..18 {
+        let id = format!("local:bench_{i}");
+        ui.local_track_file_sizes.insert(id.clone(), 48_000_000);
+        ui.local_track_folder_paths
+            .insert(id, "C:\\Music\\Bench".to_string());
+    }
+    ui.local_lib_rev = 1;
+    for _ in 0..4 {
+        ui.step_and_render_ex(&mut renderer, 1.0 / 60.0, true);
+    }
+    let mut times_b = Vec::new();
+    let mut sq_b = 0u64;
+    let mut sh_b = 0u64;
+    let mut fl_b = 0u64;
+    let mut bl_b = 0u64;
+    for step in 0..7 {
+        ui.mouse_pos = (330.0 + (step as f32) * 32.0, 124.0);
+        renderer.reset_squircle_geom_build_count();
+        let t0 = std::time::Instant::now();
+        ui.step_and_render_ex(&mut renderer, 1.0 / 60.0, true);
+        times_b.push(t0.elapsed().as_micros());
+        sq_b += renderer.squircle_geom_build_count();
+        let st = renderer.frame_stats();
+        sh_b += st.glass_shadow_geom_allocs as u64;
+        fl_b += st.glass_snapshot_flushes as u64;
+        bl_b += st.glass_snapshot_blurs as u64;
+    }
+    let (med_b, min_b, max_b) = median_range(times_b);
+    eprintln!(
+        "[GPU_BENCH] DarkLocalMusic_HoverAnim (7 runs): median={med_b}us range={min_b}..{max_b}us sq_builds_total={sq_b} sh_allocs_total={sh_b} flushes_total={fl_b} blurs_total={bl_b} lin_grad_len={} err={}",
+        renderer.linear_grad_cache_len(),
+        renderer.total_d2d_end_draw_errors()
+    );
+
+    // Scenario C: Light LocalMusic hover-animating buttons (exposes Light ambient shadow + hover scale thrash)
+    ui.settings.theme_mode = AppThemeMode::Light;
+    for _ in 0..4 {
+        ui.step_and_render_ex(&mut renderer, 1.0 / 60.0, true);
+    }
+    let mut times_c = Vec::new();
+    let mut sq_c = 0u64;
+    let mut sh_c = 0u64;
+    for step in 0..7 {
+        ui.mouse_pos = (330.0 + (step as f32) * 32.0, 124.0);
+        renderer.reset_squircle_geom_build_count();
+        let t0 = std::time::Instant::now();
+        ui.step_and_render_ex(&mut renderer, 1.0 / 60.0, true);
+        times_c.push(t0.elapsed().as_micros());
+        sq_c += renderer.squircle_geom_build_count();
+        sh_c += renderer.frame_stats().glass_shadow_geom_allocs as u64;
+    }
+    let (med_c, min_c, max_c) = median_range(times_c);
+    eprintln!(
+        "[GPU_BENCH] LightLocalMusic_HoverAnim (7 runs): median={med_c}us range={min_c}..{max_c}us sq_builds_total={sq_c} sh_allocs_total={sh_c} err={}",
+        renderer.total_d2d_end_draw_errors()
+    );
+
+    // Scenario D: Dark Home scrolling frames (LiquidGlass vs reduce_transparency)
+    ui.settings.theme_mode = AppThemeMode::Dark;
+    ui.route = PageRoute::Home;
+    ui.home_shelves = vec![EditorialShelf {
+        title: "Top Picks".to_string(),
+        subtitle: String::new(),
+        kind: EditorialShelfKind::SquareShelf,
+        items: (0..12)
+            .map(|i| crate::am_api::EditorialItem {
+                id: format!("b_sq_{i}"),
+                kind: "album".to_string(),
+                play_kind: "album".to_string(),
+                title: format!("Album {i}"),
+                subtitle: "Artist".to_string(),
+                ..Default::default()
+            })
+            .collect(),
+    }];
+    ui.settings.liquid_glass_enabled = true;
+    ui.settings.reduce_transparency = false;
+    for _ in 0..3 {
+        ui.step_and_render_ex(&mut renderer, 1.0 / 60.0, true);
+    }
+    let mut times_d_lg = Vec::new();
+    let mut fl_d_lg = 0u64;
+    let mut bl_d_lg = 0u64;
+    let mut sb_d_lg = 0u64;
+    for step in 0..7 {
+        ui.scroll_y = 60.0 + (step as f32) * 18.0;
+        ui.scroll_target_y = ui.scroll_y;
+        let t0 = std::time::Instant::now();
+        ui.step_and_render_ex(&mut renderer, 1.0 / 60.0, true);
+        times_d_lg.push(t0.elapsed().as_micros());
+        let st = renderer.frame_stats();
+        fl_d_lg += st.glass_snapshot_flushes as u64;
+        bl_d_lg += st.glass_snapshot_blurs as u64;
+        sb_d_lg += st.sidebar_reflect_captures as u64;
+    }
+    let (med_d_lg, min_d_lg, max_d_lg) = median_range(times_d_lg);
+    eprintln!(
+        "[GPU_BENCH] DarkHome_Scroll_LiquidGlass (7 runs): median={med_d_lg}us range={min_d_lg}..{max_d_lg}us flushes_total={fl_d_lg} blurs_total={bl_d_lg} sb_refl_total={sb_d_lg} err={}",
+        renderer.total_d2d_end_draw_errors()
+    );
+
+    // Assert zero geometry / shadow COM thrash on steady & hover-animating frames
+    assert_eq!(sq_a, 0, "LightSettings_Steady must build 0 squircle geometries");
+    assert_eq!(sh_a, 0, "LightSettings_Steady must allocate 0 shadow COM geometries");
+    assert_eq!(sq_b, 0, "DarkLocalMusic_HoverAnim must build 0 squircle geometries");
+    assert_eq!(sh_b, 0, "DarkLocalMusic_HoverAnim must allocate 0 shadow COM geometries");
+    assert_eq!(sq_c, 0, "LightLocalMusic_HoverAnim must build 0 squircle geometries");
+    assert_eq!(sh_c, 0, "LightLocalMusic_HoverAnim must allocate 0 shadow COM geometries");
+
+    // Scenario E: Dark Home scrolling frames in rebuilt FrostedGlass (shared half-res blur, 0 optical refraction shader)
+    ui.settings.set_surface_style(UiSurfaceStyle::FrostedGlass);
+    for _ in 0..3 {
+        ui.step_and_render_ex(&mut renderer, 1.0 / 60.0, true);
+    }
+    let mut times_e_fg = Vec::new();
+    let mut fl_e_fg = 0u64;
+    let mut bl_e_fg = 0u64;
+    let mut sb_e_fg = 0u64;
+    let mut sh_e_fg = 0u64;
+    for step in 0..7 {
+        ui.scroll_y = 60.0 + (step as f32) * 18.0;
+        ui.scroll_target_y = ui.scroll_y;
+        let t0 = std::time::Instant::now();
+        ui.step_and_render_ex(&mut renderer, 1.0 / 60.0, true);
+        times_e_fg.push(t0.elapsed().as_micros());
+        let st = renderer.frame_stats();
+        fl_e_fg += st.glass_snapshot_flushes as u64;
+        bl_e_fg += st.glass_snapshot_blurs as u64;
+        sb_e_fg += st.sidebar_reflect_captures as u64;
+        sh_e_fg += st.glass_shadow_geom_allocs as u64;
+    }
+    let (med_e_fg, min_e_fg, max_e_fg) = median_range(times_e_fg);
+    eprintln!(
+        "[GPU_BENCH] DarkHome_Scroll_FrostedGlass (7 runs): median={med_e_fg}us range={min_e_fg}..{max_e_fg}us flushes_total={fl_e_fg} blurs_total={bl_e_fg} sb_refl_total={sb_e_fg} sh_allocs_total={sh_e_fg} err={}",
+        renderer.total_d2d_end_draw_errors()
+    );
+    assert_eq!(sh_e_fg, 0, "FrostedGlass scroll must allocate 0 shadow COM geometries");
+    assert!(bl_e_fg <= 7, "FrostedGlass must reuse at most 1 shared half-res blur per frame (got {bl_e_fg})");
+
+    // Scenario F: Dark Home scrolling frames in opaque Solid mode (0 backdrop copy, 0 blur, 0 sidebar reflection!)
+    ui.settings.set_surface_style(UiSurfaceStyle::Solid);
+    for _ in 0..3 {
+        ui.step_and_render_ex(&mut renderer, 1.0 / 60.0, true);
+    }
+    let mut times_f_solid = Vec::new();
+    let mut fl_f_solid = 0u64;
+    let mut bl_f_solid = 0u64;
+    let mut sb_f_solid = 0u64;
+    let mut sq_f_solid = 0u64;
+    let mut sh_f_solid = 0u64;
+    for step in 0..7 {
+        ui.scroll_y = 60.0 + (step as f32) * 18.0;
+        ui.scroll_target_y = ui.scroll_y;
+        renderer.reset_squircle_geom_build_count();
+        let t0 = std::time::Instant::now();
+        ui.step_and_render_ex(&mut renderer, 1.0 / 60.0, true);
+        times_f_solid.push(t0.elapsed().as_micros());
+        sq_f_solid += renderer.squircle_geom_build_count();
+        let st = renderer.frame_stats();
+        fl_f_solid += st.glass_snapshot_flushes as u64;
+        bl_f_solid += st.glass_snapshot_blurs as u64;
+        sb_f_solid += st.sidebar_reflect_captures as u64;
+        sh_f_solid += st.glass_shadow_geom_allocs as u64;
+    }
+    let (med_f_solid, min_f_solid, max_f_solid) = median_range(times_f_solid);
+    eprintln!(
+        "[GPU_BENCH] DarkHome_Scroll_Solid (7 runs): median={med_f_solid}us range={min_f_solid}..{max_f_solid}us flushes_total={fl_f_solid} blurs_total={bl_f_solid} sb_refl_total={sb_f_solid} sq_builds_total={sq_f_solid} sh_allocs_total={sh_f_solid} err={}",
+        renderer.total_d2d_end_draw_errors()
+    );
+    assert_eq!(fl_f_solid, 0, "Solid mode must perform ZERO backdrop snapshot flushes");
+    assert_eq!(bl_f_solid, 0, "Solid mode must perform ZERO Gaussian blur passes");
+    assert_eq!(sb_f_solid, 0, "Solid mode must perform ZERO sidebar reflection captures");
+    assert_eq!(sh_f_solid, 0, "Solid mode must allocate ZERO shadow COM geometries");
+
+    // Scenario G: Directional hover border gradient highlight animation in FrostedGlass & Solid (0 COM allocs!)
+    ui.route = PageRoute::LocalMusic;
+    ui.scroll_y = 0.0;
+    ui.scroll_target_y = 0.0;
+    for (label, style) in [
+        ("DarkLocalMusic_HoverAnim_FrostedGlass", UiSurfaceStyle::FrostedGlass),
+        ("DarkLocalMusic_HoverAnim_Solid", UiSurfaceStyle::Solid),
+    ] {
+        ui.settings.set_surface_style(style);
+        // Let scroll-guard fade from Scenario D/E/F settle completely so steady-state cache hit is tested cleanly
+        for _ in 0..24 {
+            ui.step_and_render_ex(&mut renderer, 1.0 / 60.0, true);
+        }
+        let mut times_g = Vec::new();
+        let mut sq_g = 0u64;
+        let mut sh_g = 0u64;
+        let mut fl_g = 0u64;
+        let mut bl_g = 0u64;
+        let mut ch_g = 0u64;
+        for step in 0..7 {
+            ui.mouse_pos = (330.0 + (step as f32) * 32.0, 124.0);
+            renderer.reset_squircle_geom_build_count();
+            let t0 = std::time::Instant::now();
+            ui.step_and_render_ex(&mut renderer, 1.0 / 60.0, true);
+            times_g.push(t0.elapsed().as_micros());
+            sq_g += renderer.squircle_geom_build_count();
+            let st = renderer.frame_stats();
+            sh_g += st.glass_shadow_geom_allocs as u64;
+            fl_g += st.glass_snapshot_flushes as u64;
+            bl_g += st.glass_snapshot_blurs as u64;
+            ch_g += st.glass_snapshot_cache_hits as u64;
+        }
+        let (med_g, min_g, max_g) = median_range(times_g);
+        eprintln!(
+            "[GPU_BENCH] {label} (7 runs): median={med_g}us range={min_g}..{max_g}us sq_builds_total={sq_g} sh_allocs_total={sh_g} flushes_total={fl_g} blurs_total={bl_g} cache_hits={ch_g} local_anim={} err={}",
+            ui.is_local_anim_active(),
+            renderer.total_d2d_end_draw_errors()
+        );
+        assert_eq!(sq_g, 0, "{label} must build 0 squircle geometries during hover");
+        assert_eq!(sh_g, 0, "{label} must allocate 0 shadow COM geometries during hover");
+        assert_eq!(fl_g, 0, "{label} must perform 0 backdrop flushes during steady hover");
+        assert_eq!(bl_g, 0, "{label} must perform 0 blur passes during steady hover");
+    }
+
+    assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+    drop(renderer);
+    destroy_offscreen_test_window(hwnd, com_init);
+}
+
+#[test]
+fn ui_surface_style_legacy_migration_and_segmented_toggle_sync() {
+    // 1. Default JSON migrates to LiquidGlass
+    let default_s: AppSettings = serde_json::from_str("{}").expect("default settings");
+    assert_eq!(default_s.effective_surface_style(), UiSurfaceStyle::LiquidGlass);
+    assert!(default_s.liquid_glass_enabled);
+    assert!(!default_s.reduce_transparency);
+
+    // 2. Legacy `reduce_transparency: true` migrates to Solid
+    let legacy_solid: AppSettings =
+        serde_json::from_str(r#"{"reduce_transparency":true,"liquid_glass_enabled":true}"#)
+            .expect("legacy reduce_transparency");
+    assert_eq!(legacy_solid.effective_surface_style(), UiSurfaceStyle::Solid);
+
+    // 3. Legacy `liquid_glass_enabled: false` (without reduce_transparency) migrates to FrostedGlass
+    let legacy_frosted: AppSettings =
+        serde_json::from_str(r#"{"liquid_glass_enabled":false,"reduce_transparency":false}"#)
+            .expect("legacy frosted");
+    assert_eq!(legacy_frosted.effective_surface_style(), UiSurfaceStyle::FrostedGlass);
+
+    // 4. Explicit `ui_surface_style` roundtrip & legacy flag synchronization via actions
+    let mut ui = AppUi::new(0);
+    ui.execute_action(UiAction::SetUiSurfaceStyle(UiSurfaceStyle::FrostedGlass));
+    assert_eq!(ui.settings.effective_surface_style(), UiSurfaceStyle::FrostedGlass);
+    assert!(!ui.settings.liquid_glass_enabled);
+    assert!(!ui.settings.reduce_transparency);
+    assert!(ui.glass_off());
+
+    let serialized = serde_json::to_string(&ui.settings).expect("serialize frosted");
+    let reloaded: AppSettings = serde_json::from_str(&serialized).expect("deserialize frosted");
+    assert_eq!(reloaded.effective_surface_style(), UiSurfaceStyle::FrostedGlass);
+
+    ui.execute_action(UiAction::SetUiSurfaceStyle(UiSurfaceStyle::Solid));
+    assert_eq!(ui.settings.effective_surface_style(), UiSurfaceStyle::Solid);
+    assert!(!ui.settings.liquid_glass_enabled);
+    assert!(ui.settings.reduce_transparency);
+    assert!(ui.glass_off());
+
+    let serialized_solid = serde_json::to_string(&ui.settings).expect("serialize solid");
+    let reloaded_solid: AppSettings =
+        serde_json::from_str(&serialized_solid).expect("deserialize solid");
+    assert_eq!(reloaded_solid.effective_surface_style(), UiSurfaceStyle::Solid);
+
+    ui.execute_action(UiAction::SetUiSurfaceStyle(UiSurfaceStyle::LiquidGlass));
+    assert_eq!(ui.settings.effective_surface_style(), UiSurfaceStyle::LiquidGlass);
+    assert!(ui.settings.liquid_glass_enabled);
+    assert!(!ui.settings.reduce_transparency);
+    assert!(!ui.glass_off());
+
+    // Legacy toggle compatibility
+    ui.execute_action(UiAction::ToggleReduceTransparency);
+    assert_eq!(ui.settings.effective_surface_style(), UiSurfaceStyle::Solid);
+    ui.execute_action(UiAction::ToggleReduceTransparency);
+    assert_eq!(ui.settings.effective_surface_style(), UiSurfaceStyle::LiquidGlass);
+    ui.execute_action(UiAction::ToggleLiquidGlass);
+    assert_eq!(ui.settings.effective_surface_style(), UiSurfaceStyle::FrostedGlass);
+}
+
+#[test]
+fn custom_theme_four_slot_presets_contrast_guard_and_scoped_dark_isolation() {
+    use crate::theme::{CustomThemePalette, ScopedDarkTheme, ThemeColorRole, THEME_PRESETS};
+
+    let prev_light = Theme::is_light();
+    Theme::reset_custom_palettes();
+
+    let rel_luma = |c: Color| -> f32 {
+        let lin = |v: f32| {
+            let v = v.clamp(0.0, 1.0);
+            if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+        };
+        0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
+    };
+    let contrast_ratio = |a: Color, b: Color| -> f32 {
+        let la = rel_luma(a);
+        let lb = rel_luma(b);
+        let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
+        (hi + 0.05) / (lo + 0.05)
+    };
+
+    // 1. All 6 curated presets satisfy WCAG >= 4.5:1 text contrast on both canvas & surface in Dark and Light
+    assert_eq!(THEME_PRESETS.len(), 6);
+    let empty_pal = CustomThemePalette::default();
+    for (idx, preset) in THEME_PRESETS.iter().enumerate() {
+        for &is_light in &[false, true] {
+            Theme::set_light_mode(is_light);
+            let pal = preset.palette_for(is_light);
+            Theme::apply_custom_palettes(
+                if is_light { &empty_pal } else { &pal },
+                if is_light { &pal } else { &empty_pal },
+            );
+            let c_canvas = contrast_ratio(Theme::text_primary(), Theme::bg_primary());
+            let c_surface = contrast_ratio(Theme::text_primary(), Theme::bg_elevated());
+            let c_accent = contrast_ratio(Theme::accent(), Theme::bg_primary());
+            assert!(
+                c_canvas >= 4.5,
+                "preset[{idx}] '{}' (light={is_light}) text/canvas contrast too low: {c_canvas:.2}",
+                preset.name
+            );
+            assert!(
+                c_surface >= 4.5,
+                "preset[{idx}] '{}' (light={is_light}) text/surface contrast too low: {c_surface:.2}",
+                preset.name
+            );
+            assert!(
+                c_accent >= 2.8,
+                "preset[{idx}] '{}' (light={is_light}) accent/canvas contrast too low: {c_accent:.2}",
+                preset.name
+            );
+        }
+    }
+
+    // 2. Adversarial extreme user colors (white-on-white & black-on-black) get contrast-guarded >= 4.5:1
+    for (is_light, pal) in [
+        (
+            true,
+            CustomThemePalette {
+                accent_rgb: Some([250, 250, 252]),
+                canvas_rgb: Some([250, 250, 252]),
+                surface_rgb: Some([246, 246, 250]),
+                text_rgb: Some([255, 255, 255]),
+            },
+        ),
+        (
+            false,
+            CustomThemePalette {
+                accent_rgb: Some([10, 10, 12]),
+                canvas_rgb: Some([8, 8, 10]),
+                surface_rgb: Some([12, 12, 16]),
+                text_rgb: Some([4, 4, 6]),
+            },
+        ),
+    ] {
+        Theme::set_light_mode(is_light);
+        Theme::apply_custom_palettes(&pal, &pal);
+        let c_canvas = contrast_ratio(Theme::text_primary(), Theme::bg_primary());
+        let c_surface = contrast_ratio(Theme::text_primary(), Theme::bg_elevated());
+        assert!(
+            c_canvas >= 4.5 && c_surface >= 4.5,
+            "contrast guard failed for adversarial light={is_light}: canvas={c_canvas:.2}, surface={c_surface:.2}"
+        );
+    }
+
+    // 3. ScopedDarkTheme isolates immersive Lyrics/Visualizer canvas from custom overrides while preserving accent
+    Theme::set_light_mode(false);
+    let ocean = THEME_PRESETS[1].palette_for(false);
+    let ocean_light = THEME_PRESETS[1].palette_for(true);
+    Theme::apply_custom_palettes(&ocean, &ocean_light);
+    assert_ne!(Theme::bg_primary(), Theme::BG_PRIMARY);
+    let accent_outside = Theme::accent();
+    {
+        let _guard = ScopedDarkTheme::enter();
+        assert_eq!(Theme::bg_primary(), Theme::BG_PRIMARY);
+        assert_eq!(Theme::text_primary(), Theme::TEXT_PRIMARY);
+        assert_eq!(Theme::accent(), accent_outside);
+    }
+    assert_ne!(Theme::bg_primary(), Theme::BG_PRIMARY);
+
+    // 4. AppUi actions & serde roundtrip + legacy custom_accent_rgb migration
+    let mut ui = AppUi::new(0);
+    ui.settings.theme_mode = AppThemeMode::Dark;
+    ui.execute_action(UiAction::ApplyThemePreset(1)); // 深海蓝
+    assert_eq!(ui.settings.custom_theme_dark, THEME_PRESETS[1].palette_for(false));
+    ui.execute_action(UiAction::SetActiveThemeRole(ThemeColorRole::Surface));
+    assert_eq!(ui.active_theme_role, ThemeColorRole::Surface);
+    ui.execute_action(UiAction::SetThemeColor(
+        ThemeColorTarget::Surface,
+        Some([28, 44, 68]),
+    ));
+    assert_eq!(ui.settings.custom_theme_dark.surface_rgb, Some([28, 44, 68]));
+    let json = serde_json::to_string(&ui.settings).expect("serialize 4-slot theme");
+    let round: AppSettings = serde_json::from_str(&json).expect("deserialize 4-slot theme");
+    assert_eq!(round.custom_theme_dark.surface_rgb, Some([28, 44, 68]));
+
+    let legacy_accent: AppSettings =
+        serde_json::from_str(r#"{"custom_accent_rgb":[48,209,88]}"#).expect("legacy accent");
+    assert_eq!(legacy_accent.custom_theme_dark.accent_rgb, Some([48, 209, 88]));
+    assert_eq!(legacy_accent.custom_theme_light.accent_rgb, Some([48, 209, 88]));
+
+    ui.execute_action(UiAction::ResetCustomTheme);
+    assert_eq!(ui.settings.custom_theme_dark, CustomThemePalette::default());
+    Theme::reset_custom_palettes();
+    Theme::set_light_mode(prev_light);
+}
+
+#[test]
+fn custom_bg_solid_gradient_serde_sanitization_and_actions() {
+    use crate::custom_bg::{CustomBgConfig, CustomBgMode, DEFAULT_SOLID_GRADIENT_ANGLE_DEG};
+
+    // Backward compat with legacy `{}` JSON
+    let legacy: CustomBgConfig = serde_json::from_str("{}").expect("legacy custom_bg");
+    assert!(!legacy.solid_gradient_enabled);
+    assert!(legacy.solid_gradient_mid_rgb.is_none());
+    assert!((legacy.solid_gradient_angle_deg - DEFAULT_SOLID_GRADIENT_ANGLE_DEG).abs() < 1e-4);
+
+    // Sanitization & fingerprint sensitivity
+    let mut cfg = CustomBgConfig {
+        mode: CustomBgMode::SolidColor,
+        color_rgb: [18, 26, 58],
+        solid_gradient_enabled: true,
+        solid_gradient_end_rgb: [11, 42, 48],
+        solid_gradient_mid_rgb: Some([45, 24, 72]),
+        solid_gradient_angle_deg: 495.0,
+        ..Default::default()
+    };
+    let clean = cfg.sanitized();
+    assert!((clean.solid_gradient_angle_deg - 135.0).abs() < 1e-3);
+    let fp1 = clean.fingerprint();
+    cfg.solid_gradient_angle_deg = 45.0;
+    assert_ne!(fp1, cfg.sanitized().fingerprint());
+    cfg.solid_gradient_mid_rgb = None;
+    assert_ne!(fp1, cfg.sanitized().fingerprint());
+
+    // AppUi actions for solid gradient editing
+    let mut ui = AppUi::new(0);
+    ui.execute_action(UiAction::SetCustomBgMode(CustomBgMode::SolidColor));
+    ui.execute_action(UiAction::ToggleCustomBgGradient);
+    assert!(ui.settings.custom_bg_gradient_enabled);
+    ui.execute_action(UiAction::ToggleCustomBgGradientMid);
+    assert!(ui.settings.custom_bg_gradient_mid_color.is_some());
+    assert_eq!(ui.active_custom_bg_stop, CustomBgGradientStop::Mid);
+    ui.execute_action(UiAction::SetCustomBgColor([92, 46, 138]));
+    assert_eq!(ui.settings.custom_bg_gradient_mid_color, Some([92, 46, 138]));
+    ui.execute_action(UiAction::SetCustomBgGradientStop(CustomBgGradientStop::End));
+    ui.execute_action(UiAction::SetCustomBgColor([14, 52, 64]));
+    assert_eq!(ui.settings.custom_bg_gradient_end_color, [14, 52, 64]);
+    ui.execute_action(UiAction::SetCustomBgGradientAngle(90.0));
+    assert!((ui.settings.custom_bg_gradient_angle_deg - 90.0).abs() < 1e-3);
+}
+
+#[test]
+fn no_live_gold_framed_hires_badges_in_production_ui() {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let src_dir = manifest_dir.join("src");
+    let mut stack = vec![src_dir];
+    let mut found_live_monochrome = 0usize;
+    while let Some(dir) = stack.pop() {
+        let entries = std::fs::read_dir(&dir)
+            .unwrap_or_else(|e| panic!("failed to read {}: {e}", dir.display()));
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                // Skip renderer primitive definition & unit tests directory
+                if path.file_name().and_then(|n| n.to_str()) == Some("d2d_renderer") {
+                    continue;
+                }
+                stack.push(path);
+                continue;
+            }
+            if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+                continue;
+            }
+            if path.file_name().and_then(|n| n.to_str()) == Some("tests.rs") {
+                continue;
+            }
+            let content = std::fs::read_to_string(&path)
+                .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
+            for (idx, line) in content.lines().enumerate() {
+                if line.contains("draw_hires_badge(") {
+                    assert!(
+                        !line.contains(", true,"),
+                        "live UI file {}:{} must not draw gold-framed Hi-Res badge: {}",
+                        path.display(),
+                        idx + 1,
+                        line.trim()
+                    );
+                    if line.contains(", false,") {
+                        found_live_monochrome += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        found_live_monochrome >= 5,
+        "expected >= 5 monochrome draw_hires_badge(..., false, ...) call sites in live UI (found {found_live_monochrome})"
+    );
+}
+
+#[test]
+fn round2_surface_style_theme_gradient_and_hires_visual_proofs() {
+    use crate::am_agent::AgentTrackInput;
+    use crate::audio_viz::{LiveVisualizerSnapshot, StreamAudioSpecs};
+    use crate::backends::{HomeSection, HomeSectionLayout, PlatformCard, ShelfMoreTarget};
+    use crate::custom_bg::CustomBgMode;
+    use crate::theme::THEME_PRESETS;
+    use crate::visualizers::VizStyle;
+    use settings_nav::SettingsSectionId;
+
+    let prev_light = Theme::is_light();
+    let prev_lang = i18n::active_language();
+    Theme::reset_custom_palettes();
+
+    let (hwnd, com_init, mut renderer) =
+        create_offscreen_test_renderer(windows::core::w!("AMLightRound2Proof"));
+    renderer.resize(1280, 820, 1.0);
+    let dump_dir = std::env::var_os("AM_LIGHT_ROUND2_PROOF_DIR").map(PathBuf::from);
+    if let Some(ref dir) = dump_dir {
+        let _ = std::fs::create_dir_all(dir);
+    }
+
+    for (key, c0, c1, acc) in [
+        ("r2://art/ocean", (18, 92, 184), (72, 174, 244), (204, 240, 255)),
+        ("r2://art/coral", (196, 68, 72), (244, 148, 92), (255, 224, 188)),
+        ("r2://art/emerald", (18, 128, 96), (48, 196, 152), (186, 250, 224)),
+        ("r2://art/violet", (62, 42, 156), (138, 86, 232), (228, 196, 255)),
+    ] {
+        let thumb = make_procedural_artwork_bgra(256, c0, c1, acc);
+        renderer.upload_decoded_artwork(key.to_string(), thumb, false);
+        let hero = make_procedural_artwork_bgra(512, c0, c1, acc);
+        renderer.upload_decoded_artwork(key.to_string(), hero, true);
+    }
+
+    let make_card = |id: &str, title: &str, sub: &str, badge: Option<&str>, art: &str| PlatformCard {
+        id: id.to_string(),
+        kind: "albums".to_string(),
+        title: title.to_string(),
+        subtitle: sub.to_string(),
+        description: String::new(),
+        artwork_url: Some(art.to_string()),
+        badge: badge.map(|b| b.to_string()),
+        track_input: None,
+        play_count: None,
+        item_count: Some(12),
+        motion_video_url: None,
+        motion_tall_video_url: None,
+    };
+
+    let mut ui = AppUi::new(0);
+    ui.settings.language = AppLanguage::ZhCn;
+    i18n::set_active_language(AppLanguage::ZhCn);
+    ui.settings.reduce_motion = false;
+    ui.settings.playback_backend = PlaybackBackend::AppleMusicNative;
+    ui.settings.visual_render_tier = VisualRenderTier::Balanced;
+    ui.route = PageRoute::Home;
+    ui.route_trans = 1.0;
+
+    ui.home_sections = vec![
+        HomeSection {
+            id: "top_picks".to_string(),
+            title: "为你精选".to_string(),
+            subtitle: String::new(),
+            layout: HomeSectionLayout::HomeTopPicks,
+            items: vec![
+                make_card("tp-1", "Deep Horizon", "Hi-Res Lossless · Ambient", Some("Hi-Res"), "r2://art/ocean"),
+                make_card("tp-2", "Solar Drift", "24-bit / 192 kHz · Studio", Some("无损精选"), "r2://art/coral"),
+                make_card("tp-3", "Jade Pulse", "Electronic · Spatial", Some("空间音频"), "r2://art/emerald"),
+                make_card("tp-4", "Midnight Bloom", "Modern Classical", None, "r2://art/violet"),
+            ],
+            tracks: Vec::new(),
+            more: ShelfMoreTarget::None,
+        },
+        HomeSection {
+            id: "recent".to_string(),
+            title: "最近播放".to_string(),
+            subtitle: String::new(),
+            layout: HomeSectionLayout::SquareShelf,
+            items: vec![
+                make_card("rc-1", "Nocturne IV", "Ryuichi Sakamoto", None, "r2://art/violet"),
+                make_card("rc-2", "Glassworks", "Philip Glass", None, "r2://art/ocean"),
+                make_card("rc-3", "Dawn Chorus", "Max Richter", None, "r2://art/coral"),
+                make_card("rc-4", "Verdant Echo", "Ólafur Arnalds", None, "r2://art/emerald"),
+            ],
+            tracks: Vec::new(),
+            more: ShelfMoreTarget::None,
+        },
+    ];
+    ui.smtc.title = "Merry Christmas Mr. Lawrence".to_string();
+    ui.smtc.artist = "Ryuichi Sakamoto".to_string();
+    ui.smtc.album = "Playing the Piano (Hi-Res)".to_string();
+    ui.smtc.status = "Playing".to_string();
+    ui.smtc.duration_sec = 285.0;
+    ui.smtc.position_sec = 98.0;
+    ui.smtc.artwork_url = Some("r2://art/ocean".to_string());
+    ui.smtc.audio_quality = Some("Hi-Res 无损 ALAC · 24-bit / 192 kHz".to_string());
+    ui.smtc.stream_specs = Some(StreamAudioSpecs {
+        codec: "ALAC".to_string(),
+        codec_label: "ALAC 24-bit/192kHz".to_string(),
+        sample_rate_hz: 192_000,
+        bit_depth: Some(24),
+        bitrate_kbps: 5440,
+        channels: "2".to_string(),
+        tier_label: "Hi-Res 无损".to_string(),
+        hires_catalog_trait: true,
+        ..StreamAudioSpecs::default()
+    });
+
+    // Helper: position cursor directly over MiniPlayer pill top-right perimeter so hover border highlight is vivid
+    let mini_pill_hover_pt = (935.0f32, 748.0f32);
+
+    // Shot 1: Dark Home — LiquidGlass
+    ui.settings.theme_mode = AppThemeMode::Dark;
+    ui.settings.set_surface_style(UiSurfaceStyle::LiquidGlass);
+    ui.scroll_y = 92.0;
+    ui.scroll_target_y = 92.0;
+    ui.mouse_pos = mini_pill_hover_pt;
+    for _ in 0..8 {
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+    }
+    assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+    if let Some(ref dir) = dump_dir {
+        renderer
+            .save_backbuffer_to_png(&dir.join("01_surface_liquid_glass_dark_1280x820.png"))
+            .expect("save shot 01");
+    }
+
+    // Shot 2: Dark Home — Rebuilt FrostedGlass (dark outer rim + genuine Gaussian-blurred backdrop + hover border gradient highlight)
+    ui.settings.set_surface_style(UiSurfaceStyle::FrostedGlass);
+    ui.mouse_pos = mini_pill_hover_pt;
+    for _ in 0..10 {
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+    }
+    assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+    let (_, _, frosted_px) = renderer.readback_backbuffer_bgra().expect("readback frosted");
+    if let Some(ref dir) = dump_dir {
+        renderer
+            .save_backbuffer_to_png(&dir.join("02_surface_frosted_glass_dark_hover_1280x820.png"))
+            .expect("save shot 02");
+    }
+
+    // Shot 3: Dark Home — Solid (opaque fill, dark outer rim, hover border gradient highlight, 0 blur/0 flush!)
+    ui.settings.set_surface_style(UiSurfaceStyle::Solid);
+    ui.mouse_pos = mini_pill_hover_pt;
+    for _ in 0..10 {
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+    }
+    let solid_st = renderer.frame_stats();
+    assert_eq!(solid_st.glass_snapshot_flushes, 0, "Solid mode must do 0 flushes");
+    assert_eq!(solid_st.glass_snapshot_blurs, 0, "Solid mode must do 0 blurs");
+    assert_eq!(solid_st.sidebar_reflect_captures, 0, "Solid mode must do 0 sidebar reflections");
+    assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+    let (_, _, solid_px) = renderer.readback_backbuffer_bgra().expect("readback solid");
+    if let Some(ref dir) = dump_dir {
+        renderer
+            .save_backbuffer_to_png(&dir.join("03_surface_solid_dark_hover_1280x820.png"))
+            .expect("save shot 03");
+    }
+    // FrostedGlass pill interior over colorful scrolled album cards must visibly differ from opaque Solid fill!
+    let mut interior_diff_sum = 0u64;
+    for py in 752..785usize {
+        for px in 520..920usize {
+            let i = (py * 1280 + px) * 4;
+            interior_diff_sum += (frosted_px[i] as i32 - solid_px[i] as i32).unsigned_abs() as u64
+                + (frosted_px[i + 1] as i32 - solid_px[i + 1] as i32).unsigned_abs() as u64
+                + (frosted_px[i + 2] as i32 - solid_px[i + 2] as i32).unsigned_abs() as u64;
+        }
+    }
+    assert!(
+        interior_diff_sum > 25_000,
+        "FrostedGlass blurred backdrop must visibly differ from opaque Solid pill interior (diff={interior_diff_sum})"
+    );
+
+    // Shot 4: Side-by-side 1280x820 Light & Dark Surface Style Comparison Canvas
+    // Shows LiquidGlass vs Rebuilt FrostedGlass (hovered & resting) vs Solid (hovered & resting) over colorful art!
+    for pass in 0..14 {
+        let is_final = pass == 13;
+        renderer.step_glass_animations(0.016);
+        renderer.set_light_mode(true);
+        Theme::set_light_mode(true);
+        renderer.set_glass_refraction_blend(1.0);
+        renderer.set_liquid_glass_tuning(LiquidGlassTuning::default());
+        renderer.begin_draw(Theme::LIGHT_BG_PRIMARY);
+
+        // Top half: Light Mode comparison over colorful artwork stripes
+        renderer.fill_rect(RectF::new(0.0, 0.0, 1280.0, 410.0), Theme::LIGHT_BG_PRIMARY);
+        renderer.draw_text(
+            "Light Mode: Liquid Glass  |  Rebuilt Frosted Glass (Hover Rim)  |  Solid (Hover Rim)",
+            RectF::new(40.0, 22.0, 1200.0, 28.0),
+            16.5,
+            600,
+            Theme::LIGHT_TEXT_PRIMARY,
+            TextAlign::Left,
+            true,
+            false,
+        );
+        for (col_idx, (label, style)) in [
+            ("Liquid Glass", UiSurfaceStyle::LiquidGlass),
+            ("Frosted Glass", UiSurfaceStyle::FrostedGlass),
+            ("Solid", UiSurfaceStyle::Solid),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let bx = 40.0 + col_idx as f32 * 408.0;
+            let bg_rc = RectF::new(bx, 64.0, 384.0, 316.0);
+            renderer.fill_rounded_rect(bg_rc, 20.0, Color::rgb(236, 240, 248));
+            // Colorful backdrop bands behind the glass capsules so blur vs solid opacity is unmistakable
+            renderer.fill_rounded_rect(RectF::new(bx + 22.0, 96.0, 140.0, 250.0), 14.0, Color::rgb(52, 132, 236));
+            renderer.fill_rounded_rect(RectF::new(bx + 174.0, 96.0, 188.0, 118.0), 14.0, Color::rgb(242, 118, 86));
+            renderer.fill_rounded_rect(RectF::new(bx + 174.0, 228.0, 188.0, 118.0), 14.0, Color::rgb(46, 184, 142));
+
+            renderer.set_surface_style(style);
+            if style.uses_live_backdrop() {
+                renderer.begin_glass_backdrop_snapshot(false);
+            }
+            let pill_rest = RectF::new(bx + 32.0, 118.0, 320.0, 68.0);
+            renderer.draw_liquid_glass(
+                pill_rest,
+                22.0,
+                16.0,
+                Theme::glass_regular_fill(),
+                Theme::glass_rim_light(),
+                style != UiSurfaceStyle::LiquidGlass,
+            );
+            renderer.draw_text(
+                &format!("{label} (Rest)"),
+                pill_rest,
+                14.0,
+                600,
+                Theme::LIGHT_TEXT_PRIMARY,
+                TextAlign::Center,
+                true,
+                false,
+            );
+
+            let btn_hov = RectF::new(bx + 32.0, 218.0, 320.0, 68.0);
+            let cursor_pt = (btn_hov.right() - 44.0, btn_hov.y + 10.0);
+            renderer.draw_liquid_glass_floating_button(
+                btn_hov,
+                22.0,
+                GlassBtnVariant::Regular,
+                true,
+                false,
+                cursor_pt,
+                style != UiSurfaceStyle::LiquidGlass,
+            );
+            renderer.draw_text(
+                &format!("{label} (Hover Rim Highlight)"),
+                btn_hov,
+                14.0,
+                600,
+                Theme::LIGHT_TEXT_PRIMARY,
+                TextAlign::Center,
+                true,
+                false,
+            );
+            if style.uses_live_backdrop() {
+                renderer.end_glass_backdrop_snapshot();
+            }
+        }
+
+        // Bottom half: Dark Mode comparison over colorful artwork stripes
+        renderer.set_light_mode(false);
+        Theme::set_light_mode(false);
+        renderer.fill_rect(RectF::new(0.0, 410.0, 1280.0, 410.0), Theme::BG_PRIMARY);
+        renderer.draw_text(
+            "Dark Mode: Liquid Glass  |  Rebuilt Frosted Glass (Hover Rim)  |  Solid (Hover Rim)",
+            RectF::new(40.0, 430.0, 1200.0, 28.0),
+            16.5,
+            600,
+            Theme::TEXT_PRIMARY,
+            TextAlign::Left,
+            true,
+            false,
+        );
+        for (col_idx, (label, style)) in [
+            ("Liquid Glass", UiSurfaceStyle::LiquidGlass),
+            ("Frosted Glass", UiSurfaceStyle::FrostedGlass),
+            ("Solid", UiSurfaceStyle::Solid),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let bx = 40.0 + col_idx as f32 * 408.0;
+            let bg_rc = RectF::new(bx, 472.0, 384.0, 316.0);
+            renderer.fill_rounded_rect(bg_rc, 20.0, Color::rgb(20, 22, 28));
+            renderer.fill_rounded_rect(RectF::new(bx + 22.0, 504.0, 140.0, 250.0), 14.0, Color::rgb(42, 118, 228));
+            renderer.fill_rounded_rect(RectF::new(bx + 174.0, 504.0, 188.0, 118.0), 14.0, Color::rgb(228, 92, 74));
+            renderer.fill_rounded_rect(RectF::new(bx + 174.0, 636.0, 188.0, 118.0), 14.0, Color::rgb(36, 172, 134));
+
+            renderer.set_surface_style(style);
+            if style.uses_live_backdrop() {
+                renderer.begin_glass_backdrop_snapshot(false);
+            }
+            let pill_rest = RectF::new(bx + 32.0, 526.0, 320.0, 68.0);
+            renderer.draw_liquid_glass(
+                pill_rest,
+                22.0,
+                16.0,
+                Theme::glass_regular_fill(),
+                Theme::glass_rim_light(),
+                style != UiSurfaceStyle::LiquidGlass,
+            );
+            renderer.draw_text(
+                &format!("{label} (Rest)"),
+                pill_rest,
+                14.0,
+                600,
+                Theme::TEXT_PRIMARY,
+                TextAlign::Center,
+                true,
+                false,
+            );
+
+            let btn_hov = RectF::new(bx + 32.0, 626.0, 320.0, 68.0);
+            let cursor_pt = (btn_hov.right() - 44.0, btn_hov.y + 10.0);
+            renderer.draw_liquid_glass_floating_button(
+                btn_hov,
+                22.0,
+                GlassBtnVariant::Regular,
+                true,
+                false,
+                cursor_pt,
+                style != UiSurfaceStyle::LiquidGlass,
+            );
+            renderer.draw_text(
+                &format!("{label} (Hover Rim Highlight)"),
+                btn_hov,
+                14.0,
+                600,
+                Theme::TEXT_PRIMARY,
+                TextAlign::Center,
+                true,
+                false,
+            );
+            if style.uses_live_backdrop() {
+                renderer.end_glass_backdrop_snapshot();
+            }
+        }
+        renderer.end_window_draw_and_present(0.0, true, 0);
+        if is_final {
+            assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+            if let Some(ref dir) = dump_dir {
+                renderer
+                    .save_backbuffer_to_png(
+                        &dir.join("04_surface_3way_light_dark_comparison_1280x820.png"),
+                    )
+                    .expect("save shot 04");
+            }
+        }
+    }
+
+    // Shot 5: Settings -> Appearance showing 3-way Surface Style + 6 Theme Presets + 4-Slot Custom Palette (`深海蓝`)
+    ui.settings.theme_mode = AppThemeMode::Dark;
+    ui.settings.set_surface_style(UiSurfaceStyle::FrostedGlass);
+    ui.execute_action(UiAction::ApplyThemePreset(1)); // 深海蓝 (Deep Ocean Blue 4-slot theme!)
+    ui.accent_rgb_expanded = true;
+    ui.route = PageRoute::Settings;
+    ui.mouse_pos = (0.0, 0.0);
+    // Measure Settings layout then scroll directly to Appearance section
+    ui.scroll_y = 0.0;
+    ui.scroll_target_y = 0.0;
+    ui.step_and_render_ex(&mut renderer, 0.016, false);
+    ui.execute_action(UiAction::SettingsJumpSection(SettingsSectionId::Appearance));
+    for _ in 0..12 {
+        ui.step_and_render_ex(&mut renderer, 0.032, false);
+    }
+    assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+    if let Some(ref dir) = dump_dir {
+        renderer
+            .save_backbuffer_to_png(&dir.join("05_custom_theme_4slot_presets_settings_1280x820.png"))
+            .expect("save shot 05");
+    }
+
+    // Shot 6a: Settings -> Appearance scrolled to Custom Solid/Gradient Background controls
+    ui.execute_action(UiAction::ResetCustomTheme);
+    ui.settings.set_surface_style(UiSurfaceStyle::LiquidGlass);
+    ui.settings.custom_bg_mode = CustomBgMode::SolidColor;
+    ui.settings.custom_bg_color = [18, 28, 72];
+    ui.settings.custom_bg_gradient_enabled = true;
+    ui.settings.custom_bg_gradient_end_color = [12, 68, 74];
+    ui.settings.custom_bg_gradient_mid_color = Some([74, 28, 108]);
+    ui.settings.custom_bg_gradient_angle_deg = 135.0;
+    ui.settings.custom_bg_dim = 0.14;
+    ui.active_custom_bg_stop = CustomBgGradientStop::Mid;
+    ui.scroll_y += 380.0;
+    ui.scroll_target_y = ui.scroll_y;
+    for _ in 0..6 {
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+    }
+    assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+    if let Some(ref dir) = dump_dir {
+        renderer
+            .save_backbuffer_to_png(&dir.join("06a_custom_gradient_settings_1280x820.png"))
+            .expect("save shot 06a");
+    }
+
+    // Shot 6b: Live Home over smooth anti-banded 3-stop angled FP32 custom linear gradient background!
+    ui.route = PageRoute::Home;
+    ui.scroll_y = 0.0;
+    ui.scroll_target_y = 0.0;
+    for _ in 0..6 {
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+    }
+    assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+    let (_, _, grad_px) = renderer.readback_backbuffer_bgra().expect("readback gradient home");
+    // Verify top-right area vs bottom-right area actually reflect the 135-deg linear gradient shift
+    let p_top = ((24 * 1280 + 1220) * 4) as usize;
+    let p_bot = ((780 * 1280 + 1220) * 4) as usize;
+    let grad_delta = (grad_px[p_top] as i32 - grad_px[p_bot] as i32).abs()
+        + (grad_px[p_top + 1] as i32 - grad_px[p_bot + 1] as i32).abs()
+        + (grad_px[p_top + 2] as i32 - grad_px[p_bot + 2] as i32).abs();
+    assert!(
+        grad_delta >= 12,
+        "angled custom linear gradient must produce visible color transition across Home canvas (delta={grad_delta})"
+    );
+    if let Some(ref dir) = dump_dir {
+        renderer
+            .save_backbuffer_to_png(&dir.join("06b_custom_gradient_home_1280x820.png"))
+            .expect("save shot 06b");
+    }
+
+    // Shot 7: Non-Gold Monochrome Hi-Res Badges on Live Album Detail (Light Mode) + Lyrics (Dark) + Visualizer (Dark)
+    ui.settings.custom_bg_mode = CustomBgMode::Default;
+    ui.settings.custom_bg_gradient_enabled = false;
+    ui.settings.theme_mode = AppThemeMode::Light;
+    let make_track = |id: &str, name: &str, artist: &str, hires: bool| AgentTrackInput {
+        id: id.to_string(),
+        name: name.to_string(),
+        artist_name: artist.to_string(),
+        album_name: "Playing the Piano (Hi-Res)".to_string(),
+        artwork_url: Some("r2://art/ocean".to_string()),
+        duration_sec: 245.0,
+        audio_traits: if hires {
+            vec!["hi-res-lossless".to_string(), "lossless".to_string()]
+        } else {
+            vec!["lossless".to_string()]
+        },
+        ..Default::default()
+    };
+    ui.route = PageRoute::ContainerDetail {
+        kind: "albums".to_string(),
+        id: "alb-r2-hires".to_string(),
+        title_hint: "Playing the Piano (Hi-Res)".to_string(),
+    };
+    ui.scroll_y = 0.0;
+    ui.scroll_target_y = 0.0;
+    ui.detail_extra_tags = vec!["Hi-Res".to_string(), "24-bit / 192 kHz".to_string()];
+    ui.detail_data = Some(ContainerDetailData {
+        id: "alb-r2-hires".to_string(),
+        kind: "albums".to_string(),
+        title: "Playing the Piano (Hi-Res)".to_string(),
+        subtitle: "Ryuichi Sakamoto · 2024".to_string(),
+        description: "Studio master 24-bit / 192 kHz Hi-Res recording with monochrome borderless Hi-Res icons.".to_string(),
+        artwork_url: Some("r2://art/ocean".to_string()),
+        motion_video_url: None,
+        tracks: vec![
+            make_track("t-1", "Merry Christmas Mr. Lawrence", "Ryuichi Sakamoto", true),
+            make_track("t-2", "Energy Flow (Master)", "Ryuichi Sakamoto", true),
+            make_track("t-3", "Aqua (CD Lossless)", "Ryuichi Sakamoto", false),
+            make_track("t-4", "Bibo no Aozora (24/192)", "Ryuichi Sakamoto", true),
+        ],
+        related_albums: Vec::new(),
+        release_sections: Vec::new(),
+    });
+    for _ in 0..5 {
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+    }
+    assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+    // Verify zero metallic-gold badge pixels exist in the Detail hero metadata band (y=160..320, x=520..1240)
+    let (_, _, det_px) = renderer.readback_backbuffer_bgra().expect("readback detail");
+    let mut gold_hits_detail = 0usize;
+    for py in 160..320usize {
+        for px in 520..1240usize {
+            let i = (py * 1280 + px) * 4;
+            let (b, g, r) = (det_px[i], det_px[i + 1], det_px[i + 2]);
+            if r > 210 && g > 175 && b < 135 && (r as i32 - b as i32) > 85 {
+                gold_hits_detail += 1;
+            }
+        }
+    }
+    assert_eq!(
+        gold_hits_detail, 0,
+        "Detail hero metadata band must contain ZERO gold-framed Hi-Res badge pixels (found {gold_hits_detail})"
+    );
+    if let Some(ref dir) = dump_dir {
+        renderer
+            .save_backbuffer_to_png(&dir.join("07a_hires_monochrome_detail_light_1280x820.png"))
+            .expect("save shot 07a");
+    }
+
+    // Shot 7b: Lyrics Overlay with crisp borderless monochrome Hi-Res icon
+    ui.show_lyrics_overlay = true;
+    ui.lyrics_open_spring.snap(1.0);
+    for _ in 0..4 {
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+    }
+    assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+    if let Some(ref dir) = dump_dir {
+        renderer
+            .save_backbuffer_to_png(&dir.join("07b_hires_monochrome_lyrics_dark_1280x820.png"))
+            .expect("save shot 07b");
+    }
+    ui.show_lyrics_overlay = false;
+    ui.lyrics_open_spring.snap(0.0);
+
+    // Shot 7c: Visualizer AudioInspector with crisp borderless monochrome Hi-Res verdict icon
+    ui.settings.theme_mode = AppThemeMode::Dark;
+    ui.route = PageRoute::Visualizer;
+    ui.viz_state.style = VizStyle::AudioInspector;
+    ui.latest_viz_snap = LiveVisualizerSnapshot {
+        active_signal: true,
+        sample_rate: 192_000,
+        bit_depth: 24,
+        tier_code: "hires_lossless".to_string(),
+        verdict_title: "真 Hi-Res 高解析无损".to_string(),
+        detected_bit_grid: "24-bit 实测".to_string(),
+        estimated_bitrate: "~5440 kbps".to_string(),
+        confidence_pct: 98,
+        cutoff_hz: 44_200.0,
+        rms_db: -13.4,
+        ..LiveVisualizerSnapshot::default()
+    };
+    for _ in 0..4 {
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+    }
+    assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+    if let Some(ref dir) = dump_dir {
+        renderer
+            .save_backbuffer_to_png(&dir.join("07c_hires_monochrome_visualizer_dark_1280x820.png"))
+            .expect("save shot 07c");
+    }
+
+    // Clean up global theme state
+    let _ = THEME_PRESETS.len();
+    Theme::reset_custom_palettes();
+    Theme::set_light_mode(prev_light);
+    i18n::set_active_language(prev_lang);
     drop(renderer);
     destroy_offscreen_test_window(hwnd, com_init);
 }

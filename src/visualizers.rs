@@ -4318,9 +4318,9 @@ impl VisualizerState {
         );
         if exp_is_hires {
             r.draw_hires_badge(
-                RectF::new(exp_card.right() - 94.0, exp_card.y + 32.0, 80.0, 22.0),
-                true,
-                Color::rgb(245, 222, 147),
+                RectF::new(exp_card.right() - 84.0, exp_card.y + 34.0, 70.0, 18.0),
+                false,
+                Theme::TEXT_PRIMARY.with_alpha(0.84),
             );
         }
         r.draw_mono_text(
@@ -4522,9 +4522,9 @@ impl VisualizerState {
         );
         if det_is_hires {
             r.draw_hires_badge(
-                RectF::new(det_card.right() - 94.0, det_card.y + 32.0, 80.0, 22.0),
-                true,
-                Color::rgb(245, 222, 147),
+                RectF::new(det_card.right() - 84.0, det_card.y + 34.0, 70.0, 18.0),
+                false,
+                Theme::TEXT_PRIMARY.with_alpha(0.84),
             );
         }
 

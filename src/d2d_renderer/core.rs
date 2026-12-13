@@ -870,6 +870,74 @@ impl D2DRenderer {
                 dc.CreateLinearGradientBrush(&props, None, &coll).ok()
             });
 
+            // Pre-cached directional hover border gradient highlight brushes (FrostedGlass & Solid).
+            // Mutated in-place via SetStartPoint/SetEndPoint/SetOpacity -> 0 per-frame COM allocs!
+            let hover_border_dark_stops = [
+                D2D1_GRADIENT_STOP {
+                    position: 0.00,
+                    color: to_d2d_color(Color::rgba(255, 255, 255, 0.92)),
+                },
+                D2D1_GRADIENT_STOP {
+                    position: 0.28,
+                    color: to_d2d_color(Color::rgba(232, 240, 255, 0.50)),
+                },
+                D2D1_GRADIENT_STOP {
+                    position: 0.62,
+                    color: to_d2d_color(Color::rgba(255, 255, 255, 0.14)),
+                },
+                D2D1_GRADIENT_STOP {
+                    position: 1.00,
+                    color: to_d2d_color(Color::rgba(255, 255, 255, 0.00)),
+                },
+            ];
+            let hover_border_grad_dark = ID2D1RenderTarget::CreateGradientStopCollection(
+                &dc,
+                &hover_border_dark_stops,
+                D2D1_GAMMA_2_2,
+                D2D1_EXTEND_MODE_CLAMP,
+            )
+            .ok()
+            .and_then(|coll| {
+                let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                    startPoint: pt2(0.0, 0.0),
+                    endPoint: pt2(64.0, 64.0),
+                };
+                dc.CreateLinearGradientBrush(&props, None, &coll).ok()
+            });
+
+            let hover_border_light_stops = [
+                D2D1_GRADIENT_STOP {
+                    position: 0.00,
+                    color: to_d2d_color(Color::rgba(36, 99, 214, 0.68)),
+                },
+                D2D1_GRADIENT_STOP {
+                    position: 0.30,
+                    color: to_d2d_color(Color::rgba(59, 130, 246, 0.36)),
+                },
+                D2D1_GRADIENT_STOP {
+                    position: 0.64,
+                    color: to_d2d_color(Color::rgba(15, 23, 42, 0.12)),
+                },
+                D2D1_GRADIENT_STOP {
+                    position: 1.00,
+                    color: to_d2d_color(Color::rgba(15, 23, 42, 0.00)),
+                },
+            ];
+            let hover_border_grad_light = ID2D1RenderTarget::CreateGradientStopCollection(
+                &dc,
+                &hover_border_light_stops,
+                D2D1_GAMMA_2_2,
+                D2D1_EXTEND_MODE_CLAMP,
+            )
+            .ok()
+            .and_then(|coll| {
+                let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                    startPoint: pt2(0.0, 0.0),
+                    endPoint: pt2(64.0, 64.0),
+                };
+                dc.CreateLinearGradientBrush(&props, None, &coll).ok()
+            });
+
             let feather_stops = [
                 D2D1_GRADIENT_STOP {
                     position: 0.00,
@@ -1011,6 +1079,22 @@ impl D2DRenderer {
             });
 
             // Cached GPU effects + horizontal opacity ramp for frosted sidebar right-content reflection
+            let sidebar_reflect_crop_effect = dc.CreateEffect(&CLSID_D2D1Crop).ok();
+            let sidebar_reflect_down_effect = dc.CreateEffect(&CLSID_D2D12DAffineTransform).ok();
+            if let Some(ref e) = sidebar_reflect_down_effect {
+                let interp = (D2D1_2DAFFINETRANSFORM_INTERPOLATION_MODE_LINEAR.0 as u32).to_le_bytes();
+                let bmode = (D2D1_BORDER_MODE_HARD.0 as u32).to_le_bytes();
+                let _ = e.SetValue(
+                    D2D1_2DAFFINETRANSFORM_PROP_INTERPOLATION_MODE.0 as u32,
+                    D2D1_PROPERTY_TYPE_ENUM,
+                    &interp,
+                );
+                let _ = e.SetValue(
+                    D2D1_2DAFFINETRANSFORM_PROP_BORDER_MODE.0 as u32,
+                    D2D1_PROPERTY_TYPE_ENUM,
+                    &bmode,
+                );
+            }
             let sidebar_reflect_blur_effect = dc.CreateEffect(&CLSID_D2D1GaussianBlur).ok();
             let sidebar_reflect_vibrancy_effect = dc.CreateEffect(&CLSID_D2D1ColorMatrix).ok();
             let sidebar_reflect_stops = [
@@ -1142,14 +1226,13 @@ impl D2DRenderer {
                 glass_vrim_brush,
                 glass_vrim_hover_brush,
                 glass_inner_gleam_brush,
+                hover_border_grad_dark,
+                hover_border_grad_light,
                 linear_grad_cache: std::cell::RefCell::new(IndexLru::with_capacity(
                     LINEAR_GRAD_CACHE_CAP,
                 )),
                 radial_glow_cache: std::cell::RefCell::new(IndexLru::with_capacity(
                     RADIAL_GLOW_CACHE_CAP,
-                )),
-                glass_shadow_cache: std::cell::RefCell::new(IndexLru::with_capacity(
-                    GLASS_SHADOW_CACHE_CAP,
                 )),
                 squircle_geom_cache: std::cell::RefCell::new(IndexLru::with_capacity(
                     squircle::SQUIRCLE_GEOM_CACHE_CAP,
@@ -1209,6 +1292,7 @@ impl D2DRenderer {
                 glass_cache_h_px: 0,
                 glass_cache_dpi_q: 0,
                 glass_cache_lyrics_sheet: false,
+                glass_cache_surface_style: UiSurfaceStyle::default(),
                 glass_cache_top_px: 0,
                 glass_cache_bot_px: 0,
                 glass_cache_top_x_spans_px: [(0, 0); 2],
@@ -1234,6 +1318,7 @@ impl D2DRenderer {
                 glass_gpu_bot_h: 0,
                 glass_tuning: LiquidGlassTuning::default(),
                 glass_shadow_scale: 1.0,
+                surface_style: UiSurfaceStyle::default(),
                 light_mode: false,
                 #[cfg(feature = "full-app")]
                 custom_bg_engine: CustomBgEngine::default(),
@@ -1257,6 +1342,8 @@ impl D2DRenderer {
                 marquee_mask_key: None,
                 marquee_mask_brush: None,
                 marquee_shadow_brush: None,
+                sidebar_reflect_crop_effect,
+                sidebar_reflect_down_effect,
                 sidebar_reflect_blur_effect,
                 sidebar_reflect_vibrancy_effect,
                 sidebar_reflect_mask_brush,
@@ -1503,6 +1590,20 @@ impl D2DRenderer {
         self.mesh_last_art_stem.clear();
         self.radial_glow_cache.borrow_mut().clear();
         self.gpu_staging_dirty = true;
+    }
+
+    /// Switches the active 3-way UI surface style (`LiquidGlass` / `FrostedGlass` / `Solid`).
+    #[inline]
+    pub fn set_surface_style(&mut self, style: UiSurfaceStyle) {
+        if self.surface_style != style {
+            self.surface_style = style;
+            self.invalidate_glass_snapshot_cache();
+        }
+    }
+
+    #[inline]
+    pub fn surface_style(&self) -> UiSurfaceStyle {
+        self.surface_style
     }
 
     /// Returns the active 3-tier visual rendering optimization profile.
@@ -1931,6 +2032,8 @@ impl D2DRenderer {
                 &self.glass_disp_xform_effect,
                 &self.glass_disp_border_effect,
                 &self.glass_disp_g_effect,
+                &self.sidebar_reflect_crop_effect,
+                &self.sidebar_reflect_down_effect,
                 &self.sidebar_reflect_blur_effect,
                 &self.sidebar_reflect_vibrancy_effect,
             ] {
@@ -4293,147 +4396,194 @@ impl D2DRenderer {
         }
     }
 
-    /// Soft diffused ambient elevation drawn STRICTLY OUTSIDE `rect`: concentric 1px hairline rings
-    /// whose alpha follows a Gaussian (`peak_a * exp(-k^2 / 2s^2)`), drifting downward by up to `dy`.
-    /// Each ring is a plain stroke (no geometry allocation), so it stays cheap per frame, and the
-    /// rings never cover the surface interior, so translucent glass is never darkened.
+    /// Soft diffused ambient elevation drawn STRICTLY OUTSIDE `rect` using 5 concentric hardware
+    /// `ID2D1DeviceContext::DrawRoundedRectangle` bands whose alpha follows a Gaussian
+    /// (`peak_a * exp(-k^2 / 2s^2)`), drifting downward by up to `dy`.
+    /// Zero COM geometry allocations, zero `squircle_geom_cache` thrashing, zero transform churn,
+    /// and strictly exterior so translucent glass interiors are never darkened.
     pub fn draw_ambient_shadow(&self, rect: RectF, radius: f32, color: Color, peak_a: f32, dy: f32, spread: f32) {
         if rect.w <= 2.0 || rect.h <= 2.0 || peak_a <= 0.003 || !peak_a.is_finite() {
             return;
         }
         let spread = spread.clamp(1.5, 24.0);
-        let reach = (spread * 2.2).ceil();
-        let dy = dy.clamp(0.0, reach * 0.8);
-        let sigma = spread * 0.5;
+        let reach = spread * 2.15;
+        let dy = dy.clamp(0.0, reach * 0.75);
+        let sigma = spread * 0.52;
         let rad = radius.min(rect.w * 0.5).min(rect.h * 0.5).max(0.0);
-        let rings = reach as usize;
-        for i in 0..rings {
-            let k = i as f32 + 0.5;
-            let a = peak_a * (-(k * k) / (2.0 * sigma * sigma)).exp();
-            if a < 0.002 {
-                break;
+        // 5 contiguous radial bands `[d0, d1]` covering `0 .. 2.15 * spread`.
+        // Each stroke is centered at `k_mid = (d0 + d1) / 2` with width `sw = d1 - d0` so its inner
+        // edge stays strictly at `d0 >= 0.0` (never enters `rect`), while bottom extends by `drift`.
+        const BANDS: [(f32, f32); 5] = [
+            (0.00, 0.28),
+            (0.28, 0.64),
+            (0.64, 1.08),
+            (1.08, 1.58),
+            (1.58, 2.15),
+        ];
+        unsafe {
+            for &(f0, f1) in &BANDS {
+                let d0 = f0 * spread;
+                let d1 = f1 * spread;
+                let sw = (d1 - d0).max(0.75);
+                let k_mid = (d0 + d1) * 0.5;
+                let a = peak_a * (-(k_mid * k_mid) / (2.0 * sigma * sigma)).exp();
+                if a < 0.002 {
+                    break;
+                }
+                let drift = dy * (k_mid / reach).min(1.0);
+                let rr = D2D1_ROUNDED_RECT {
+                    rect: D2D_RECT_F {
+                        left: rect.x - k_mid,
+                        top: rect.y - k_mid,
+                        right: rect.x + rect.w + k_mid,
+                        bottom: rect.y + rect.h + k_mid + drift,
+                    },
+                    radiusX: rad + k_mid,
+                    radiusY: rad + k_mid,
+                };
+                self.dc
+                    .DrawRoundedRectangle(&rr, self.brush(color.with_alpha(a)), sw + 0.08, None);
             }
-            // Downward drift grows with ring distance, so the top ring edge stays above `rect.y`.
-            let drift = dy * (k / reach);
-            let ring = RectF::new(rect.x - k, rect.y - k + drift, rect.w + 2.0 * k, rect.h + 2.0 * k);
-            self.stroke_rounded_rect(ring, rad + k, color.with_alpha(a), 1.1);
         }
     }
 
-    /// Draws a lightweight two-tier floating ambient + contact drop shadow STRICTLY OUTSIDE `rect`
-    /// using `D2D1_COMBINE_MODE_EXCLUDE` so shadow pixels NEVER darken the live Liquid Glass backdrop!
-    /// Caches quantized local `(0, 0, qw, qh)` geometry pairs in an LRU cache (`0` steady-state COM allocs).
+    /// Draws a lightweight floating contact + ambient drop shadow STRICTLY OUTSIDE `rect` using
+    /// hardware `DrawRoundedRectangle` exterior bands (0 COM allocations, 0 `CombineWithGeometry`
+    /// tessellations, 0 `GetTransform`/`SetTransform`, even during continuous hover/press springs!).
     pub(in crate::d2d_renderer) fn draw_exterior_glass_shadow(&self, rect: RectF, radius: f32, close_a: f32, far_a: f32, dy: f32) {
         if rect.w <= 2.0 || rect.h <= 2.0 || (close_a <= 0.005 && far_a <= 0.005) {
             return;
         }
         let rad = radius.min(rect.w * 0.5).min(rect.h * 0.5).max(0.0);
-        let w_q = (rect.w * 2.0).round().clamp(4.0, 8192.0) as u16;
-        let h_q = (rect.h * 2.0).round().clamp(4.0, 8192.0) as u16;
-        let rad_q = (rad * 4.0).round().clamp(0.0, 4096.0) as u16;
-        let dy_q = (dy * 4.0).round().clamp(0.0, 1024.0) as u16;
-        let key = (w_q, h_q, rad_q, dy_q);
+        let dy_c = if dy.is_finite() { dy.clamp(0.0, 12.0) } else { 1.8 };
+        unsafe {
+            // Outer soft ambient feather (strictly exterior)
+            if far_a > 0.004 {
+                let sw_outer = 3.4;
+                let k_outer = 6.2;
+                let drift_outer = (dy_c * 1.65).clamp(0.8, 11.0);
+                let rr_outer = D2D1_ROUNDED_RECT {
+                    rect: D2D_RECT_F {
+                        left: rect.x - k_outer,
+                        top: rect.y - k_outer,
+                        right: rect.x + rect.w + k_outer,
+                        bottom: rect.y + rect.h + k_outer + drift_outer,
+                    },
+                    radiusX: rad + k_outer,
+                    radiusY: rad + k_outer,
+                };
+                self.dc.DrawRoundedRectangle(
+                    &rr_outer,
+                    self.brush(Color::rgba(0, 0, 0, (far_a * 0.42).clamp(0.0, 0.25))),
+                    sw_outer,
+                    None,
+                );
+
+                let sw_far = 3.2;
+                let k_far = 3.1;
+                let drift_far = (dy_c * 1.25).clamp(0.6, 8.0);
+                let rr_far = D2D1_ROUNDED_RECT {
+                    rect: D2D_RECT_F {
+                        left: rect.x - k_far,
+                        top: rect.y - k_far,
+                        right: rect.x + rect.w + k_far,
+                        bottom: rect.y + rect.h + k_far + drift_far,
+                    },
+                    radiusX: rad + k_far,
+                    radiusY: rad + k_far,
+                };
+                self.dc.DrawRoundedRectangle(
+                    &rr_far,
+                    self.brush(Color::rgba(0, 0, 0, far_a.clamp(0.0, 0.45))),
+                    sw_far,
+                    None,
+                );
+            }
+
+            // Tight contact rim shadow (inner edge strictly at `d0 = 0.0`, downward drift on bottom)
+            if close_a > 0.004 {
+                let sw_close = 1.8;
+                let k_close = 0.9;
+                let drift_close = (dy_c * 0.55).clamp(0.4, 3.8);
+                let rr_close = D2D1_ROUNDED_RECT {
+                    rect: D2D_RECT_F {
+                        left: rect.x - k_close,
+                        top: rect.y - k_close,
+                        right: rect.x + rect.w + k_close,
+                        bottom: rect.y + rect.h + k_close + drift_close,
+                    },
+                    radiusX: rad + k_close,
+                    radiusY: rad + k_close,
+                };
+                self.dc.DrawRoundedRectangle(
+                    &rr_close,
+                    self.brush(Color::rgba(0, 0, 0, close_a.clamp(0.0, 0.55))),
+                    sw_close,
+                    None,
+                );
+            }
+        }
+    }
+
+    /// Directional cursor-tracking hover border gradient highlight for rebuilt `FrostedGlass` and
+    /// `Solid` controls (`悬停事件为描边渐变高光`). Uses pre-cached reusable `ID2D1LinearGradientBrush`
+    /// objects mutated in-place -> 0 COM allocations per frame, smooth fade-in/out with `hover_t`.
+    pub(in crate::d2d_renderer) fn draw_hover_border_gradient_highlight(
+        &self,
+        r: RectF,
+        rad: f32,
+        hover_t: f32,
+        press_t: f32,
+        caustic_pt: (f32, f32),
+    ) {
+        let strength = (hover_t + press_t * 0.16).clamp(0.0, 1.0);
+        if strength <= 0.005 || r.w <= 4.0 || r.h <= 4.0 {
+            return;
+        }
+        let cx = r.center_x();
+        let cy = r.center_y();
+        let vx = caustic_pt.0 - cx;
+        let vy = caustic_pt.1 - cy;
+        let vlen = vx.hypot(vy);
+        let (ux, uy) = if vlen > 1.0 && vlen.is_finite() {
+            (vx / vlen, vy / vlen)
+        } else {
+            (-0.52, -0.854)
+        };
+        let sx = cx + ux * (r.w * 0.52);
+        let sy = cy + uy * (r.h * 0.52);
+        let ex = cx - ux * (r.w * 0.48);
+        let ey = cy - uy * (r.h * 0.48);
+        let stroke_w = 1.35 + press_t * 0.15;
 
         unsafe {
-            let cached_pair = self
-                .glass_shadow_cache
-                .borrow_mut()
-                .get_touch(&key)
-                .map(|pair| (pair.far_geom.clone(), pair.close_geom.clone()));
-
-            let (far_geom, close_geom) = if let Some(pair) = cached_pair {
-                pair
-            } else {
-                let qw = (w_q as f32) * 0.5;
-                let qh = (h_q as f32) * 0.5;
-                let qrad = ((rad_q as f32) * 0.25).min(qw * 0.5).min(qh * 0.5).max(0.0);
-                let qdy = (dy_q as f32) * 0.25;
-                let Some(inner_geom) = squircle::build_continuous_rounded_rect_geometry_at(
-                    &self.d2d_factory,
-                    RectF::new(0.0, 0.0, qw, qh),
-                    qrad,
-                ) else {
-                    return;
-                };
-                self.bump_stat(|st| st.glass_shadow_geom_allocs += 1);
-                let inner_base: ID2D1Geometry = inner_geom.cast().unwrap();
-
-                let build_ring = |sh_rect: RectF, sh_rad: f32| -> Option<ID2D1PathGeometry> {
-                    let sh_geom = squircle::build_continuous_rounded_rect_geometry_at(
-                        &self.d2d_factory,
-                        sh_rect,
-                        sh_rad,
-                    )?;
-                    self.bump_stat(|st| st.glass_shadow_geom_allocs += 1);
-                    let Ok(path) = self.d2d_factory.CreatePathGeometry() else {
-                        return None;
-                    };
-                    self.bump_stat(|st| st.glass_shadow_geom_allocs += 1);
-                    let ok = if let Ok(sink) = path.Open() {
-                        let res = sh_geom
-                            .CombineWithGeometry(
-                                &inner_base,
-                                D2D1_COMBINE_MODE_EXCLUDE,
-                                None,
-                                0.25,
-                                &sink,
-                            )
-                            .is_ok();
-                        let _ = sink.Close();
-                        res
-                    } else {
-                        false
-                    };
-                    if ok {
-                        Some(path.into())
-                    } else {
-                        None
+            if self.light_mode {
+                if let Some(ref br) = self.hover_border_grad_light {
+                    br.SetStartPoint(pt2(sx, sy));
+                    br.SetEndPoint(pt2(ex, ey));
+                    br.SetOpacity(strength);
+                    self.stroke_continuous_rounded_rect_with_brush(r, rad, br, stroke_w);
+                }
+                let ir = r.inset(1.0, 1.0);
+                if ir.w > 4.0 && ir.h > 4.0 {
+                    if let Some(ref inner_br) = self.hover_border_grad_dark {
+                        inner_br.SetStartPoint(pt2(sx, sy));
+                        inner_br.SetEndPoint(pt2(ex, ey));
+                        inner_br.SetOpacity(strength * 0.58);
+                        self.stroke_continuous_rounded_rect_with_brush(
+                            ir,
+                            (rad - 1.0).max(0.0),
+                            inner_br,
+                            1.0,
+                        );
                     }
-                };
-
-                let fg = build_ring(
-                    RectF::new(-2.5, qdy * 1.45, qw + 5.0, qh + 3.0),
-                    qrad + 2.5,
-                );
-                let cg = build_ring(
-                    RectF::new(0.8, (qdy * 0.50).max(1.0), (qw - 1.6).max(1.0), qh),
-                    qrad,
-                );
-                self.glass_shadow_cache.borrow_mut().insert(
-                    key,
-                    CachedShadowPair {
-                        far_geom: fg.clone(),
-                        close_geom: cg.clone(),
-                    },
-                    GLASS_SHADOW_CACHE_CAP,
-                );
-                (fg, cg)
-            };
-
-            let mut saved_xf = Matrix3x2::identity();
-            self.dc.GetTransform(&mut saved_xf);
-            let sh_xf = Matrix3x2 {
-                M11: saved_xf.M11,
-                M12: saved_xf.M12,
-                M21: saved_xf.M21,
-                M22: saved_xf.M22,
-                M31: rect.x * saved_xf.M11 + rect.y * saved_xf.M21 + saved_xf.M31,
-                M32: rect.x * saved_xf.M12 + rect.y * saved_xf.M22 + saved_xf.M32,
-            };
-            self.dc.SetTransform(&sh_xf);
-            if far_a > 0.004 {
-                if let Some(ref fg) = far_geom {
-                    self.dc
-                        .FillGeometry(fg, self.brush(Color::rgba(0, 0, 0, far_a)), None);
                 }
+            } else if let Some(ref br) = self.hover_border_grad_dark {
+                br.SetStartPoint(pt2(sx, sy));
+                br.SetEndPoint(pt2(ex, ey));
+                br.SetOpacity(strength);
+                self.stroke_continuous_rounded_rect_with_brush(r, rad, br, stroke_w);
             }
-            if close_a > 0.004 {
-                if let Some(ref cg) = close_geom {
-                    self.dc
-                        .FillGeometry(cg, self.brush(Color::rgba(0, 0, 0, close_a)), None);
-                }
-            }
-            self.dc.SetTransform(&saved_xf);
         }
     }
 }

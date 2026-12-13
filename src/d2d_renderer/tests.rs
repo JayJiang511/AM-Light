@@ -1111,6 +1111,7 @@ fn custom_video_background_renders_decoded_frames() {
         media_path: video.to_string_lossy().into_owned(),
         dim: 0.0,
         blur_dip: 0.0,
+        ..Default::default()
     };
     let area = RectF::new(0.0, 0.0, win_w as f32, win_h as f32);
     assert!(renderer.has_active_custom_bg_animation(&cfg, false));
@@ -1547,6 +1548,7 @@ fn liquid_glass_vertical_rim_dither_expand_and_custom_bg_pixel_qa() {
             media_path: svg_path.to_string_lossy().into_owned(),
             dim: 0.10,
             blur_dip: 0.0,
+            ..Default::default()
         };
 
         renderer.begin_draw(Color::rgb(0, 0, 0));

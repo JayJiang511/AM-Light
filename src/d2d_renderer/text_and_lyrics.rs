@@ -39,39 +39,91 @@ impl D2DRenderer {
                 if self.custom_bg_engine.media_kind() != CustomBgMediaKind::None {
                     self.custom_bg_engine.release_all();
                 }
-                // Apply user's `dim` slider smoothly in FP32 so even vivid jewel swatches preserve
-                // WCAG AA foreground legibility with zero 8-bit banding!
-                let base = clean.solid_color().lerp(Color::rgb(10, 10, 14), clean.dim);
-                // Subtle zero-banding vertical atmospheric depth polish (+/- 3%) + IGN TPDF dither
-                let top_c = base.lerp(Color::rgb(255, 255, 255), 0.025);
-                let bot_c = base.lerp(Color::rgb(0, 0, 0), 0.06);
                 let s = self.dpi_scale.max(1.0);
                 let w_px = (area.w * s).ceil().clamp(2.0, 4096.0) as u32;
                 let h_px = (area.h * s).ceil().clamp(2.0, 4096.0) as u32;
-                let params = DitherAmbientParams {
-                    width_px: w_px,
-                    height_px: h_px,
-                    mode: 0,
-                    dpr: s,
-                    base_top: top_c,
-                    base_bot: bot_c,
-                    orb_pos_rad: [[0.0; 4]; 4],
-                    orb_col: [Color::rgba(0, 0, 0, 0.0); 4],
-                    top_sheen_h_px: 0.0,
-                    top_sheen_alpha: 0.0,
-                    dither_amp_lsb: 1.15,
-                    global_alpha: 1.0,
-                    origin_geom_px: [0.0; 4],
-                    expand_params: [0.0; 4],
-                };
-                // Dedicated slot: never collides with `draw_album_expand_color_backdrop`'s
-                // `AmbientExpand` cache (which would thrash the cached dithered surface per frame).
-                if !self.draw_dithered_surface_to_rect(
-                    DitherSurfaceSlot::SolidCustomBg,
-                    area,
-                    params,
-                ) {
-                    self.fill_rect(area, base);
+                if clean.solid_gradient_enabled {
+                    // Apply user's `dim` slider smoothly in FP32 to all 2 or 3 gradient stops,
+                    // then evaluate the angled linear gradient in HLSL Mode 3 with IGN TPDF dither!
+                    let dim_veil = Color::rgb(10, 10, 14);
+                    let start_c = clean.solid_color().lerp(dim_veil, clean.dim);
+                    let end_c = clean.solid_gradient_end_color().lerp(dim_veil, clean.dim);
+                    let mid_opt = clean
+                        .solid_gradient_mid_color()
+                        .map(|m| m.lerp(dim_veil, clean.dim));
+                    let angle_rad = clean.solid_gradient_angle_deg.to_radians();
+                    let (sin_a, cos_a) = angle_rad.sin_cos();
+                    let mut orb_col = [Color::rgba(0, 0, 0, 0.0); 4];
+                    if let Some(mc) = mid_opt {
+                        orb_col[0] = mc.with_alpha(1.0);
+                    }
+                    let params = DitherAmbientParams {
+                        width_px: w_px,
+                        height_px: h_px,
+                        mode: 3,
+                        dpr: s,
+                        base_top: start_c,
+                        base_bot: end_c,
+                        orb_pos_rad: [[0.0; 4]; 4],
+                        orb_col,
+                        top_sheen_h_px: 0.0,
+                        top_sheen_alpha: 0.0,
+                        dither_amp_lsb: 1.20,
+                        global_alpha: 1.0,
+                        origin_geom_px: [0.0; 4],
+                        expand_params: [cos_a, sin_a, 0.0, 0.0],
+                    };
+                    if !self.draw_dithered_surface_to_rect(
+                        DitherSurfaceSlot::SolidCustomBg,
+                        area,
+                        params,
+                    ) {
+                        let span = (cos_a.abs() + sin_a.abs()).max(1e-4);
+                        let dx = (area.w * 0.5) * (cos_a / span);
+                        let dy = (area.h * 0.5) * (sin_a / span);
+                        self.fill_linear_gradient_rect(
+                            area,
+                            0.0,
+                            area.center_x() - dx,
+                            area.center_y() - dy,
+                            area.center_x() + dx,
+                            area.center_y() + dy,
+                            start_c,
+                            end_c,
+                        );
+                    }
+                } else {
+                    // Apply user's `dim` slider smoothly in FP32 so even vivid jewel swatches preserve
+                    // WCAG AA foreground legibility with zero 8-bit banding!
+                    let base = clean.solid_color().lerp(Color::rgb(10, 10, 14), clean.dim);
+                    // Subtle zero-banding vertical atmospheric depth polish (+/- 3%) + IGN TPDF dither
+                    let top_c = base.lerp(Color::rgb(255, 255, 255), 0.025);
+                    let bot_c = base.lerp(Color::rgb(0, 0, 0), 0.06);
+                    let params = DitherAmbientParams {
+                        width_px: w_px,
+                        height_px: h_px,
+                        mode: 0,
+                        dpr: s,
+                        base_top: top_c,
+                        base_bot: bot_c,
+                        orb_pos_rad: [[0.0; 4]; 4],
+                        orb_col: [Color::rgba(0, 0, 0, 0.0); 4],
+                        top_sheen_h_px: 0.0,
+                        top_sheen_alpha: 0.0,
+                        dither_amp_lsb: 1.15,
+                        global_alpha: 1.0,
+                        origin_geom_px: [0.0; 4],
+                        expand_params: [0.0; 4],
+                    };
+                    // Dedicated slot: never collides with `draw_album_expand_color_backdrop`'s
+                    // `AmbientExpand` cache (which would thrash the cached dithered surface per frame).
+                    if !self.draw_dithered_surface_to_rect(
+                        DitherSurfaceSlot::SolidCustomBg,
+                        area,
+                        params,
+                    ) {
+                        self.fill_rect(area, base);
+                    }
                 }
                 true
             }
@@ -1965,7 +2017,6 @@ impl D2DRenderer {
             self.glass_disp_maps.clear();
             self.linear_grad_cache.borrow_mut().clear();
             self.radial_glow_cache.borrow_mut().clear();
-            self.glass_shadow_cache.borrow_mut().clear();
             self.squircle_geom_cache.borrow_mut().clear();
         }
         self.gpu_staging_dirty = true;
@@ -2023,7 +2074,6 @@ impl D2DRenderer {
         self.glass_disp_maps.trim_to(8);
         self.linear_grad_cache.borrow_mut().trim_to(16);
         self.radial_glow_cache.borrow_mut().trim_to(16);
-        self.glass_shadow_cache.borrow_mut().trim_to(16);
         self.squircle_geom_cache.borrow_mut().trim_to(64);
     }
 

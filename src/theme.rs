@@ -100,15 +100,230 @@ pub fn detect_system_light_theme() -> bool {
     false
 }
 
-static ACTIVE_LIGHT_THEME: AtomicBool = AtomicBool::new(false);
+/// Semantic color role customizable per Dark / Light theme palette.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum ThemeColorRole {
+    /// Primary brand/control accent (`accent()`, active pills, sliders, scrubbers).
+    #[default]
+    Accent,
+    /// Primary page canvas background (`bg_primary()`, `settings_canvas_bg()`).
+    Canvas,
+    /// Sidebar & grouped card surface (`bg_elevated()`, `bg_tertiary()`, `sidebar_opaque()`, `card_surface()`).
+    Surface,
+    /// Primary & derived secondary/muted text ink (`text_primary()`, `text_secondary()`, `text_muted()`, hairlines).
+    Text,
+}
 
-/// User accent resolved per appearance, packed as `0x01RRGGBB` (`0` = default Apple Red).
-/// Each variant is pre-adjusted at `set_accent_rgb` time so it keeps >= 3:1 against its canvas.
+impl ThemeColorRole {
+    pub const ALL: [Self; 4] = [Self::Accent, Self::Canvas, Self::Surface, Self::Text];
+
+    #[inline]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Accent => "强调色",
+            Self::Canvas => "背景",
+            Self::Surface => "表面",
+            Self::Text => "文字",
+        }
+    }
+}
+
+/// 4-slot customizable theme palette stored per appearance (Dark & Light) in `AppSettings`.
+/// Any `None` slot gracefully inherits the built-in Apple HIG default token.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CustomThemePalette {
+    pub accent_rgb: Option<[u8; 3]>,
+    pub canvas_rgb: Option<[u8; 3]>,
+    pub surface_rgb: Option<[u8; 3]>,
+    pub text_rgb: Option<[u8; 3]>,
+}
+
+impl CustomThemePalette {
+    #[inline]
+    pub const fn is_empty(&self) -> bool {
+        self.accent_rgb.is_none()
+            && self.canvas_rgb.is_none()
+            && self.surface_rgb.is_none()
+            && self.text_rgb.is_none()
+    }
+
+    #[inline]
+    pub const fn slot(&self, role: ThemeColorRole) -> Option<[u8; 3]> {
+        match role {
+            ThemeColorRole::Accent => self.accent_rgb,
+            ThemeColorRole::Canvas => self.canvas_rgb,
+            ThemeColorRole::Surface => self.surface_rgb,
+            ThemeColorRole::Text => self.text_rgb,
+        }
+    }
+
+    #[inline]
+    pub fn set_slot(&mut self, role: ThemeColorRole, rgb: Option<[u8; 3]>) {
+        match role {
+            ThemeColorRole::Accent => self.accent_rgb = rgb,
+            ThemeColorRole::Canvas => self.canvas_rgb = rgb,
+            ThemeColorRole::Surface => self.surface_rgb = rgb,
+            ThemeColorRole::Text => self.text_rgb = rgb,
+        }
+    }
+
+    /// Returns the effective display RGB for a slot (falling back to built-in Dark/Light default).
+    #[inline]
+    pub const fn effective_rgb(&self, role: ThemeColorRole, is_light: bool) -> [u8; 3] {
+        if let Some(rgb) = self.slot(role) {
+            return rgb;
+        }
+        match (role, is_light) {
+            (ThemeColorRole::Accent, _) => [250, 45, 72],
+            (ThemeColorRole::Canvas, false) => [16, 16, 19],
+            (ThemeColorRole::Canvas, true) => [247, 249, 252],
+            (ThemeColorRole::Surface, false) => [26, 26, 31],
+            (ThemeColorRole::Surface, true) => [255, 255, 255],
+            (ThemeColorRole::Text, false) => [245, 245, 247],
+            (ThemeColorRole::Text, true) => [29, 29, 31],
+        }
+    }
+}
+
+/// Curated 1-click theme preset with paired WCAG-verified Dark & Light 4-slot palettes.
+#[derive(Clone, Copy, Debug)]
+pub struct ThemePreset {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub dark: CustomThemePalette,
+    pub light: CustomThemePalette,
+}
+
+impl ThemePreset {
+    #[inline]
+    pub const fn palette_for(&self, is_light: bool) -> CustomThemePalette {
+        if is_light {
+            self.light
+        } else {
+            self.dark
+        }
+    }
+}
+
+/// 6 curated 1-click theme presets (`默认`, `深海蓝`, `墨森绿`, `暖杏米`, `暮光紫`, `极夜黑`).
+pub const THEME_PRESETS: [ThemePreset; 6] = [
+    ThemePreset {
+        id: "default",
+        name: "默认",
+        dark: CustomThemePalette {
+            accent_rgb: None,
+            canvas_rgb: None,
+            surface_rgb: None,
+            text_rgb: None,
+        },
+        light: CustomThemePalette {
+            accent_rgb: None,
+            canvas_rgb: None,
+            surface_rgb: None,
+            text_rgb: None,
+        },
+    },
+    ThemePreset {
+        id: "deep_ocean",
+        name: "深海蓝",
+        dark: CustomThemePalette {
+            accent_rgb: Some([56, 152, 255]),
+            canvas_rgb: Some([10, 18, 32]),
+            surface_rgb: Some([18, 30, 50]),
+            text_rgb: Some([236, 244, 255]),
+        },
+        light: CustomThemePalette {
+            accent_rgb: Some([14, 108, 224]),
+            canvas_rgb: Some([238, 245, 254]),
+            surface_rgb: Some([252, 254, 255]),
+            text_rgb: Some([15, 28, 48]),
+        },
+    },
+    ThemePreset {
+        id: "forest_ink",
+        name: "墨森绿",
+        dark: CustomThemePalette {
+            accent_rgb: Some([52, 211, 153]),
+            canvas_rgb: Some([10, 22, 18]),
+            surface_rgb: Some([18, 34, 28]),
+            text_rgb: Some([234, 248, 242]),
+        },
+        light: CustomThemePalette {
+            accent_rgb: Some([16, 138, 98]),
+            canvas_rgb: Some([239, 247, 243]),
+            surface_rgb: Some([252, 255, 253]),
+            text_rgb: Some([18, 36, 28]),
+        },
+    },
+    ThemePreset {
+        id: "warm_apricot",
+        name: "暖杏米",
+        dark: CustomThemePalette {
+            accent_rgb: Some([245, 166, 91]),
+            canvas_rgb: Some([26, 21, 17]),
+            surface_rgb: Some([39, 32, 26]),
+            text_rgb: Some([250, 243, 234]),
+        },
+        light: CustomThemePalette {
+            accent_rgb: Some([198, 104, 34]),
+            canvas_rgb: Some([250, 244, 236]),
+            surface_rgb: Some([255, 252, 247]),
+            text_rgb: Some([46, 34, 24]),
+        },
+    },
+    ThemePreset {
+        id: "twilight_violet",
+        name: "暮光紫",
+        dark: CustomThemePalette {
+            accent_rgb: Some([186, 118, 255]),
+            canvas_rgb: Some([18, 13, 30]),
+            surface_rgb: Some([30, 22, 48]),
+            text_rgb: Some([244, 238, 255]),
+        },
+        light: CustomThemePalette {
+            accent_rgb: Some([124, 58, 237]),
+            canvas_rgb: Some([245, 241, 254]),
+            surface_rgb: Some([254, 252, 255]),
+            text_rgb: Some([32, 22, 52]),
+        },
+    },
+    ThemePreset {
+        id: "pitch_night",
+        name: "极夜黑",
+        dark: CustomThemePalette {
+            accent_rgb: Some([250, 45, 72]),
+            canvas_rgb: Some([4, 4, 6]),
+            surface_rgb: Some([16, 16, 20]),
+            text_rgb: Some([248, 248, 252]),
+        },
+        light: CustomThemePalette {
+            accent_rgb: Some([24, 24, 28]),
+            canvas_rgb: Some([236, 238, 242]),
+            surface_rgb: Some([250, 251, 253]),
+            text_rgb: Some([18, 18, 22]),
+        },
+    },
+];
+
+static ACTIVE_LIGHT_THEME: AtomicBool = AtomicBool::new(false);
+static SCOPED_DARK_DEPTH: AtomicU32 = AtomicU32::new(0);
+
+/// User 4-slot custom palette resolved per appearance, packed as `0x01RRGGBB` (`0` = built-in default).
+/// Each variant is pre-adjusted with WCAG contrast guards at apply time so UI/text remain readable.
 static ACCENT_ON_DARK: AtomicU32 = AtomicU32::new(0);
 static ACCENT_ON_LIGHT: AtomicU32 = AtomicU32::new(0);
+static CANVAS_ON_DARK: AtomicU32 = AtomicU32::new(0);
+static CANVAS_ON_LIGHT: AtomicU32 = AtomicU32::new(0);
+static SURFACE_ON_DARK: AtomicU32 = AtomicU32::new(0);
+static SURFACE_ON_LIGHT: AtomicU32 = AtomicU32::new(0);
+static TEXT_ON_DARK: AtomicU32 = AtomicU32::new(0);
+static TEXT_ON_LIGHT: AtomicU32 = AtomicU32::new(0);
 const ACCENT_CUSTOM_FLAG: u32 = 1 << 24;
 /// Minimum contrast a custom accent keeps against the canvas (`accessibility.md`: 3:1 for UI glyphs).
 pub const ACCENT_MIN_CONTRAST: f32 = 3.0;
+/// Minimum contrast custom primary/derived text keeps against canvas & surfaces (`accessibility.md`: 4.5:1 WCAG AA).
+pub const TEXT_MIN_CONTRAST: f32 = 4.5;
 
 fn pack_rgb(c: Color) -> u32 {
     let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
@@ -136,6 +351,24 @@ pub fn ensure_contrast(c: Color, bg: Color, min_ratio: f32) -> Color {
     out
 }
 
+/// Ensures `c` achieves `min_ratio` against BOTH `bg_a` (canvas) and `bg_b` (elevated surface).
+pub fn ensure_dual_contrast(c: Color, bg_a: Color, bg_b: Color, min_ratio: f32) -> Color {
+    let lum_avg = (bg_a.relative_luminance() + bg_b.relative_luminance()) * 0.5;
+    let toward = if lum_avg > 0.42 {
+        Color::rgb(0, 0, 0)
+    } else {
+        Color::rgb(255, 255, 255)
+    };
+    let mut out = c.with_alpha(1.0);
+    for step in 1..=24 {
+        if out.contrast_ratio(bg_a) >= min_ratio && out.contrast_ratio(bg_b) >= min_ratio {
+            break;
+        }
+        out = c.with_alpha(1.0).lerp(toward, (step as f32 / 24.0).min(1.0));
+    }
+    out
+}
+
 /// RAII scope guard that temporarily forces Dark Mode semantics while rendering
 /// intentionally dark artwork-driven surfaces (Lyrics Overlay, Audio Visualizer,
 /// and popovers/menus hosted over them) and restores the previous theme on drop.
@@ -147,6 +380,7 @@ impl ScopedDarkTheme {
     #[inline]
     pub fn enter() -> Self {
         let prev_light = Theme::is_light();
+        SCOPED_DARK_DEPTH.fetch_add(1, Ordering::Relaxed);
         if prev_light {
             Theme::set_light_mode(false);
         }
@@ -156,6 +390,9 @@ impl ScopedDarkTheme {
 
 impl Drop for ScopedDarkTheme {
     fn drop(&mut self) {
+        let _ = SCOPED_DARK_DEPTH.try_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
+            Some(v.saturating_sub(1))
+        });
         if self.prev_light {
             Theme::set_light_mode(true);
         }
@@ -367,17 +604,137 @@ impl Theme {
     pub const LIGHT_SHADOW_DY: f32 = 2.2;
     pub const LIGHT_SHADOW_SPREAD: f32 = 7.0;
 
-    // --- User Accent (`color.md`: one color means one thing) ---
+    // --- User 4-Slot Custom Theme Palettes & Accent (`color.md`: one color means one thing) ---
+    /// Applies both Dark and Light 4-slot custom palettes atomically with WCAG contrast guards
+    /// (`>= 3.0:1` for accent on canvas, `>= 4.5:1` for text on both canvas and elevated surface).
+    pub fn apply_custom_palettes(dark: &CustomThemePalette, light: &CustomThemePalette) {
+        let dark_canvas = dark
+            .canvas_rgb
+            .map(|[r, g, b]| Color::rgb(r, g, b))
+            .unwrap_or(Self::BG_PRIMARY);
+        let dark_surface = dark
+            .surface_rgb
+            .map(|[r, g, b]| Color::rgb(r, g, b))
+            .unwrap_or(Self::BG_ELEVATED);
+        let light_canvas = light
+            .canvas_rgb
+            .map(|[r, g, b]| Color::rgb(r, g, b))
+            .unwrap_or(Self::LIGHT_BG_PRIMARY);
+        let light_surface = light
+            .surface_rgb
+            .map(|[r, g, b]| Color::rgb(r, g, b))
+            .unwrap_or(Self::LIGHT_BG_ELEVATED);
+
+        CANVAS_ON_DARK.store(
+            dark.canvas_rgb.map(|_| pack_rgb(dark_canvas)).unwrap_or(0),
+            Ordering::Relaxed,
+        );
+        CANVAS_ON_LIGHT.store(
+            light.canvas_rgb.map(|_| pack_rgb(light_canvas)).unwrap_or(0),
+            Ordering::Relaxed,
+        );
+        SURFACE_ON_DARK.store(
+            dark.surface_rgb.map(|_| pack_rgb(dark_surface)).unwrap_or(0),
+            Ordering::Relaxed,
+        );
+        SURFACE_ON_LIGHT.store(
+            light.surface_rgb.map(|_| pack_rgb(light_surface)).unwrap_or(0),
+            Ordering::Relaxed,
+        );
+
+        let dark_acc = dark
+            .accent_rgb
+            .map(|[r, g, b]| {
+                pack_rgb(ensure_contrast(
+                    Color::rgb(r, g, b),
+                    dark_canvas,
+                    ACCENT_MIN_CONTRAST,
+                ))
+            })
+            .unwrap_or(0);
+        let light_acc = light
+            .accent_rgb
+            .map(|[r, g, b]| {
+                pack_rgb(ensure_contrast(
+                    Color::rgb(r, g, b),
+                    light_canvas,
+                    ACCENT_MIN_CONTRAST,
+                ))
+            })
+            .unwrap_or(0);
+        ACCENT_ON_DARK.store(dark_acc, Ordering::Relaxed);
+        ACCENT_ON_LIGHT.store(light_acc, Ordering::Relaxed);
+
+        let dark_txt = if dark.text_rgb.is_some()
+            || dark.canvas_rgb.is_some()
+            || dark.surface_rgb.is_some()
+        {
+            let base = dark
+                .text_rgb
+                .map(|[r, g, b]| Color::rgb(r, g, b))
+                .unwrap_or(Self::TEXT_PRIMARY);
+            let guarded = ensure_dual_contrast(base, dark_canvas, dark_surface, TEXT_MIN_CONTRAST);
+            if dark.text_rgb.is_some() || guarded != Self::TEXT_PRIMARY {
+                pack_rgb(guarded)
+            } else {
+                0
+            }
+        } else {
+            0
+        };
+        let light_txt = if light.text_rgb.is_some()
+            || light.canvas_rgb.is_some()
+            || light.surface_rgb.is_some()
+        {
+            let base = light
+                .text_rgb
+                .map(|[r, g, b]| Color::rgb(r, g, b))
+                .unwrap_or(Self::LIGHT_TEXT_PRIMARY);
+            let guarded =
+                ensure_dual_contrast(base, light_canvas, light_surface, TEXT_MIN_CONTRAST);
+            if light.text_rgb.is_some() || guarded != Self::LIGHT_TEXT_PRIMARY {
+                pack_rgb(guarded)
+            } else {
+                0
+            }
+        } else {
+            0
+        };
+        TEXT_ON_DARK.store(dark_txt, Ordering::Relaxed);
+        TEXT_ON_LIGHT.store(light_txt, Ordering::Relaxed);
+    }
+
+    /// Resets all 4 custom palette slots back to built-in Apple HIG defaults for both appearances.
+    pub fn reset_custom_palettes() {
+        Self::apply_custom_palettes(&CustomThemePalette::default(), &CustomThemePalette::default());
+    }
+
     /// Sets the global accent (`None` restores Apple Red `#FA2D48`). Thread-safe; callers may
     /// invoke it every frame because it only performs two relaxed atomic stores.
     pub fn set_accent_rgb(rgb: Option<[u8; 3]>) {
+        let dark_bg = {
+            let p = CANVAS_ON_DARK.load(Ordering::Relaxed);
+            if p & ACCENT_CUSTOM_FLAG != 0 {
+                unpack_rgb(p)
+            } else {
+                Self::BG_PRIMARY
+            }
+        };
+        let light_bg = {
+            let p = CANVAS_ON_LIGHT.load(Ordering::Relaxed);
+            if p & ACCENT_CUSTOM_FLAG != 0 {
+                unpack_rgb(p)
+            } else {
+                Self::LIGHT_BG_PRIMARY
+            }
+        };
         let (dark, light) = match rgb {
             None => (0, 0),
             Some([r, g, b]) => {
                 let base = Color::rgb(r, g, b);
                 (
-                    pack_rgb(ensure_contrast(base, Self::BG_PRIMARY, ACCENT_MIN_CONTRAST)),
-                    pack_rgb(ensure_contrast(base, Self::LIGHT_BG_PRIMARY, ACCENT_MIN_CONTRAST)),
+                    pack_rgb(ensure_contrast(base, dark_bg, ACCENT_MIN_CONTRAST)),
+                    pack_rgb(ensure_contrast(base, light_bg, ACCENT_MIN_CONTRAST)),
                 )
             }
         };
@@ -387,7 +744,56 @@ impl Theme {
 
     #[inline]
     pub fn has_custom_accent() -> bool {
-        ACCENT_ON_DARK.load(Ordering::Relaxed) & ACCENT_CUSTOM_FLAG != 0
+        let packed = if Self::is_light() {
+            ACCENT_ON_LIGHT.load(Ordering::Relaxed)
+        } else {
+            ACCENT_ON_DARK.load(Ordering::Relaxed)
+        };
+        packed & ACCENT_CUSTOM_FLAG != 0
+    }
+
+    #[inline]
+    fn custom_slots_suppressed() -> bool {
+        SCOPED_DARK_DEPTH.load(Ordering::Relaxed) > 0
+    }
+
+    #[inline]
+    fn load_custom_canvas() -> Option<Color> {
+        if Self::custom_slots_suppressed() {
+            return None;
+        }
+        let p = if Self::is_light() {
+            CANVAS_ON_LIGHT.load(Ordering::Relaxed)
+        } else {
+            CANVAS_ON_DARK.load(Ordering::Relaxed)
+        };
+        (p & ACCENT_CUSTOM_FLAG != 0).then(|| unpack_rgb(p))
+    }
+
+    #[inline]
+    fn load_custom_surface() -> Option<Color> {
+        if Self::custom_slots_suppressed() {
+            return None;
+        }
+        let p = if Self::is_light() {
+            SURFACE_ON_LIGHT.load(Ordering::Relaxed)
+        } else {
+            SURFACE_ON_DARK.load(Ordering::Relaxed)
+        };
+        (p & ACCENT_CUSTOM_FLAG != 0).then(|| unpack_rgb(p))
+    }
+
+    #[inline]
+    fn load_custom_text() -> Option<Color> {
+        if Self::custom_slots_suppressed() {
+            return None;
+        }
+        let p = if Self::is_light() {
+            TEXT_ON_LIGHT.load(Ordering::Relaxed)
+        } else {
+            TEXT_ON_DARK.load(Ordering::Relaxed)
+        };
+        (p & ACCENT_CUSTOM_FLAG != 0).then(|| unpack_rgb(p))
     }
 
     /// Active accent for the current appearance (default Apple Red `#FA2D48`).
@@ -432,9 +838,12 @@ impl Theme {
         ACTIVE_LIGHT_THEME.load(Ordering::Relaxed)
     }
 
-    // --- Dynamic Semantic Theme Getters (Apple HIG Light & Dark Mode) ---
+    // --- Dynamic Semantic Theme Getters (Apple HIG Light & Dark Mode + 4-Slot Custom Palette) ---
     #[inline]
     pub fn bg_primary() -> Color {
+        if let Some(c) = Self::load_custom_canvas() {
+            return c;
+        }
         if Self::is_light() {
             Self::LIGHT_BG_PRIMARY
         } else {
@@ -444,6 +853,9 @@ impl Theme {
 
     #[inline]
     pub fn bg_elevated() -> Color {
+        if let Some(c) = Self::load_custom_surface() {
+            return c;
+        }
         if Self::is_light() {
             Self::LIGHT_BG_ELEVATED
         } else {
@@ -453,6 +865,13 @@ impl Theme {
 
     #[inline]
     pub fn bg_tertiary() -> Color {
+        if let Some(surf) = Self::load_custom_surface() {
+            return if Self::is_light() {
+                surf.lerp(Self::LIGHT_HAIRLINE_INK, 0.055).with_alpha(1.0)
+            } else {
+                surf.lerp(Color::rgb(255, 255, 255), 0.065).with_alpha(1.0)
+            };
+        }
         if Self::is_light() {
             Self::LIGHT_BG_TERTIARY
         } else {
@@ -462,6 +881,13 @@ impl Theme {
 
     #[inline]
     pub fn settings_canvas_bg() -> Color {
+        if let Some(c) = Self::load_custom_canvas() {
+            return if Self::is_light() {
+                c.lerp(Self::LIGHT_HAIRLINE_INK, 0.032).with_alpha(1.0)
+            } else {
+                c.lerp(Color::rgb(0, 0, 0), 0.28).with_alpha(1.0)
+            };
+        }
         if Self::is_light() {
             Self::LIGHT_SETTINGS_CANVAS
         } else {
@@ -491,6 +917,9 @@ impl Theme {
 
     #[inline]
     pub fn sidebar_glass() -> Color {
+        if Self::load_custom_surface().is_some() || Self::load_custom_canvas().is_some() {
+            return Self::sidebar_opaque().with_alpha(0.90);
+        }
         if Self::is_light() {
             Self::LIGHT_SIDEBAR.with_alpha(0.90)
         } else {
@@ -500,6 +929,21 @@ impl Theme {
 
     #[inline]
     pub fn sidebar_opaque() -> Color {
+        if let Some(surf) = Self::load_custom_surface() {
+            let canvas = Self::bg_primary();
+            return if Self::is_light() {
+                canvas.lerp(Self::LIGHT_HAIRLINE_INK, 0.025).with_alpha(1.0)
+            } else {
+                surf.lerp(canvas, 0.24).with_alpha(1.0)
+            };
+        }
+        if let Some(canvas) = Self::load_custom_canvas() {
+            return if Self::is_light() {
+                canvas.lerp(Self::LIGHT_HAIRLINE_INK, 0.03).with_alpha(1.0)
+            } else {
+                canvas.lerp(Color::rgb(255, 255, 255), 0.045).with_alpha(1.0)
+            };
+        }
         if Self::is_light() {
             Self::LIGHT_SIDEBAR
         } else {
@@ -536,6 +980,13 @@ impl Theme {
 
     #[inline]
     pub fn glass_opaque_fallback() -> Color {
+        if let Some(surf) = Self::load_custom_surface() {
+            return if Self::is_light() {
+                surf
+            } else {
+                surf.lerp(Color::rgb(255, 255, 255), 0.04).with_alpha(1.0)
+            };
+        }
         if Self::is_light() {
             Color::rgb(251, 252, 254)
         } else {
@@ -581,6 +1032,9 @@ impl Theme {
 
     #[inline]
     pub fn text_primary() -> Color {
+        if let Some(c) = Self::load_custom_text() {
+            return c;
+        }
         if Self::is_light() {
             Self::LIGHT_TEXT_PRIMARY
         } else {
@@ -590,6 +1044,15 @@ impl Theme {
 
     #[inline]
     pub fn text_secondary() -> Color {
+        if Self::load_custom_text().is_some()
+            || Self::load_custom_canvas().is_some()
+            || Self::load_custom_surface().is_some()
+        {
+            let tp = Self::text_primary();
+            let bg = Self::bg_primary();
+            let surf = Self::bg_elevated();
+            return ensure_dual_contrast(tp.lerp(bg, 0.34), bg, surf, TEXT_MIN_CONTRAST);
+        }
         if Self::is_light() {
             Self::LIGHT_TEXT_SECONDARY
         } else {
@@ -599,6 +1062,15 @@ impl Theme {
 
     #[inline]
     pub fn text_muted() -> Color {
+        if Self::load_custom_text().is_some()
+            || Self::load_custom_canvas().is_some()
+            || Self::load_custom_surface().is_some()
+        {
+            let tp = Self::text_primary();
+            let bg = Self::bg_primary();
+            let surf = Self::bg_elevated();
+            return ensure_dual_contrast(tp.lerp(bg, 0.44), bg, surf, TEXT_MIN_CONTRAST);
+        }
         if Self::is_light() {
             Self::LIGHT_TEXT_MUTED
         } else {
@@ -608,6 +1080,9 @@ impl Theme {
 
     #[inline]
     pub fn separator() -> Color {
+        if let Some(tp) = Self::load_custom_text() {
+            return tp.with_alpha(if Self::is_light() { 0.09 } else { 0.095 });
+        }
         if Self::is_light() {
             Self::LIGHT_HAIRLINE_INK.with_alpha(0.08)
         } else {
@@ -635,6 +1110,13 @@ impl Theme {
 
     #[inline]
     pub fn card_surface() -> Color {
+        if let Some(surf) = Self::load_custom_surface() {
+            return if Self::is_light() {
+                surf.with_alpha(1.0)
+            } else {
+                surf.with_alpha(0.92)
+            };
+        }
         if Self::is_light() {
             Self::LIGHT_BG_ELEVATED
         } else {
@@ -644,6 +1126,9 @@ impl Theme {
 
     #[inline]
     pub fn card_border() -> Color {
+        if let Some(tp) = Self::load_custom_text() {
+            return tp.with_alpha(if Self::is_light() { 0.085 } else { 0.10 });
+        }
         if Self::is_light() {
             Self::LIGHT_HAIRLINE_INK.with_alpha(0.07)
         } else {
@@ -680,6 +1165,9 @@ impl Theme {
 
     #[inline]
     pub fn popover_surface() -> Color {
+        if let Some(surf) = Self::load_custom_surface() {
+            return surf.with_alpha(if Self::is_light() { 0.97 } else { 0.95 });
+        }
         if Self::is_light() {
             Color::rgba(255, 255, 255, 0.97)
         } else {
@@ -689,6 +1177,9 @@ impl Theme {
 
     #[inline]
     pub fn modal_surface() -> Color {
+        if let Some(surf) = Self::load_custom_surface() {
+            return surf.with_alpha(if Self::is_light() { 0.98 } else { 0.96 });
+        }
         if Self::is_light() {
             Color::rgba(255, 255, 255, 0.98)
         } else {

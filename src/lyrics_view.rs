@@ -3478,15 +3478,15 @@ impl LyricsViewState {
                     || (sp.codec.eq_ignore_ascii_case("ALAC") && sp.sample_rate_hz > 48_000)
             });
         if is_hires_now && meta_w >= 175.0 {
-            let badge_w = (78.0 * ctrl_scale).clamp(68.0, 92.0);
-            let badge_h = (20.0 * ctrl_scale).clamp(17.5, 24.0);
+            let badge_w = (68.0 * ctrl_scale).clamp(58.0, 82.0);
+            let badge_h = (17.0 * ctrl_scale).clamp(15.0, 21.0);
             let badge_r = RectF::new(
                 meta_x + (meta_w - badge_w) * 0.5,
                 stage.elapsed_rect.center_y() - badge_h * 0.5,
                 badge_w,
                 badge_h,
             );
-            r.draw_hires_badge(badge_r, true, Color::rgba(245, 222, 147, sa));
+            r.draw_hires_badge(badge_r, false, Color::rgba(255, 255, 255, 0.78 * sa));
         }
 
         // 5-Button Borderless Apple Music Transport Row: Shuffle / Prev / Play-Pause / Next / Repeat

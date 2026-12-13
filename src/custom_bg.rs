@@ -70,13 +70,28 @@ impl CustomBgMediaKind {
     }
 }
 
+/// Default ending RGB stop paired with `color_rgb` when linear gradient mode is enabled.
+pub const DEFAULT_SOLID_GRADIENT_END_RGB: [u8; 3] = [88, 34, 118];
+/// Default linear gradient direction in degrees (`135°` diagonal).
+pub const DEFAULT_SOLID_GRADIENT_ANGLE_DEG: f32 = 135.0;
+/// Curated angle presets exposed in Settings -> Appearance -> Solid / Gradient background.
+pub const SOLID_GRADIENT_ANGLE_PRESETS: [f32; 5] = [0.0, 45.0, 90.0, 135.0, 180.0];
+
 /// Complete custom background configuration passed from `AppSettings` to `D2DRenderer`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CustomBgConfig {
     pub mode: CustomBgMode,
-    /// Custom solid background color (`[R, G, B]`, `0..=255`).
+    /// Custom solid / gradient-start background color (`[R, G, B]`, `0..=255`).
     pub color_rgb: [u8; 3],
+    /// Enable multi-stop angled linear gradient when `mode == CustomBgMode::SolidColor`.
+    pub solid_gradient_enabled: bool,
+    /// Gradient ending stop RGB (`[R, G, B]`, `0..=255`).
+    pub solid_gradient_end_rgb: [u8; 3],
+    /// Optional intermediate gradient stop RGB (`[R, G, B]`) placed at 50% along the gradient axis.
+    pub solid_gradient_mid_rgb: Option<[u8; 3]>,
+    /// Linear gradient direction angle in degrees (`0.0..360.0`; `0°`=L->R, `45°`=TL->BR, `90°`=T->B, `135°`=TR->BL, `180°`=R->L).
+    pub solid_gradient_angle_deg: f32,
     /// Local file path to image, GIF/WebP, static/animated SVG, or looping video.
     pub media_path: String,
     /// Darkening veil (`0.0..=0.85`, default `0.38`) applied over media for WCAG AA legibility.
@@ -90,6 +105,10 @@ impl Default for CustomBgConfig {
         Self {
             mode: CustomBgMode::Default,
             color_rgb: [18, 22, 32],
+            solid_gradient_enabled: false,
+            solid_gradient_end_rgb: DEFAULT_SOLID_GRADIENT_END_RGB,
+            solid_gradient_mid_rgb: None,
+            solid_gradient_angle_deg: DEFAULT_SOLID_GRADIENT_ANGLE_DEG,
             media_path: String::new(),
             dim: 0.38,
             blur_dip: 0.0,
@@ -100,9 +119,18 @@ impl Default for CustomBgConfig {
 impl CustomBgConfig {
     /// Returns a clamped, NaN-free copy safe to persist or pass directly to GPU shaders.
     pub fn sanitized(&self) -> Self {
+        let angle = if self.solid_gradient_angle_deg.is_finite() {
+            self.solid_gradient_angle_deg.rem_euclid(360.0)
+        } else {
+            DEFAULT_SOLID_GRADIENT_ANGLE_DEG
+        };
         Self {
             mode: self.mode,
             color_rgb: self.color_rgb,
+            solid_gradient_enabled: self.solid_gradient_enabled,
+            solid_gradient_end_rgb: self.solid_gradient_end_rgb,
+            solid_gradient_mid_rgb: self.solid_gradient_mid_rgb,
+            solid_gradient_angle_deg: angle,
             media_path: self.media_path.trim().to_string(),
             dim: if self.dim.is_finite() {
                 self.dim.clamp(0.0, 0.85)
@@ -133,6 +161,23 @@ impl CustomBgConfig {
         Color::rgb(self.color_rgb[0], self.color_rgb[1], self.color_rgb[2])
     }
 
+    /// Converts `solid_gradient_end_rgb` into a `theme::Color`.
+    #[inline]
+    pub fn solid_gradient_end_color(&self) -> Color {
+        Color::rgb(
+            self.solid_gradient_end_rgb[0],
+            self.solid_gradient_end_rgb[1],
+            self.solid_gradient_end_rgb[2],
+        )
+    }
+
+    /// Converts optional `solid_gradient_mid_rgb` into a `theme::Color`.
+    #[inline]
+    pub fn solid_gradient_mid_color(&self) -> Option<Color> {
+        self.solid_gradient_mid_rgb
+            .map(|[r, g, b]| Color::rgb(r, g, b))
+    }
+
     /// Stable FNV-1a 64-bit fingerprint for backdrop dirty-mask & settled-frame checks.
     pub fn fingerprint(&self) -> u64 {
         let s = self.sanitized();
@@ -145,6 +190,20 @@ impl CustomBgConfig {
         };
         mix(&mut h, &[s.mode.as_u8()]);
         mix(&mut h, &s.color_rgb);
+        mix(&mut h, &[s.solid_gradient_enabled as u8]);
+        if s.solid_gradient_enabled {
+            mix(&mut h, &s.solid_gradient_end_rgb);
+            if let Some(mid) = s.solid_gradient_mid_rgb {
+                mix(&mut h, &[1]);
+                mix(&mut h, &mid);
+            } else {
+                mix(&mut h, &[0]);
+            }
+            mix(
+                &mut h,
+                &((s.solid_gradient_angle_deg * 10.0).round() as u32).to_le_bytes(),
+            );
+        }
         mix(&mut h, s.media_path.as_bytes());
         mix(&mut h, &((s.dim * 1000.0).round() as u32).to_le_bytes());
         mix(&mut h, &((s.blur_dip * 100.0).round() as u32).to_le_bytes());
@@ -6228,6 +6287,7 @@ pub mod win_engine {
                     media_path: path.clone(),
                     dim: 0.0,
                     blur_dip: 0.0,
+                    ..Default::default()
                 };
                 for frame in 0..2 {
                     dc.SetTarget(&target);
@@ -6284,6 +6344,7 @@ pub mod win_engine {
                     media_path: path.clone(),
                     dim: 0.0,
                     blur_dip: 8.0,
+                    ..Default::default()
                 };
                 for frame in 0..2 {
                     dc.SetTarget(&target);
@@ -6382,6 +6443,7 @@ mod tests {
             media_path: "  C:\\wall\\bg.svg  ".to_string(),
             dim: f32::NAN,
             blur_dip: 999.0,
+            ..Default::default()
         };
         let clean = wild.sanitized();
         assert_eq!(clean.media_path, "C:\\wall\\bg.svg");

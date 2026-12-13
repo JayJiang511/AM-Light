@@ -2307,7 +2307,20 @@ impl AppUi {
                 }
             }
             UiAction::ToggleLiquidGlass => {
-                self.settings.liquid_glass_enabled = !self.settings.liquid_glass_enabled;
+                let next = match self.surface_style() {
+                    UiSurfaceStyle::LiquidGlass => UiSurfaceStyle::FrostedGlass,
+                    UiSurfaceStyle::FrostedGlass | UiSurfaceStyle::Solid => {
+                        UiSurfaceStyle::LiquidGlass
+                    }
+                };
+                self.settings.set_surface_style(next);
+                self.settings.liquid_glass_v2_migrated = true;
+                if self.wake_hwnd != 0 {
+                    self.save_settings();
+                }
+            }
+            UiAction::SetUiSurfaceStyle(style) => {
+                self.settings.set_surface_style(style);
                 self.settings.liquid_glass_v2_migrated = true;
                 if self.wake_hwnd != 0 {
                     self.save_settings();
@@ -2342,35 +2355,82 @@ impl AppUi {
                 }
             }
             UiAction::SetCustomBgColor(rgb) => {
-                self.settings.custom_bg_color = rgb;
+                self.set_active_custom_bg_stop_rgb(rgb);
                 self.settings.custom_bg_mode = CustomBgMode::SolidColor;
+                if self.wake_hwnd != 0 {
+                    self.save_settings();
+                }
+            }
+            UiAction::ToggleCustomBgGradient => {
+                self.settings.custom_bg_gradient_enabled =
+                    !self.settings.custom_bg_gradient_enabled;
+                self.settings.custom_bg_mode = CustomBgMode::SolidColor;
+                if !self.settings.custom_bg_gradient_enabled {
+                    self.active_custom_bg_stop = CustomBgGradientStop::Start;
+                }
+                if self.wake_hwnd != 0 {
+                    self.save_settings();
+                }
+            }
+            UiAction::SetCustomBgGradientStop(stop) => {
+                self.active_custom_bg_stop = stop;
+            }
+            UiAction::ToggleCustomBgGradientMid => {
+                if self.settings.custom_bg_gradient_mid_color.is_some() {
+                    self.settings.custom_bg_gradient_mid_color = None;
+                    if self.active_custom_bg_stop == CustomBgGradientStop::Mid {
+                        self.active_custom_bg_stop = CustomBgGradientStop::Start;
+                    }
+                } else {
+                    let s = self.settings.custom_bg_color;
+                    let e = self.settings.custom_bg_gradient_end_color;
+                    let mid = [
+                        ((s[0] as u16 + e[0] as u16) / 2) as u8,
+                        ((s[1] as u16 + e[1] as u16) / 2) as u8,
+                        ((s[2] as u16 + e[2] as u16) / 2) as u8,
+                    ];
+                    self.settings.custom_bg_gradient_mid_color = Some(mid);
+                    self.active_custom_bg_stop = CustomBgGradientStop::Mid;
+                }
+                self.settings.custom_bg_mode = CustomBgMode::SolidColor;
+                self.settings.custom_bg_gradient_enabled = true;
+                if self.wake_hwnd != 0 {
+                    self.save_settings();
+                }
+            }
+            UiAction::SetCustomBgGradientAngle(deg) => {
+                self.settings.custom_bg_gradient_angle_deg = if deg.is_finite() {
+                    deg.rem_euclid(360.0)
+                } else {
+                    default_custom_bg_gradient_angle_deg()
+                };
+                self.settings.custom_bg_mode = CustomBgMode::SolidColor;
+                self.settings.custom_bg_gradient_enabled = true;
+                if self.wake_hwnd != 0 {
+                    self.save_settings();
+                }
+            }
+            UiAction::ScrubCustomBgGradientAngle(bar) => {
+                let t = ((self.mouse_pos.0 - bar.x) / bar.w.max(1.0)).clamp(0.0, 1.0);
+                let deg = (t * 360.0).round().clamp(0.0, 360.0);
+                self.settings.custom_bg_gradient_angle_deg = if deg >= 360.0 { 0.0 } else { deg };
+                self.settings.custom_bg_mode = CustomBgMode::SolidColor;
+                self.settings.custom_bg_gradient_enabled = true;
                 if self.wake_hwnd != 0 {
                     self.save_settings();
                 }
             }
             UiAction::ScrubCustomBgRed(bar) => {
-                let t = ((self.mouse_pos.0 - bar.x) / bar.w.max(1.0)).clamp(0.0, 1.0);
-                self.settings.custom_bg_color[0] = (t * 255.0).round().clamp(0.0, 255.0) as u8;
-                self.settings.custom_bg_mode = CustomBgMode::SolidColor;
-                if self.wake_hwnd != 0 {
-                    self.save_settings();
-                }
+                let x = self.mouse_pos.0;
+                self.apply_custom_bg_stop_channel(RgbChannel::R, bar, x, true);
             }
             UiAction::ScrubCustomBgGreen(bar) => {
-                let t = ((self.mouse_pos.0 - bar.x) / bar.w.max(1.0)).clamp(0.0, 1.0);
-                self.settings.custom_bg_color[1] = (t * 255.0).round().clamp(0.0, 255.0) as u8;
-                self.settings.custom_bg_mode = CustomBgMode::SolidColor;
-                if self.wake_hwnd != 0 {
-                    self.save_settings();
-                }
+                let x = self.mouse_pos.0;
+                self.apply_custom_bg_stop_channel(RgbChannel::G, bar, x, true);
             }
             UiAction::ScrubCustomBgBlue(bar) => {
-                let t = ((self.mouse_pos.0 - bar.x) / bar.w.max(1.0)).clamp(0.0, 1.0);
-                self.settings.custom_bg_color[2] = (t * 255.0).round().clamp(0.0, 255.0) as u8;
-                self.settings.custom_bg_mode = CustomBgMode::SolidColor;
-                if self.wake_hwnd != 0 {
-                    self.save_settings();
-                }
+                let x = self.mouse_pos.0;
+                self.apply_custom_bg_stop_channel(RgbChannel::B, bar, x, true);
             }
             UiAction::ScrubCustomBgDim(bar) => {
                 let t = ((self.mouse_pos.0 - bar.x) / bar.w.max(1.0)).clamp(0.0, 1.0);
@@ -2387,6 +2447,15 @@ impl AppUi {
                 if self.wake_hwnd != 0 {
                     self.save_settings();
                 }
+            }
+            UiAction::ApplyThemePreset(idx) => {
+                self.handle_action_apply_theme_preset(idx);
+            }
+            UiAction::SetActiveThemeRole(role) => {
+                self.active_theme_role = role;
+            }
+            UiAction::ResetCustomTheme => {
+                self.handle_action_reset_custom_theme();
             }
             UiAction::SetThemeColor(target, rgb) => {
                 self.handle_action_set_theme_color(target, rgb);
@@ -3957,7 +4026,12 @@ impl AppUi {
                 self.save_settings();
             }
             UiAction::ToggleReduceTransparency => {
-                self.settings.reduce_transparency = !self.settings.reduce_transparency;
+                let next = if self.surface_style() == UiSurfaceStyle::Solid {
+                    UiSurfaceStyle::LiquidGlass
+                } else {
+                    UiSurfaceStyle::Solid
+                };
+                self.settings.set_surface_style(next);
                 self.save_settings();
             }
             UiAction::ToggleAdvancedSpatialDisclosure => {

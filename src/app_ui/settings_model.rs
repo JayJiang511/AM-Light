@@ -185,8 +185,82 @@ pub(in crate::app_ui) const GLASS_TINT_SWATCHES: [([u8; 3], &str); 8] = [
     ([24, 26, 32], "Smoke"),
 ];
 
+pub(in crate::app_ui) const CANVAS_SWATCHES_DARK: [([u8; 3], &str); 8] = [
+    ([16, 16, 19], "Obsidian"),
+    ([4, 4, 6], "OLED"),
+    ([10, 18, 32], "Ocean"),
+    ([10, 22, 18], "Forest"),
+    ([26, 21, 17], "Espresso"),
+    ([18, 13, 30], "Twilight"),
+    ([24, 15, 22], "Plum"),
+    ([20, 24, 28], "Graphite"),
+];
+
+pub(in crate::app_ui) const CANVAS_SWATCHES_LIGHT: [([u8; 3], &str); 8] = [
+    ([247, 249, 252], "Porcelain"),
+    ([238, 245, 254], "Sky Mist"),
+    ([239, 247, 243], "Sage"),
+    ([250, 244, 236], "Apricot"),
+    ([245, 241, 254], "Lilac"),
+    ([252, 242, 245], "Blush"),
+    ([242, 244, 248], "Cool Gray"),
+    ([255, 255, 255], "Pure White"),
+];
+
+pub(in crate::app_ui) const SURFACE_SWATCHES_DARK: [([u8; 3], &str); 8] = [
+    ([26, 26, 31], "Default"),
+    ([16, 16, 20], "Pitch"),
+    ([18, 30, 50], "Navy"),
+    ([18, 34, 28], "Pine"),
+    ([39, 32, 26], "Walnut"),
+    ([30, 22, 48], "Indigo"),
+    ([36, 24, 34], "Mauve"),
+    ([32, 36, 44], "Slate"),
+];
+
+pub(in crate::app_ui) const SURFACE_SWATCHES_LIGHT: [([u8; 3], &str); 8] = [
+    ([255, 255, 255], "Pure White"),
+    ([252, 254, 255], "Ice"),
+    ([252, 255, 253], "Mint White"),
+    ([255, 252, 247], "Cream"),
+    ([254, 252, 255], "Pearl"),
+    ([250, 251, 253], "Cloud"),
+    ([244, 246, 250], "Soft Slate"),
+    ([247, 243, 238], "Sand"),
+];
+
+pub(in crate::app_ui) const TEXT_SWATCHES_DARK: [([u8; 3], &str); 8] = [
+    ([245, 245, 247], "Apple White"),
+    ([255, 255, 255], "Pure White"),
+    ([236, 244, 255], "Ice Blue"),
+    ([234, 248, 242], "Mint"),
+    ([250, 243, 234], "Warm Cream"),
+    ([244, 238, 255], "Soft Lilac"),
+    ([252, 236, 242], "Rose Mist"),
+    ([226, 232, 240], "Silver"),
+];
+
+pub(in crate::app_ui) const TEXT_SWATCHES_LIGHT: [([u8; 3], &str); 8] = [
+    ([29, 29, 31], "Apple Ink"),
+    ([15, 23, 42], "Slate Ink"),
+    ([15, 28, 48], "Navy Ink"),
+    ([18, 36, 28], "Forest Ink"),
+    ([46, 34, 24], "Cocoa Ink"),
+    ([32, 22, 52], "Violet Ink"),
+    ([56, 24, 36], "Burgundy"),
+    ([10, 10, 12], "Carbon"),
+];
+
 pub(in crate::app_ui) fn default_custom_bg_color() -> [u8; 3] {
     [28, 74, 142]
+}
+
+pub(in crate::app_ui) fn default_custom_bg_gradient_end_color() -> [u8; 3] {
+    crate::custom_bg::DEFAULT_SOLID_GRADIENT_END_RGB
+}
+
+pub(in crate::app_ui) fn default_custom_bg_gradient_angle_deg() -> f32 {
+    crate::custom_bg::DEFAULT_SOLID_GRADIENT_ANGLE_DEG
 }
 
 pub(in crate::app_ui) fn default_custom_bg_dim() -> f32 {
@@ -620,6 +694,10 @@ pub struct AppSettings {
     pub window_corner_radius: f32,
     #[serde(default = "default_true")]
     pub liquid_glass_enabled: bool,
+    /// Unified 3-way visual surface material (`LiquidGlass` / `FrostedGlass` / `Solid`).
+    /// Synchronized cleanly with legacy `liquid_glass_enabled` & `reduce_transparency`.
+    #[serde(default)]
+    pub ui_surface_style: UiSurfaceStyle,
     #[serde(default)]
     pub liquid_glass_v2_migrated: bool,
     #[serde(default)]
@@ -695,9 +773,15 @@ pub struct AppSettings {
     /// Application appearance mode (`Dark` / `Light` / `System`). Defaults to `Dark` for legacy compatibility.
     #[serde(default)]
     pub theme_mode: AppThemeMode,
-    /// Custom global theme accent (`None` = Apple Red `#FA2D48`), applied in both appearances.
+    /// Custom global theme accent (`None` = Apple Red `#FA2D48`), kept synced with active palette.
     #[serde(default)]
     pub custom_accent_rgb: Option<[u8; 3]>,
+    /// 4-slot customizable theme palette for Dark Mode (`accent`, `canvas`, `surface`, `text`).
+    #[serde(default)]
+    pub custom_theme_dark: CustomThemePalette,
+    /// 4-slot customizable theme palette for Light Mode (`accent`, `canvas`, `surface`, `text`).
+    #[serde(default)]
+    pub custom_theme_light: CustomThemePalette,
     /// Custom Liquid Glass base tint (`None` = Auto neutral glass).
     #[serde(default)]
     pub liquid_glass_tint_rgb: Option<[u8; 3]>,
@@ -734,9 +818,21 @@ pub struct AppSettings {
     /// Custom application canvas background mode (`Default` / `SolidColor` / `CustomMedia`).
     #[serde(default)]
     pub custom_bg_mode: CustomBgMode,
-    /// Custom solid background RGB (`[r, g, b]`) used when `custom_bg_mode == SolidColor`.
+    /// Custom solid / gradient-start background RGB (`[r, g, b]`) used when `custom_bg_mode == SolidColor`.
     #[serde(default = "default_custom_bg_color")]
     pub custom_bg_color: [u8; 3],
+    /// Enable angled linear gradient when `custom_bg_mode == SolidColor`.
+    #[serde(default)]
+    pub custom_bg_gradient_enabled: bool,
+    /// Ending stop RGB (`[r, g, b]`) for linear gradient custom background.
+    #[serde(default = "default_custom_bg_gradient_end_color")]
+    pub custom_bg_gradient_end_color: [u8; 3],
+    /// Optional middle stop RGB (`[r, g, b]`) at 50% along the linear gradient axis.
+    #[serde(default)]
+    pub custom_bg_gradient_mid_color: Option<[u8; 3]>,
+    /// Linear gradient direction in degrees (`0.0..360.0`, default `135.0`).
+    #[serde(default = "default_custom_bg_gradient_angle_deg")]
+    pub custom_bg_gradient_angle_deg: f32,
     /// Local path to custom background image, vector SVG, animated GIF/WebP/SVG, or looping video.
     #[serde(default)]
     pub custom_bg_path: String,
@@ -805,15 +901,44 @@ impl serde::Serialize for AppSettings {
 impl<'de> serde::Deserialize<'de> for AppSettings {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let val = serde_json::Value::deserialize(deserializer)?;
-        let has_explicit_auto_fx = val
-            .as_object()
-            .is_some_and(|obj| obj.get("lyrics_auto_emphasis_fx").is_some_and(|v| !v.is_null()));
+        let obj = val.as_object();
+        let has_explicit_auto_fx =
+            obj.is_some_and(|o| o.get("lyrics_auto_emphasis_fx").is_some_and(|v| !v.is_null()));
+        let has_explicit_surface_style =
+            obj.is_some_and(|o| o.get("ui_surface_style").is_some_and(|v| !v.is_null()));
         let mut s = AppSettings::deserialize(val).map_err(serde::de::Error::custom)?;
         if !has_explicit_auto_fx && s.lyrics_auto_emphasis {
             // Preserve legacy v0.3.0 behavior for existing users who already enabled
             // `lyrics_auto_emphasis: true` before the effect chips were split.
             s.lyrics_auto_emphasis_fx = LyricsEmphasisEffectConfig::all_on();
         }
+        // Seamless migration between legacy (`liquid_glass_enabled`, `reduce_transparency`) and
+        // unified 3-way `ui_surface_style` (`LiquidGlass` / `FrostedGlass` / `Solid`).
+        if has_explicit_surface_style {
+            s.set_surface_style(s.ui_surface_style);
+        } else {
+            let inferred = if s.reduce_transparency {
+                UiSurfaceStyle::Solid
+            } else if !s.liquid_glass_enabled {
+                UiSurfaceStyle::FrostedGlass
+            } else {
+                UiSurfaceStyle::LiquidGlass
+            };
+            s.set_surface_style(inferred);
+        }
+        // Migrate legacy single-slot `custom_accent_rgb` into 4-slot palettes when palettes are empty.
+        if let Some(acc) = s.custom_accent_rgb {
+            if s.custom_theme_dark.accent_rgb.is_none() && s.custom_theme_light.accent_rgb.is_none()
+            {
+                s.custom_theme_dark.accent_rgb = Some(acc);
+                s.custom_theme_light.accent_rgb = Some(acc);
+            }
+        }
+        s.custom_bg_gradient_angle_deg = if s.custom_bg_gradient_angle_deg.is_finite() {
+            s.custom_bg_gradient_angle_deg.rem_euclid(360.0)
+        } else {
+            default_custom_bg_gradient_angle_deg()
+        };
         s.desktop_lyrics_font_size =
             crate::desktop_lyrics::clamp_font_size(s.desktop_lyrics_font_size);
         s.desktop_lyrics_opacity = crate::desktop_lyrics::clamp_opacity(s.desktop_lyrics_opacity);
@@ -867,6 +992,7 @@ impl Default for AppSettings {
             sidebar_collapsed: false,
             window_corner_radius: 12.0,
             liquid_glass_enabled: true,
+            ui_surface_style: UiSurfaceStyle::LiquidGlass,
             liquid_glass_v2_migrated: true,
             liquid_glass_style: LiquidGlassStyle::Auto,
             liquid_glass_refraction: default_liquid_glass_refraction(),
@@ -903,6 +1029,8 @@ impl Default for AppSettings {
             language: AppLanguage::Auto,
             theme_mode: AppThemeMode::Dark,
             custom_accent_rgb: None,
+            custom_theme_dark: CustomThemePalette::default(),
+            custom_theme_light: CustomThemePalette::default(),
             liquid_glass_tint_rgb: None,
             liquid_glass_tint_alpha: default_liquid_glass_tint_alpha(),
             playback_volume: default_playback_volume(),
@@ -918,6 +1046,10 @@ impl Default for AppSettings {
             last_seen_diag_log_mtime: 0,
             custom_bg_mode: CustomBgMode::Default,
             custom_bg_color: default_custom_bg_color(),
+            custom_bg_gradient_enabled: false,
+            custom_bg_gradient_end_color: default_custom_bg_gradient_end_color(),
+            custom_bg_gradient_mid_color: None,
+            custom_bg_gradient_angle_deg: default_custom_bg_gradient_angle_deg(),
             custom_bg_path: String::new(),
             custom_bg_dim: default_custom_bg_dim(),
             custom_bg_blur: default_custom_bg_blur(),
@@ -942,6 +1074,78 @@ impl Default for AppSettings {
 }
 
 impl AppSettings {
+    /// Atomically updates `ui_surface_style` and synchronizes legacy `liquid_glass_enabled` &
+    /// `reduce_transparency` fields so old readers and `settings_v2.json` stay consistent.
+    #[inline]
+    pub fn set_surface_style(&mut self, style: UiSurfaceStyle) {
+        self.ui_surface_style = style;
+        match style {
+            UiSurfaceStyle::LiquidGlass => {
+                self.liquid_glass_enabled = true;
+                self.reduce_transparency = false;
+            }
+            UiSurfaceStyle::FrostedGlass => {
+                self.liquid_glass_enabled = false;
+                self.reduce_transparency = false;
+            }
+            UiSurfaceStyle::Solid => {
+                self.liquid_glass_enabled = false;
+                self.reduce_transparency = true;
+            }
+        }
+    }
+
+    /// Resolves the active 3-way [`UiSurfaceStyle`], gracefully honoring direct legacy mutations
+    /// of `reduce_transparency` or `liquid_glass_enabled` in existing tests.
+    #[inline]
+    pub fn effective_surface_style(&self) -> UiSurfaceStyle {
+        if self.reduce_transparency {
+            UiSurfaceStyle::Solid
+        } else if self.ui_surface_style == UiSurfaceStyle::Solid {
+            if self.liquid_glass_enabled {
+                UiSurfaceStyle::LiquidGlass
+            } else {
+                UiSurfaceStyle::FrostedGlass
+            }
+        } else if !self.liquid_glass_enabled {
+            UiSurfaceStyle::FrostedGlass
+        } else {
+            self.ui_surface_style
+        }
+    }
+
+    #[inline]
+    pub fn theme_palette(&self, is_light: bool) -> &CustomThemePalette {
+        if is_light {
+            &self.custom_theme_light
+        } else {
+            &self.custom_theme_dark
+        }
+    }
+
+    #[inline]
+    pub fn theme_palette_mut(&mut self, is_light: bool) -> &mut CustomThemePalette {
+        if is_light {
+            &mut self.custom_theme_light
+        } else {
+            &mut self.custom_theme_dark
+        }
+    }
+
+    /// Synchronizes all 4 custom theme slots (Dark & Light) into global atomic `Theme` tokens.
+    #[inline]
+    pub fn sync_theme_globals(&self) {
+        let mut dark = self.custom_theme_dark;
+        let mut light = self.custom_theme_light;
+        if dark.accent_rgb.is_none() && light.accent_rgb.is_none() {
+            if let Some(acc) = self.custom_accent_rgb {
+                dark.accent_rgb = Some(acc);
+                light.accent_rgb = Some(acc);
+            }
+        }
+        Theme::apply_custom_palettes(&dark, &light);
+    }
+
     #[inline]
     pub fn global_hotkey_for(&self, slot: GlobalHotkeySlot) -> GlobalHotkeyBinding {
         match slot {
@@ -1104,7 +1308,9 @@ impl AppSettings {
         };
         s.liquid_glass_tint_alpha = GlassUserTint::clamped_alpha(s.liquid_glass_tint_alpha);
         if !s.liquid_glass_v2_migrated {
-            s.liquid_glass_enabled = true;
+            if s.ui_surface_style != UiSurfaceStyle::Solid {
+                s.set_surface_style(UiSurfaceStyle::LiquidGlass);
+            }
             s.liquid_glass_v2_migrated = true;
         }
         Some(s)
@@ -1155,14 +1361,16 @@ impl AppSettings {
         };
         let mut dirty = false;
         if !s.liquid_glass_v2_migrated {
-            s.liquid_glass_enabled = true;
+            if s.ui_surface_style != UiSurfaceStyle::Solid {
+                s.set_surface_style(UiSurfaceStyle::LiquidGlass);
+            }
             s.liquid_glass_v2_migrated = true;
             dirty = true;
         }
         am_agent::set_active_storefront(&s.storefront);
         i18n::set_active_language(s.language);
         Theme::set_light_mode(s.theme_mode.resolve_is_light());
-        Theme::set_accent_rgb(s.custom_accent_rgb);
+        s.sync_theme_globals();
         sync_backend_runtime_globals(&s);
         if dirty {
             s.save();
@@ -1207,7 +1415,9 @@ impl AppSettings {
         // One-time migration for rebuilt iOS 26 optical Liquid Glass: enable by default on upgrade
         // while allowing users to toggle it off permanently afterwards.
         if !s.liquid_glass_v2_migrated {
-            s.liquid_glass_enabled = true;
+            if s.ui_surface_style != UiSurfaceStyle::Solid {
+                s.set_surface_style(UiSurfaceStyle::LiquidGlass);
+            }
             s.liquid_glass_v2_migrated = true;
             dirty = true;
         }
@@ -1244,7 +1454,7 @@ impl AppSettings {
         am_agent::set_active_storefront(&s.storefront);
         i18n::set_active_language(s.language);
         Theme::set_light_mode(s.theme_mode.resolve_is_light());
-        Theme::set_accent_rgb(s.custom_accent_rgb);
+        s.sync_theme_globals();
         sync_backend_runtime_globals(&s);
         if dirty {
             s.save();

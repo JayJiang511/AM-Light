@@ -20,8 +20,8 @@ use crate::binaural_dsp::{self, BinauralConfig, BinauralStatus};
 use crate::custom_bg::{self, CustomBgConfig, CustomBgMediaKind, CustomBgMode};
 use crate::d2d_renderer::{
     self, D2DRenderer, DirtyFramePlan, GlassBtnVariant, LyricsAuroraPipeline,
-    LyricsLatinLetterSpacing, SfIcon, TextAlign, BACKDROP_DIRTY_ALL, BACKDROP_DIRTY_BOTTOM,
-    BACKDROP_DIRTY_TOP,
+    LyricsLatinLetterSpacing, SfIcon, TextAlign, UiSurfaceStyle, BACKDROP_DIRTY_ALL,
+    BACKDROP_DIRTY_BOTTOM, BACKDROP_DIRTY_TOP,
 };
 use crate::liquid_glass_gpu::{GlassUserTint, LiquidGlassStyle, LiquidGlassTuning};
 use crate::downloads::{self, DownloadsOverview};
@@ -50,7 +50,9 @@ use crate::qq_api;
 use crate::smtc::{self, SmtcSessionFilter, SmtcState};
 use crate::spotify_api;
 use crate::spotify_player;
-use crate::theme::{Color, RectF, ScopedDarkTheme, Theme};
+use crate::theme::{
+    Color, CustomThemePalette, RectF, ScopedDarkTheme, Theme, ThemeColorRole, THEME_PRESETS,
+};
 use crate::updater::{self, PendingUpdateManifest, PostUpdateSummary, ReleaseUpdateInfo};
 use crate::visualizers::{VizHitAction, VizStyle, VisualizerState};
 use crate::web_am_player;
@@ -384,6 +386,8 @@ pub struct AppUi {
 
     pub(in crate::app_ui) accent_rgb_expanded: bool,
     pub(in crate::app_ui) glass_tint_rgb_expanded: bool,
+    pub(in crate::app_ui) active_theme_role: ThemeColorRole,
+    pub(in crate::app_ui) active_custom_bg_stop: CustomBgGradientStop,
     pub viz_state: VisualizerState,
     pub immersive_viz_hud_alpha: f32,
     pub latest_viz_snap: LiveVisualizerSnapshot,
@@ -551,10 +555,14 @@ pub struct AppUi {
     lyrics_req_seq: u64,
     eq_bars_smooth: [f32; 5],
     hover_alphas: HashMap<u64, f32>,
+    hover_backdrop_bands: HashMap<u64, u8>,
     visited_hover_keys: HashSet<u64>,
     has_settling_hover: bool,
+    drawing_sidebar: bool,
     pub narrow_sidebar_overlay_open: bool,
     pub last_win_w: f32,
+    pub last_win_h: f32,
+    last_sb_right_x: f32,
     motion_art: MotionArtManager,
     visible_home_motion_urls: Vec<String>,
     visible_home_motion_targets: Vec<(String, u32)>,
