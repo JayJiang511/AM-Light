@@ -1341,6 +1341,7 @@ impl D2DRenderer {
                 glass_tuning: LiquidGlassTuning::default(),
                 glass_shadow_scale: 1.0,
                 surface_style: UiSurfaceStyle::default(),
+                frosted_glass_opacity: DEFAULT_FROSTED_GLASS_OPACITY,
                 light_mode: false,
                 #[cfg(feature = "full-app")]
                 custom_bg_engine: CustomBgEngine::default(),
@@ -1631,6 +1632,24 @@ impl D2DRenderer {
     #[inline]
     pub fn surface_style(&self) -> UiSurfaceStyle {
         self.surface_style
+    }
+
+    /// Sets user-adjustable frosted glass fill opacity (`0.15..=0.95`, default `0.62`).
+    #[inline]
+    pub fn set_frosted_glass_opacity(&mut self, opacity: f32) {
+        let clamped = if opacity.is_finite() {
+            opacity.clamp(MIN_FROSTED_GLASS_OPACITY, MAX_FROSTED_GLASS_OPACITY)
+        } else {
+            DEFAULT_FROSTED_GLASS_OPACITY
+        };
+        if (self.frosted_glass_opacity - clamped).abs() > 1e-4 {
+            self.frosted_glass_opacity = clamped;
+        }
+    }
+
+    #[inline]
+    pub fn frosted_glass_opacity(&self) -> f32 {
+        self.frosted_glass_opacity
     }
 
     /// Returns the active 3-tier visual rendering optimization profile.
@@ -4150,6 +4169,12 @@ impl D2DRenderer {
             let cur_f = self.frame_counter;
             map.retain(|_, v| cur_f.saturating_sub(v.last_frame) <= 60);
         }
+        let is_frosted = self.surface_style == UiSurfaceStyle::FrostedGlass;
+        let caustic_in = if is_frosted {
+            (rect.center_x(), rect.center_y())
+        } else {
+            mouse_pos
+        };
         let st = map.entry(key).or_insert(GlassAnimState {
             hover_t: 0.0,
             hover_target: 0.0,
@@ -4158,10 +4183,10 @@ impl D2DRenderer {
             scale: 1.0,
             scale_vel: 0.0,
             scale_target: 1.0,
-            caustic_x: mouse_pos.0,
-            caustic_y: mouse_pos.1,
-            caustic_target_x: mouse_pos.0,
-            caustic_target_y: mouse_pos.1,
+            caustic_x: caustic_in.0,
+            caustic_y: caustic_in.1,
+            caustic_target_x: caustic_in.0,
+            caustic_target_y: caustic_in.1,
             last_frame: self.frame_counter,
         });
         st.hover_target = if hovered { 1.0 } else { 0.0 };
@@ -4173,14 +4198,24 @@ impl D2DRenderer {
         } else {
             1.0
         };
-        st.caustic_target_x = mouse_pos.0;
-        st.caustic_target_y = mouse_pos.1;
+        if is_frosted {
+            st.caustic_x = caustic_in.0;
+            st.caustic_y = caustic_in.1;
+            st.caustic_target_x = caustic_in.0;
+            st.caustic_target_y = caustic_in.1;
+        } else {
+            st.caustic_target_x = mouse_pos.0;
+            st.caustic_target_y = mouse_pos.1;
+        }
         st.last_frame = self.frame_counter;
         (st.scale, st.hover_t, st.press_t, (st.caustic_x, st.caustic_y))
     }
 
     #[inline]
     pub(in crate::d2d_renderer) fn record_live_glass_rect(&self, r: RectF) {
+        if self.surface_style == UiSurfaceStyle::FrostedGlass {
+            return;
+        }
         let mut rects = self.last_glass_surface_rects.borrow_mut();
         if rects.len() < 48 {
             rects.push(r);
@@ -4189,6 +4224,9 @@ impl D2DRenderer {
 
     #[inline]
     pub(in crate::d2d_renderer) fn is_point_on_live_glass(&self, px: f32, py: f32) -> bool {
+        if self.surface_style == UiSurfaceStyle::FrostedGlass {
+            return false;
+        }
         let rects = self.last_glass_surface_rects.borrow();
         rects.iter().any(|r| r.contains(px, py))
     }
@@ -4512,6 +4550,9 @@ impl D2DRenderer {
     /// Zero COM geometry allocations, zero `squircle_geom_cache` thrashing, zero transform churn,
     /// and strictly exterior so translucent glass interiors are never darkened.
     pub fn draw_ambient_shadow(&self, rect: RectF, radius: f32, color: Color, peak_a: f32, dy: f32, spread: f32) {
+        if self.surface_style == UiSurfaceStyle::FrostedGlass {
+            return;
+        }
         if rect.w <= 2.0 || rect.h <= 2.0 || peak_a <= 0.003 || !peak_a.is_finite() {
             return;
         }
@@ -4615,6 +4656,9 @@ impl D2DRenderer {
     /// the button's single cached continuous squircle geometry scaled across 3 exterior bands
     /// (0 COM allocations, 0 `CombineWithGeometry` tessellations, 0 extra squircle cache builds).
     pub(in crate::d2d_renderer) fn draw_exterior_glass_shadow(&self, rect: RectF, radius: f32, close_a: f32, far_a: f32, dy: f32) {
+        if self.surface_style == UiSurfaceStyle::FrostedGlass {
+            return;
+        }
         if rect.w <= 2.0 || rect.h <= 2.0 || (close_a <= 0.005 && far_a <= 0.005) {
             return;
         }
@@ -4701,9 +4745,48 @@ impl D2DRenderer {
         }
     }
 
-    /// Directional cursor-tracking hover border gradient highlight for rebuilt `FrostedGlass` and
-    /// `Solid` controls (`悬停事件为描边渐变高光`). Uses pre-cached reusable `ID2D1LinearGradientBrush`
-    /// objects mutated in-place -> 0 COM allocations per frame, smooth fade-in/out with `hover_t`.
+    /// Strictly non-directional, cursor-independent uniform hover highlight for `FrostedGlass`
+    /// controls & capsules: evenly lifts the frosted surface and brightens the full perimeter rim
+    /// driven exclusively by `hover_t` and `press_t` (zero cursor/angle dependence, 0 COM allocs!).
+    pub(in crate::d2d_renderer) fn draw_uniform_frosted_hover_highlight(
+        &self,
+        r: RectF,
+        rad: f32,
+        hover_t: f32,
+        press_t: f32,
+        include_interior_lift: bool,
+    ) {
+        let h = hover_t.clamp(0.0, 1.0);
+        let p = press_t.clamp(0.0, 1.0);
+        let strength = h * (1.0 - 0.25 * p);
+        if strength <= 0.005 || r.w <= 4.0 || r.h <= 4.0 {
+            return;
+        }
+        if include_interior_lift {
+            let lift_a = if self.light_mode { 0.10 } else { 0.048 } * strength;
+            self.fill_rounded_rect(r, rad, Color::rgba(255, 255, 255, lift_a));
+        }
+        let ir = r.inset(1.0, 1.0);
+        if ir.w > 4.0 && ir.h > 4.0 {
+            let inner_a = if self.light_mode { 0.28 } else { 0.16 } * strength;
+            self.stroke_rounded_rect(
+                ir,
+                (rad - 1.0).max(0.0),
+                Color::rgba(255, 255, 255, inner_a),
+                1.0,
+            );
+        }
+        let rim_col = if self.light_mode {
+            Color::rgba(30, 41, 59, 0.30 * strength)
+        } else {
+            Color::rgba(255, 255, 255, 0.44 * strength)
+        };
+        self.stroke_rounded_rect(r, rad, rim_col, 1.25);
+    }
+
+    /// Directional cursor-tracking hover border gradient highlight for `Solid` controls.
+    /// Uses pre-cached reusable `ID2D1LinearGradientBrush` objects mutated in-place -> 0 COM
+    /// allocations per frame, smooth fade-in/out with `hover_t`.
     pub(in crate::d2d_renderer) fn draw_hover_border_gradient_highlight(
         &self,
         r: RectF,

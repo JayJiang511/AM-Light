@@ -2585,6 +2585,12 @@ impl AppUi {
                 .is_disclosure_open(settings_nav::SettingsDisclosureSection::AppearanceAdvanced);
             let surface_style = self.surface_style();
             let show_glass_tuning = surface_style == UiSurfaceStyle::LiquidGlass;
+            let show_frosted_opacity = surface_style == UiSurfaceStyle::FrostedGlass;
+            let frosted_opacity_h = if show_frosted_opacity {
+                Self::FROSTED_GLASS_OPACITY_ROW_H
+            } else {
+                0.0
+            };
             let custom_theme_h =
                 74.0 + 48.0 + Self::theme_color_block_height(false, self.accent_rgb_expanded);
             let show_glass_tint_alpha =
@@ -2616,8 +2622,15 @@ impl AppUi {
             } else {
                 0.0
             };
-            let card_h =
-                52.0 + custom_theme_h + 52.0 + glass_tint_h + custom_bg_h + 52.0 + 48.0 + adv_expanded_h;
+            let card_h = 52.0
+                + custom_theme_h
+                + 52.0
+                + frosted_opacity_h
+                + glass_tint_h
+                + custom_bg_h
+                + 52.0
+                + 48.0
+                + adv_expanded_h;
             let foot_h = 34.0f32;
             let sec_h = 27.0 + card_h + 6.0 + foot_h + 14.0;
             if y + sec_h >= -60.0 && y <= view_h + 60.0 {
@@ -2892,6 +2905,11 @@ impl AppUi {
                 );
                 py += 52.0;
                 Self::draw_ipad_divider(r, cx, cw, py);
+
+                if show_frosted_opacity {
+                    py = self.draw_frosted_glass_opacity_slider_row(r, cx, py, cw);
+                    Self::draw_ipad_divider(r, cx, cw, py);
+                }
 
                 if show_glass_tuning {
                     // Row 3: Custom Liquid Glass Base Tint (`液态玻璃底色`: Auto/presets + alpha + RGB + Reset)

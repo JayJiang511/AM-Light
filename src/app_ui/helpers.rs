@@ -1552,6 +1552,9 @@ pub(in crate::app_ui) fn ui_action_label(act: &UiAction) -> &'static str {
         | UiAction::SetBinauralPreset(_) => "BinauralConfig",
         UiAction::CheckForUpdates | UiAction::StartAutoUpdateNow => "Updater",
         UiAction::SetUiSurfaceStyle(_) => "SetUiSurfaceStyle",
+        UiAction::SetFrostedGlassOpacity(_) | UiAction::ScrubFrostedGlassOpacity(_) => {
+            "SetFrostedGlassOpacity"
+        }
         UiAction::SetCustomBgMode(_)
         | UiAction::SetCustomBgColor(_)
         | UiAction::ToggleCustomBgGradient

@@ -26,6 +26,7 @@ impl AppUi {
         let surface_style = self.surface_style();
         r.set_light_mode(frame_is_light);
         r.set_surface_style(surface_style);
+        r.set_frosted_glass_opacity(self.settings.frosted_glass_opacity);
         self.comments_modal.light = frame_is_light;
         let _ = r.set_lyrics_font_style(&self.settings.lyrics_font_style);
         let raw_dt = if dt_sec.is_finite() {
@@ -1782,20 +1783,24 @@ impl AppUi {
             && self.album_bg_expand.is_some()
             && !(docked_sb_alpha < 0.995 && r.width_px < 1920);
 
+        if !pre_drew_custom_bg
+            && self.route == PageRoute::Settings
+            && self.album_bg_expand.is_some()
+        {
+            r.fill_rect(content_area, Theme::settings_canvas_bg());
+        }
+
         if docked_sb_backdrop_at_z0 {
             self.draw_docked_sidebar_backdrop_surface(r, docked_sb_rect);
         }
 
-        // Full-window Open / Settled Album-Color Velvet Backdrop (spans ENTIRE `win_rect` 0..win_w,
-        // flowing uninterrupted behind the sidebar icons & items!)
-        let album_open_active = self
-            .album_bg_expand
-            .as_ref()
-            .is_some_and(|ab| !ab.is_closing)
-            && matches!(self.route, PageRoute::ContainerDetail { .. });
-        if album_open_active {
-            if let Some(ref ab) = self.album_bg_expand {
-                let expand_t = self.album_bg_expand_spring.value.clamp(0.0, 1.0);
+        // Full-window Album Open / Settled / Closing Color Transition Backdrop (spans ENTIRE
+        // `win_rect` 0..win_w): ALWAYS renders strictly at the bottom backdrop Z-layer BEFORE
+        // `draw_main_content_layer`, BEFORE all artwork, cards, text, sidebar items, scrollbars,
+        // top bar buttons, and the bottom floating mini player!
+        if let Some(ref ab) = self.album_bg_expand {
+            let expand_t = self.album_bg_expand_spring.value.clamp(0.0, 1.0);
+            if !ab.is_closing && matches!(self.route, PageRoute::ContainerDetail { .. }) {
                 let backdrop_alpha = if pre_drew_custom_bg { 0.88 } else { 1.0 };
                 // When entering Detail B from an in-page card inside Detail A (e.g. Artist -> Album
                 // or Album -> Recommended Album), keep Detail A's themed backdrop underneath while
@@ -1820,6 +1825,16 @@ impl AppUi {
                         backdrop_alpha,
                     );
                 }
+            } else if ab.is_closing && !on_visualizer_page && expand_t > 0.008 {
+                let base_retract_a = if pre_drew_custom_bg { 0.84 } else { 0.92 };
+                let retract_alpha = smoothstep(0.0, 0.35, expand_t) * base_retract_a;
+                r.draw_album_expand_color_backdrop(
+                    win_rect,
+                    ab.origin_rect,
+                    expand_t,
+                    ab.palette,
+                    retract_alpha,
+                );
             }
         }
 
@@ -1832,24 +1847,6 @@ impl AppUi {
         clip_hit_regions_below_topbar(&mut self.hit_regions, top_clip);
         self.draw_alpha_index_overlay(r, content_area);
         self.draw_page_scrollbar_overlay(r, content_area);
-
-        // Full-window Retracting Album-Color Velvet Sheet on NavigateBack (shrinks from 0..win_w
-        // seamlessly across the sidebar boundary back into the origin card while sidebar UI stays on top!)
-        if let Some(ref ab) = self.album_bg_expand {
-            if ab.is_closing {
-                let expand_t = self.album_bg_expand_spring.value.clamp(0.0, 1.0);
-                if expand_t > 0.008 {
-                    let retract_alpha = smoothstep(0.0, 0.35, expand_t) * 0.92;
-                    r.draw_album_expand_color_backdrop(
-                        win_rect,
-                        ab.origin_rect,
-                        expand_t,
-                        ab.palette,
-                        retract_alpha,
-                    );
-                }
-            }
-        }
 
         // Immediately sync URL-keyed viewport motion slots & scroll-active prefetch window right after drawing Home!
         // - Already-cached MP4s & warm-paused slots activate IMMEDIATELY (0ms debounce) even while fast scrolling!

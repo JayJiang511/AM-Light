@@ -486,6 +486,7 @@ pub struct D2DRenderer {
     glass_tuning: LiquidGlassTuning,
     glass_shadow_scale: f32,
     surface_style: UiSurfaceStyle,
+    frosted_glass_opacity: f32,
     light_mode: bool,
     #[cfg(feature = "full-app")]
     custom_bg_engine: CustomBgEngine,

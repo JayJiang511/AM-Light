@@ -272,7 +272,8 @@ impl AppUi {
         // Keep `art_rect` / destination cards rock-steady during Hero Cover Launch or Cover Return flights!
         let has_hero_launch = self.cover_launch_anim.is_some()
             && matches!(self.route, PageRoute::ContainerDetail { .. });
-        let has_hero_return = self.cover_return_anim.is_some();
+        let has_hero_return = self.cover_return_anim.is_some()
+            || self.album_bg_expand.as_ref().is_some_and(|ab| ab.is_closing);
         let trans_t = self.route_trans.clamp(0.0, 1.0);
         let ease = 1.0 - (1.0 - trans_t).powi(4);
         let trans_dy = if self.settings.reduce_motion || has_hero_launch || has_hero_return {
@@ -349,25 +350,11 @@ impl AppUi {
         } else {
             false
         };
-        if !drew_custom_bg && self.route == PageRoute::Settings {
+        if !drew_custom_bg && self.route == PageRoute::Settings && self.album_bg_expand.is_none() {
             // Crisp iPadOS grouped canvas (`#F2F2F7` in Light Mode, `#08080A` in Dark Mode)
             r.fill_rect(area, Theme::settings_canvas_bg());
         }
 
-        // Compute expanding rounded-sheet clip aligned 1:1 with the full-window `win_rect` velvet backdrop!
-        let mut album_sheet_clip_opt: Option<(RectF, f32)> = None;
-        if let Some(ref ab) = self.album_bg_expand {
-            if !ab.is_closing && matches!(self.route, PageRoute::ContainerDetail { .. }) {
-                let expand_t = self.album_bg_expand_spring.value.clamp(0.0, 1.0);
-                if !self.settings.reduce_motion && expand_t < 0.992 {
-                    album_sheet_clip_opt = Some(D2DRenderer::compute_album_expand_sheet_rect(
-                        win_rect,
-                        ab.origin_rect,
-                        expand_t,
-                    ));
-                }
-            }
-        }
         let pad_x = 32.0;
         let extra_right_pad = if route_supports_alpha_index(&self.route, self.albums_cover_flow) {
             ALPHA_CONTENT_EXTRA_RIGHT_PAD_DIP
@@ -511,18 +498,9 @@ impl AppUi {
                 }
             }
             PageRoute::ContainerDetail { .. } => {
-                // Clip ALL detail header/title/tracklist strictly inside the expanding rounded
-                // velvet sheet during the open zoom transition so ZERO text or thumbs bleed onto black!
-                let pushed_sheet_clip = if let Some((sr, srad)) = album_sheet_clip_opt {
-                    r.push_rounded_clip(sr, srad)
-                } else {
-                    false
-                };
-                let out_y = self.draw_container_detail_page(r, x0, start_y, inner_w);
-                if pushed_sheet_clip {
-                    r.pop_layer();
-                }
-                out_y
+                // Album expand backdrop renders strictly at Z=0 beneath all artwork, text, and
+                // controls; never clip detail foreground content to the partial backdrop sheet!
+                self.draw_container_detail_page(r, x0, start_y, inner_w)
             }
             PageRoute::Search => self.draw_search_page(r, x0, start_y, inner_w),
             PageRoute::LibSongs => self.draw_library_songs_page(r, x0, start_y, inner_w),
