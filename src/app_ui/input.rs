@@ -59,6 +59,16 @@ impl AppUi {
             }
             return;
         }
+        if self.comments_modal.open {
+            if self
+                .comments_modal
+                .modal_rect
+                .contains(self.mouse_pos.0, self.mouse_pos.1)
+            {
+                self.comments_modal.scroll_by(px, self.settings.reduce_motion);
+            }
+            return;
+        }
         if self.show_lyrics_overlay {
             if self.lyrics_view.show_queue
                 && self
@@ -746,6 +756,12 @@ impl AppUi {
             self.apply_drag_at(x, false);
             return true;
         }
+        if self.comments_modal.open {
+            let over = x >= 0.0 && y >= 0.0 && self.is_interactive_at(x, y);
+            let changed = over != self.last_hovered_interactive;
+            self.last_hovered_interactive = over;
+            return over || changed || self.comments_modal.modal_rect.contains(x, y);
+        }
         if self.show_lyrics_overlay {
             if self.settings.lyrics_immersive_mode || self.is_window_fullscreen {
                 return true;
@@ -804,7 +820,10 @@ impl AppUi {
         self.mouse_down = true;
         self.active_drag = None;
 
-        if self.close_prompt_open || self.artist_picker_modal.is_some() {
+        if self.close_prompt_open
+            || self.artist_picker_modal.is_some()
+            || self.comments_modal.open
+        {
             return true;
         }
 
@@ -1079,6 +1098,21 @@ impl AppUi {
                         | UiAction::CloseArtistPicker
                         | UiAction::SwallowClick
                 ) {
+                    self.execute_action(act);
+                }
+            }
+            return true;
+        }
+
+        if self.comments_modal.open {
+            let hit = self
+                .hit_regions
+                .iter()
+                .rev()
+                .find(|hr| hr.rect.contains(x, y))
+                .map(|hr| hr.action.clone());
+            if let Some(act) = hit {
+                if matches!(act, UiAction::Comments(_) | UiAction::SwallowClick) {
                     self.execute_action(act);
                 }
             }
@@ -1517,6 +1551,14 @@ impl AppUi {
             self.execute_action(UiAction::CloseListenTogetherModal);
             return true;
         }
+        if self.comments_modal.open {
+            if self.comments_modal.dropdown_open {
+                self.execute_action(UiAction::Comments(CommentsModalAction::CloseDropdown));
+            } else {
+                self.execute_action(UiAction::Comments(CommentsModalAction::Close));
+            }
+            return true;
+        }
         if self.show_queue_popover || self.show_more_popover {
             self.show_queue_popover = false;
             self.show_more_popover = false;
@@ -1744,6 +1786,9 @@ impl AppUi {
             }
             LyricsHitAction::JumpLyricsQueueIndex(idx) => {
                 self.execute_action(UiAction::JumpQueueIndex(idx));
+            }
+            LyricsHitAction::OpenComments => {
+                self.execute_action(UiAction::OpenCommentsModal);
             }
         }
     }

@@ -376,6 +376,7 @@ impl AppUi {
             local_anim: LocalUiAnimState::default(),
             local_cover_match_running: false,
             local_folder_modal: None,
+            comments_modal: CommentsModalState::default(),
             local_lyrics_indexed_count: 0,
             local_lib_rev: 0,
             local_sources_panel_open: false,
@@ -3313,6 +3314,7 @@ impl AppUi {
             || self.closing_transfer_modal.is_some()
             || self.listen_together.modal_open
             || self.lt_modal_open_spring.value > 0.012
+            || self.comments_modal.open
             || self.update_modal.is_some()
             || self.closing_update_modal.is_some()
             || self.whats_new_modal.is_some()
@@ -4157,6 +4159,7 @@ impl AppUi {
         if self.has_active_queue_popover_scroll()
             || self.has_active_output_device_popover_scroll()
             || self.has_active_listen_together_scroll()
+            || self.comments_modal.is_animating()
         {
             return true;
         }
@@ -4386,6 +4389,7 @@ impl AppUi {
         if self.has_active_queue_popover_scroll()
             || self.has_active_output_device_popover_scroll()
             || self.has_active_listen_together_scroll()
+            || self.comments_modal.is_animating()
         {
             return true;
         }
@@ -4529,6 +4533,21 @@ impl AppUi {
     pub fn is_interactive_at(&self, lx: f32, ly: f32) -> bool {
         if self.close_prompt_open || self.artist_picker_modal.is_some() {
             return true;
+        }
+        if self.comments_modal.open {
+            return self
+                .hit_regions
+                .iter()
+                .rev()
+                .find(|hr| hr.rect.contains(lx, ly))
+                .is_some_and(|hr| match &hr.action {
+                    UiAction::Comments(CommentsModalAction::Close) => {
+                        self.comments_modal.modal_rect.contains(lx, ly)
+                    }
+                    UiAction::Comments(CommentsModalAction::CloseDropdown) => false,
+                    UiAction::Comments(_) => true,
+                    _ => false,
+                });
         }
         if self.show_lyrics_overlay {
             if self.close_prompt_open

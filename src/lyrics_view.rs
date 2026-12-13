@@ -464,10 +464,13 @@ const BR_PILL_BTN_SZ: f32 = 32.0;
 const BR_PILL_GAP: f32 = 6.0;
 const BR_PILL_PAD_H: f32 = 5.0;
 const BR_PILL_PAD_V: f32 = 5.0;
-const BR_PILL_W: f32 = BR_PILL_PAD_H * 2.0 + BR_PILL_BTN_SZ * 3.0 + BR_PILL_GAP * 2.0; // 118.0 DIP
+const BR_PILL_BTN_COUNT: usize = 4;
+const BR_PILL_W: f32 = BR_PILL_PAD_H * 2.0
+    + BR_PILL_BTN_SZ * BR_PILL_BTN_COUNT as f32
+    + BR_PILL_GAP * (BR_PILL_BTN_COUNT as f32 - 1.0); // 156.0 DIP
 const BR_PILL_H: f32 = BR_PILL_BTN_SZ + BR_PILL_PAD_V * 2.0; // 42.0 DIP
 
-/// Computes the exact bounding rectangle of the bottom-right 3-icon floating glass controls capsule.
+/// Computes the exact bounding rectangle of the bottom-right 4-icon floating glass controls capsule.
 #[inline]
 fn lyrics_br_pill_rect(win_rect: RectF) -> RectF {
     RectF::new(
@@ -843,6 +846,7 @@ pub enum LyricsHitAction {
     ToggleLyricsVisible,
     ToggleLyricsQueue,
     JumpLyricsQueueIndex(usize),
+    OpenComments,
 }
 
 /// Minimum edge fade required before a lyric line becomes hoverable or clickable.
@@ -2960,9 +2964,6 @@ impl LyricsViewState {
         } else {
             fs_btn.x
         };
-        const BR_PILL_W: f32 = 5.0 * 2.0 + 32.0 * 3.0 + 6.0 * 2.0; // 118.0 DIP
-        const BR_PILL_H: f32 = 32.0 + 5.0 * 2.0; // 42.0 DIP
-
         let use_lyrics_glass_batch = !glass_off
             && r.glass_refraction_blend() > 0.01
             && (a_tl > 0.02 || a_tr > 0.02 || a_br > 0.02);
@@ -6069,9 +6070,9 @@ impl LyricsViewState {
         glass_off: bool,
         corner_alpha: f32,
     ) {
-        // Sleek 3-icon Apple Music cluster (left -> right):
-        // 1. 翻译 (Translate), 2. 歌词显示开关 (LyricsBubble), 3. 播放列表 (QueueList)
-        let items: [(SfIcon, bool, LyricsHitAction); 3] = [
+        // Sleek 4-icon Apple Music cluster (left -> right):
+        // 1. 翻译 (Translate), 2. 歌词显示开关 (LyricsBubble), 3. 播放列表 (QueueList), 4. 评论 (Comment)
+        let items: [(SfIcon, bool, LyricsHitAction); BR_PILL_BTN_COUNT] = [
             (
                 SfIcon::Translate,
                 self.effective_show_translation(),
@@ -6087,6 +6088,7 @@ impl LyricsViewState {
                 self.show_queue,
                 LyricsHitAction::ToggleLyricsQueue,
             ),
+            (SfIcon::Comment, false, LyricsHitAction::OpenComments),
         ];
 
         let pill = lyrics_br_pill_rect(win_rect);
@@ -6588,7 +6590,7 @@ mod lyrics_ux_polish_tests {
         // Hotzone strictly avoids left-column volume slider area AND bottom-right glass capsule
         for (w, left_vol_right) in [(1280.0f32, 520.0f32), (1024.0, 440.0), (900.0, 390.0)] {
             let wr = RectF::new(0.0, 0.0, w, 760.0);
-            let right_cap_left = w - 118.0 - 24.0;
+            let right_cap_left = w - BR_PILL_W - 24.0;
             let hz = bottom_pill_hotzone_rect(wr, left_vol_right, right_cap_left);
             assert!(
                 hz.x >= left_vol_right + BOTTOM_PILL_GUARD_GAP - 1e-4,

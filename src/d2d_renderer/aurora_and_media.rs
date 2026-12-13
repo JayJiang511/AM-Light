@@ -2724,6 +2724,47 @@ impl D2DRenderer {
                     sw_ecg,
                 );
             }
+            SfIcon::Comment => {
+                let body = RectF::new(cx - s * 0.76, cy - s * 0.66, s * 1.52, s * 1.10);
+                self.stroke_rounded_rect(body, s * 0.32, color, sw);
+                let base_y = body.bottom();
+                self.draw_line(cx - s * 0.40, base_y, cx - s * 0.52, cy + s * 0.80, color, sw);
+                self.draw_line(cx - s * 0.52, cy + s * 0.80, cx - s * 0.08, base_y, color, sw);
+                self.draw_line(cx - s * 0.40, cy - s * 0.26, cx + s * 0.40, cy - s * 0.26, color, sw);
+                self.draw_line(cx - s * 0.40, cy + s * 0.06, cx + s * 0.16, cy + s * 0.06, color, sw);
+            }
+            SfIcon::ThumbUp => {
+                let sw_t = (sw * 0.9).clamp(1.15, 1.9);
+                self.stroke_rounded_rect(
+                    RectF::new(cx - s * 0.74, cy - s * 0.10, s * 0.30, s * 0.84),
+                    s * 0.08,
+                    color,
+                    sw_t,
+                );
+                let pts = [
+                    (-0.30f32, -0.06f32),
+                    (-0.06, -0.60),
+                    (0.06, -0.74),
+                    (0.18, -0.62),
+                    (0.12, -0.18),
+                    (0.56, -0.18),
+                    (0.70, -0.04),
+                    (0.56, 0.62),
+                    (0.44, 0.74),
+                    (-0.30, 0.74),
+                    (-0.30, -0.06),
+                ];
+                for w in pts.windows(2) {
+                    self.draw_line(
+                        cx + s * w[0].0,
+                        cy + s * w[0].1,
+                        cx + s * w[1].0,
+                        cy + s * w[1].1,
+                        color,
+                        sw_t,
+                    );
+                }
+            }
         }
         let _ = D2D_SIZE_F::default();
     }

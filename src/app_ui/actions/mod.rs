@@ -3470,6 +3470,12 @@ impl AppUi {
             UiAction::CloseListenTogetherModal => {
                 self.listen_together.modal_open = false;
             }
+            UiAction::OpenCommentsModal => {
+                self.handle_open_comments_modal();
+            }
+            UiAction::Comments(act) => {
+                self.handle_comments_modal_action(act);
+            }
             UiAction::LtCreateRoom => {
                 if self.settings.netease_cookie.trim().is_empty() {
                     self.set_banner("请先在「设置 -> 网易云音乐」登录账号后再开启一起听".to_string(), true);

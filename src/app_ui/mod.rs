@@ -180,6 +180,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Instant;
 
 mod actions;
+mod comments_modal;
 mod context_menu;
 mod fetch;
 mod helpers;
@@ -201,6 +202,7 @@ mod settings_widgets;
 mod sidebar;
 mod types;
 
+pub use comments_modal::{CommentsModalAction, CommentsModalState};
 pub use helpers::*;
 pub use settings_model::*;
 pub use types::*;
@@ -429,6 +431,7 @@ pub struct AppUi {
     pub local_anim: LocalUiAnimState,
     pub local_cover_match_running: bool,
     pub local_folder_modal: Option<LocalFolderPickerModalState>,
+    pub comments_modal: CommentsModalState,
     pub local_lyrics_indexed_count: usize,
     pub local_lib_rev: u64,
     pub local_sources_panel_open: bool,

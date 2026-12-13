@@ -20,6 +20,8 @@ pub mod binaural_dsp;
 #[cfg(feature = "full-app")]
 pub mod bplist;
 #[cfg(feature = "full-app")]
+pub mod comments;
+#[cfg(feature = "full-app")]
 pub mod custom_bg;
 #[cfg(feature = "full-app")]
 pub mod downloads;

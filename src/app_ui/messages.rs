@@ -2851,6 +2851,13 @@ impl AppUi {
                             .insert(Self::lib_route_cache_key(backend, "browse"), now_ts);
                     }
                 }
+                AsyncMsg::CommentsLoaded {
+                    epoch,
+                    track_key,
+                    result,
+                } => {
+                    self.comments_modal.ingest(epoch, &track_key, result);
+                }
             }
             // Enforce a 10ms per-frame soft budget after processing at least 1 message so heavy
             // async bursts never hold `UiStage::Drain` across frames.

@@ -958,6 +958,10 @@ pub enum SfIcon {
     UploadCloud,
     ListenTogetherPeople,
     Heartbeat,
+    /// Speech bubble with tail and two text lines (song comments).
+    Comment,
+    /// Outlined thumbs-up (comment like count).
+    ThumbUp,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

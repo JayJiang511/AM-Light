@@ -759,6 +759,56 @@ impl D2DRenderer {
         text_w
     }
 
+    /// Measures the exact DirectWrite height (in DIPs) of `text` word-wrapped to `max_w`, using the
+    /// same text format `draw_text(.., vcenter = false, wrap = true)` lays out with, so a draw rect
+    /// of this height never clips or overlaps the following content.
+    pub fn measure_wrapped_text_height(
+        &mut self,
+        text: &str,
+        max_w: f32,
+        size: f32,
+        weight: u16,
+    ) -> f32 {
+        if text.is_empty() || max_w <= 1.0 {
+            return 0.0;
+        }
+        let translated = crate::i18n::translate_ui_text(text);
+        let text = translated.as_ref();
+        let size_tenths = (size * 10.0).round().clamp(60.0, 1200.0) as u16;
+        let w_q = (max_w * 2.0).round().clamp(2.0, 32_000.0) as u64;
+        let mut h64: u64 = 0x84222325_cbf29ce4;
+        for &b in text.as_bytes() {
+            h64 ^= b as u64;
+            h64 = h64.wrapping_mul(0x0100_0000_01b3);
+        }
+        let meta: u64 =
+            ((size_tenths as u64) << 48) | ((weight as u64) << 32) | (w_q << 1) | 1;
+        h64 ^= meta;
+        h64 = h64.wrapping_mul(0x0100_0000_01b3);
+        if let Some(&cached_h) = self.text_width_cache.get_touch(&h64) {
+            return cached_h;
+        }
+        let Some((fmt, _)) =
+            self.get_or_create_format(size, weight, TextAlign::Left, false, true, false)
+        else {
+            return 0.0;
+        };
+        let utf16: Vec<u16> = text.encode_utf16().collect();
+        let text_h = unsafe {
+            let Ok(layout) = self.dwrite.CreateTextLayout(&utf16, &fmt, max_w, 100_000.0) else {
+                return 0.0;
+            };
+            let mut metrics = DWRITE_TEXT_METRICS::default();
+            if layout.GetMetrics(&mut metrics).is_ok() {
+                metrics.height.max(0.0)
+            } else {
+                0.0
+            }
+        };
+        self.text_width_cache.insert(h64, text_h, 512);
+        text_h
+    }
+
     /// Renders a single-line track title inside `rect` with seamless right-to-left marquee scrolling
     /// and smooth horizontal edge alpha gradient (`ID2D1Layer` + linear-gradient `opacityBrush`)
     /// whenever the measured DirectWrite width overflows `rect.w`.

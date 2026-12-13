@@ -2207,4 +2207,12 @@ impl AppUi {
             self.save_settings();
         }
     }
+
+    pub(in crate::app_ui) fn handle_open_comments_modal(&mut self) {
+        self.open_comments_modal();
+    }
+
+    pub(in crate::app_ui) fn handle_comments_modal_action(&mut self, act: CommentsModalAction) {
+        self.handle_comments_action(act);
+    }
 }

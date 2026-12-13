@@ -24,6 +24,7 @@ impl AppUi {
         Theme::set_light_mode(frame_is_light);
         Theme::set_accent_rgb(self.settings.custom_accent_rgb);
         r.set_light_mode(frame_is_light);
+        self.comments_modal.light = frame_is_light;
         let _ = r.set_lyrics_font_style(&self.settings.lyrics_font_style);
         let raw_dt = if dt_sec.is_finite() {
             dt_sec.clamp(0.001, 2.0)
@@ -1473,6 +1474,9 @@ impl AppUi {
             if self.listen_together.modal_open || self.lt_modal_open_spring.value > 0.012 {
                 self.draw_listen_together_modal(r, win_rect);
             }
+            if self.comments_modal.open {
+                self.draw_comments_modal(r, win_rect);
+            }
             if (self.update_modal.is_some()
                 || (self.closing_update_modal.is_some()
                     && self.update_modal_open_spring.value > 0.012))
@@ -2313,6 +2317,9 @@ impl AppUi {
                 && self.artist_picker_modal_open_spring.value > 0.012)
         {
             self.draw_artist_picker_modal(r, win_rect);
+        }
+        if self.comments_modal.open {
+            self.draw_comments_modal(r, win_rect);
         }
         if self.close_prompt_open || self.close_prompt_open_spring.value > 0.012 {
             self.draw_close_prompt_modal(r, win_rect);

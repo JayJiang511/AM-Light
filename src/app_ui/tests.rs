@@ -11055,3 +11055,494 @@ fn local_music_overhaul_liquid_glass_sort_batch_popover_real_d2d_zero_errors() {
         }
     }
 }
+
+#[test]
+fn comments_modal_state_tabs_platforms_pagination_cache_and_epoch_cancellation() {
+    use crate::comments::{
+        CommentPlatform, CommentSortTab, CommentTrackQuery, CommentsPageResult, SongCommentItem,
+        COMMENTS_PAGE_SIZE,
+    };
+
+    let make_page = |platform: CommentPlatform,
+                     tab: CommentSortTab,
+                     page: u32,
+                     hot_total: Option<u64>,
+                     latest_total: Option<u64>,
+                     text: &str| CommentsPageResult {
+        platform,
+        tab,
+        resolved_song_id: "2041026502".to_string(),
+        hot_total,
+        latest_total,
+        page,
+        page_size: COMMENTS_PAGE_SIZE,
+        total_pages: 14,
+        items: vec![SongCommentItem {
+            id: format!("c-{page}"),
+            user_name: "Tester".to_string(),
+            avatar_url: String::new(),
+            content: text.to_string(),
+            time_text: "2023/04/28".to_string(),
+            ip_location: "来自浙江".to_string(),
+            liked_count: 2388,
+        }],
+        error: None,
+    };
+
+    let mut ui = AppUi::new(0);
+    // Opening without a playing track shows banner and keeps modal closed
+    ui.handle_lyrics_action(LyricsHitAction::OpenComments);
+    assert!(!ui.comments_modal.open);
+    assert!(ui.banner_text.is_some());
+
+    // Playing NetEase track -> defaults to NCM with direct song ID
+    ui.settings.playback_backend = PlaybackBackend::NetEase;
+    ui.playing_backend = Some(PlaybackBackend::NetEase);
+    ui.smtc.active = true;
+    ui.smtc.title = "愿与愁".to_string();
+    ui.smtc.artist = "林俊杰".to_string();
+    ui.smtc.duration_sec = 231.0;
+    ui.smtc.adam_id = Some("ne:2041026502".to_string());
+    ui.show_lyrics_overlay = true;
+
+    ui.handle_lyrics_action(LyricsHitAction::OpenComments);
+    assert!(ui.comments_modal.open);
+    assert_eq!(ui.comments_modal.platform, CommentPlatform::Ncm);
+    assert_eq!(ui.comments_modal.tab, CommentSortTab::Hot);
+    assert_eq!(ui.comments_modal.page, 1);
+    assert_eq!(ui.comments_modal.query.ncm_song_id, Some(2041026502));
+    assert!(ui.comments_modal.loading);
+    let ep1 = ui.comments_modal.epoch;
+    let tk1 = ui.comments_modal.track_key.clone();
+
+    // Switch to Latest before ep1 completes -> ep2 active
+    ui.execute_action(UiAction::Comments(CommentsModalAction::SetTab(
+        CommentSortTab::Latest,
+    )));
+    let ep2 = ui.comments_modal.epoch;
+    assert_ne!(ep1, ep2);
+    assert_eq!(ui.comments_modal.tab, CommentSortTab::Latest);
+
+    // Late arrival of ep1 (Hot) must NOT overwrite Latest view, but DOES populate cache & totals
+    let displayed = ui.comments_modal.ingest(
+        ep1,
+        &tk1,
+        make_page(
+            CommentPlatform::Ncm,
+            CommentSortTab::Hot,
+            1,
+            Some(262),
+            Some(10523),
+            "hot comment",
+        ),
+    );
+    assert!(!displayed);
+    assert!(ui.comments_modal.loading);
+    assert_eq!(ui.comments_modal.tab_total(CommentSortTab::Hot), Some(262));
+    assert_eq!(ui.comments_modal.tab_total(CommentSortTab::Latest), Some(10523));
+
+    // Switch back to Hot -> served instantly from per-track cache (no loading!)
+    let plan = ui
+        .comments_modal
+        .apply(CommentsModalAction::SetTab(CommentSortTab::Hot));
+    assert!(plan.is_none());
+    assert!(!ui.comments_modal.loading);
+    assert_eq!(
+        ui.comments_modal.current.as_ref().unwrap().items[0].content,
+        "hot comment"
+    );
+
+    // PrevPage at page 1 is a no-op; NextPage moves to page 2 and reuses resolved_song_id
+    assert!(ui.comments_modal.apply(CommentsModalAction::PrevPage).is_none());
+    let (ep_p2, req_p2) = ui
+        .comments_modal
+        .apply(CommentsModalAction::NextPage)
+        .expect("page 2 fetch");
+    assert_eq!(ui.comments_modal.page, 2);
+    assert_eq!(req_p2.resolved_song_id.as_deref(), Some("2041026502"));
+    assert!(!req_p2.want_other_total);
+    assert!(ui.comments_modal.ingest(
+        ep_p2,
+        &tk1,
+        make_page(CommentPlatform::Ncm, CommentSortTab::Hot, 2, Some(262), None, "page 2")
+    ));
+    assert_eq!(ui.comments_modal.total_pages(), 14);
+
+    // Refresh invalidates cached page and requests fresh fetch
+    let (_ep_ref, req_ref) = ui
+        .comments_modal
+        .apply(CommentsModalAction::Refresh)
+        .expect("refresh fetch");
+    assert!(req_ref.want_other_total);
+    assert!(ui.comments_modal.loading);
+
+    // Switching platform resets page to 1 and closes dropdown
+    ui.comments_modal.dropdown_open = true;
+    let (_ep_qm, req_qm) = ui
+        .comments_modal
+        .apply(CommentsModalAction::SelectPlatform(CommentPlatform::Qm))
+        .expect("qm fetch");
+    assert_eq!(ui.comments_modal.platform, CommentPlatform::Qm);
+    assert_eq!(ui.comments_modal.page, 1);
+    assert!(!ui.comments_modal.dropdown_open);
+    assert_eq!(req_qm.platform, CommentPlatform::Qm);
+
+    // Escape closes dropdown first, then modal, leaving Lyrics overlay intact
+    ui.comments_modal.dropdown_open = true;
+    assert!(ui.handle_escape_key());
+    assert!(!ui.comments_modal.dropdown_open);
+    assert!(ui.comments_modal.open);
+    assert!(ui.handle_escape_key());
+    assert!(!ui.comments_modal.open);
+    assert!(ui.show_lyrics_overlay);
+
+    // QQ Music backend defaults to QM platform
+    ui.playing_backend = Some(PlaybackBackend::QQMusic);
+    ui.smtc.adam_id = Some("qq:003N7EbT2mUdPG".to_string());
+    ui.handle_lyrics_action(LyricsHitAction::OpenComments);
+    assert_eq!(ui.comments_modal.platform, CommentPlatform::Qm);
+    assert_eq!(
+        ui.comments_modal.query.qm_song_mid.as_deref(),
+        Some("003N7EbT2mUdPG")
+    );
+
+    // Changing track rejects stale response from previous track
+    let stale_ep = ui.comments_modal.epoch;
+    let stale_key = ui.comments_modal.track_key.clone();
+    let new_q = CommentTrackQuery::from_now_playing(
+        "晴天",
+        "周杰伦",
+        269.0,
+        None,
+        PlaybackBackend::Spotify,
+    );
+    let _ = ui.comments_modal.open_for(new_q, CommentPlatform::Ncm);
+    assert!(!ui.comments_modal.ingest(
+        stale_ep,
+        &stale_key,
+        make_page(CommentPlatform::Qm, CommentSortTab::Hot, 1, Some(10), None, "stale")
+    ));
+}
+
+#[test]
+fn comments_modal_offscreen_d2d_visual_proof_zero_errors() {
+    use crate::comments::{
+        CommentPlatform, CommentSortTab, CommentsPageResult, SongCommentItem, COMMENTS_PAGE_SIZE,
+    };
+    use windows::core::w;
+
+    let make_art = |c0: [u8; 3], c1: [u8; 3], accent: [u8; 3]| -> d2d_renderer::DecodedArtworkCpu {
+        let w = 128u32;
+        let h = 128u32;
+        let mut pixels = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let fx = x as f32 / (w - 1) as f32;
+                let fy = y as f32 / (h - 1) as f32;
+                let ring = ((fx - 0.5).hypot(fy - 0.5) * 2.1).clamp(0.0, 1.0);
+                let glow = (1.0 - ring).powi(2) * 0.55;
+                let mix = (fx * 0.55 + fy * 0.45).clamp(0.0, 1.0);
+                let r = ((c0[0] as f32 * (1.0 - mix) + c1[0] as f32 * mix) * (1.0 - glow)
+                    + accent[0] as f32 * glow)
+                    .clamp(0.0, 255.0) as u8;
+                let g = ((c0[1] as f32 * (1.0 - mix) + c1[1] as f32 * mix) * (1.0 - glow)
+                    + accent[1] as f32 * glow)
+                    .clamp(0.0, 255.0) as u8;
+                let b = ((c0[2] as f32 * (1.0 - mix) + c1[2] as f32 * mix) * (1.0 - glow)
+                    + accent[2] as f32 * glow)
+                    .clamp(0.0, 255.0) as u8;
+                let i = ((y * w + x) * 4) as usize;
+                pixels[i] = b;
+                pixels[i + 1] = g;
+                pixels[i + 2] = r;
+                pixels[i + 3] = 255;
+            }
+        }
+        d2d_renderer::DecodedArtworkCpu {
+            pixels,
+            width: w,
+            height: h,
+            palette: [
+                Color::rgb(c0[0], c0[1], c0[2]),
+                Color::rgb(c1[0], c1[1], c1[2]),
+                Color::rgb(accent[0], accent[1], accent[2]),
+                Color::rgb(24, 22, 32),
+            ],
+        }
+    };
+
+    let (hwnd, com_init, mut renderer) = create_offscreen_test_renderer(w!("AMLightCommentsProof"));
+    renderer.resize(1280, 820, 1.0);
+    let prev_light = Theme::is_light();
+
+    let cover_url = "local-art://comments-cover";
+    let av1 = "local-art://comments-av-1";
+    let av2 = "local-art://comments-av-2";
+    let av3 = "local-art://comments-av-3";
+    let av4 = "local-art://comments-av-4";
+    let _ = renderer.upload_decoded_artwork(
+        cover_url.to_string(),
+        make_art([168, 112, 68], [52, 38, 34], [242, 184, 126]),
+        false,
+    );
+    let _ = renderer.upload_decoded_artwork(
+        cover_url.to_string(),
+        make_art([168, 112, 68], [52, 38, 34], [242, 184, 126]),
+        true,
+    );
+    for (u, cols) in [
+        (av1, ([218, 108, 134], [54, 34, 48], [250, 214, 224])),
+        (av2, ([34, 44, 58], [18, 22, 30], [126, 152, 188])),
+        (av3, ([244, 162, 97], [231, 111, 81], [254, 232, 198])),
+        (av4, ([92, 134, 184], [46, 68, 102], [218, 234, 250])),
+    ] {
+        let _ = renderer.upload_decoded_artwork(u.to_string(), make_art(cols.0, cols.1, cols.2), false);
+    }
+
+    let mut ui = AppUi::new(0);
+    ui.settings.language = AppLanguage::ZhCn;
+    i18n::set_active_language(AppLanguage::ZhCn);
+    ui.settings.reduce_motion = true;
+    ui.settings.theme_mode = AppThemeMode::Light;
+    ui.settings.playback_backend = PlaybackBackend::NetEase;
+    ui.playing_backend = Some(PlaybackBackend::NetEase);
+    ui.smtc.active = true;
+    ui.smtc.status = "Playing".to_string();
+    ui.smtc.title = "愿与愁".to_string();
+    ui.smtc.artist = "林俊杰".to_string();
+    ui.smtc.album = "重拾_快乐".to_string();
+    ui.smtc.duration_sec = 231.0;
+    ui.smtc.position_sec = 62.0;
+    ui.smtc.adam_id = Some("ne:2041026502".to_string());
+    ui.smtc.artwork_url = Some(cover_url.to_string());
+    ui.attach_current_lyrics(crate::lyrics::parse_lrc_lyrics(
+        "[00:48.00]爱与恨 哪一种 更值得被铭记\n[00:56.00]愿与愁 谁能够 一眼就看透\n[01:08.00]时光在 指缝间 悄悄溜走以后",
+        Some("[00:56.00]Wishes and sorrows, who can see through them at a glance"),
+        "NetEase",
+    ));
+    ui.show_lyrics_overlay = true;
+    ui.lyrics_open_spring.snap(1.0);
+
+    let dump_dir = std::env::var_os("AMLIGHT_DUMP_COMMENTS_SHOTS").map(PathBuf::from);
+    if let Some(ref dir) = dump_dir {
+        let _ = std::fs::create_dir_all(dir);
+    }
+
+    // 1. Render Lyrics page & verify bottom-right Comments button hit zone (>= 32x32)
+    for _ in 0..3 {
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+    }
+    let comment_zone = ui
+        .lyrics_view
+        .hit_zones
+        .iter()
+        .find(|z| matches!(z.action, LyricsHitAction::OpenComments))
+        .expect("Lyrics page bottom-right Comments hit zone must exist")
+        .rect;
+    assert!(
+        comment_zone.w >= 32.0 && comment_zone.h >= 32.0,
+        "Comments button hit target must be >= 32x32 (got {}x{})",
+        comment_zone.w,
+        comment_zone.h
+    );
+    ui.mouse_pos = (comment_zone.center_x(), comment_zone.center_y());
+    ui.step_and_render_ex(&mut renderer, 0.016, false);
+    assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+    if let Some(ref dir) = dump_dir {
+        renderer
+            .save_backbuffer_to_png(&dir.join("01_lyrics_bottom_right_comment_btn_1280x820.png"))
+            .expect("save lyrics shot");
+    }
+
+    // Click the Comments button to open modal
+    ui.on_mouse_down(comment_zone.center_x(), comment_zone.center_y());
+    ui.on_mouse_up(comment_zone.center_x(), comment_zone.center_y());
+    assert!(ui.comments_modal.open);
+
+    // Populate realistic comments (including 1 empty avatar_url to verify initial fallback)
+    let sample_items = vec![
+        SongCommentItem {
+            id: "1".into(),
+            user_name: "-Senorita_-".into(),
+            avatar_url: av1.into(),
+            content: "林俊杰，华语乐坛目前为止唯一一位创作顶级、唱功顶级的天王，华语乐坛黄金时代延续至今最后的荣耀。至今为止作词作曲300多首，给其他歌手作曲100多首，独立编曲50多首，林俊杰的曲风包括但不限于摇滚、r&b、抒情、电音、说唱、中国风、爵士、蓝调…唱功和创作持久续航20年，只要林俊杰在，华语乐坛的巅峰就在".into(),
+            time_text: "2023/04/28".into(),
+            ip_location: "来自浙江".into(),
+            liked_count: 3421,
+        },
+        SongCommentItem {
+            id: "2".into(),
+            user_name: "maggiexcxcxc".into(),
+            avatar_url: av2.into(),
+            content: "老林的歌曲早就走出了情情爱爱的老套主题，更多地拓展出了个人成长，成败心态，关心社会，放眼未来。选材的宽度、深度、格局越来越大，我们在成长，老林也在成长，希望老林几十年后变成退休老头的时候还能够继续唱歌[亲亲]".into(),
+            time_text: "2023/05/20".into(),
+            ip_location: "来自上海".into(),
+            liked_count: 2388,
+        },
+        SongCommentItem {
+            id: "3".into(),
+            user_name: "Academiccc".into(),
+            avatar_url: String::new(), // tests clean circular initial fallback
+            content: "喜欢愿与愁的也喜欢茉莉雨".into(),
+            time_text: "2024/02/29".into(),
+            ip_location: "来自福建".into(),
+            liked_count: 1756,
+        },
+        SongCommentItem {
+            id: "4".into(),
+            user_name: "大老虎呦呦呦".into(),
+            avatar_url: av3.into(),
+            content: "妈妈拍抖音总是用很重的特效，大家总是觉得老土，可是妈妈也不懂，她只觉得遮住皱纹了，自己好像又年轻了".into(),
+            time_text: "2024/03/05".into(),
+            ip_location: "来自河北".into(),
+            liked_count: 1427,
+        },
+        SongCommentItem {
+            id: "5".into(),
+            user_name: "Jossy-Y".into(),
+            avatar_url: av4.into(),
+            content: "这首歌真的越听越有宿命感，副歌一出来瞬间起鸡皮疙瘩。".into(),
+            time_text: "2023/04/28".into(),
+            ip_location: "来自广东".into(),
+            liked_count: 1383,
+        },
+        SongCommentItem {
+            id: "6".into(),
+            user_name: "晚风知我意".into(),
+            avatar_url: String::new(),
+            content: "循环了一整个晚上，还是会在同一句停下来发呆。".into(),
+            time_text: "2024/06/12".into(),
+            ip_location: "来自北京".into(),
+            liked_count: 912,
+        },
+    ];
+    let ep = ui.comments_modal.epoch;
+    let tk = ui.comments_modal.track_key.clone();
+    assert!(ui.comments_modal.ingest(
+        ep,
+        &tk,
+        CommentsPageResult {
+            platform: CommentPlatform::Ncm,
+            tab: CommentSortTab::Hot,
+            resolved_song_id: "2041026502".into(),
+            hot_total: Some(262),
+            latest_total: Some(10523),
+            page: 1,
+            page_size: COMMENTS_PAGE_SIZE,
+            total_pages: 14,
+            items: sample_items.clone(),
+            error: None,
+        }
+    ));
+
+    // 2. Light Mode Comments Modal (dropdown closed)
+    ui.mouse_pos = (0.0, 0.0);
+    for _ in 0..3 {
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+    }
+    assert!(
+        ui.comments_modal.max_scroll_y > 10.0,
+        "6 rich cards must overflow list viewport so wheel scrolling is active (max_scroll_y={})",
+        ui.comments_modal.max_scroll_y
+    );
+    assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+    if let Some(ref dir) = dump_dir {
+        renderer
+            .save_backbuffer_to_png(&dir.join("02_comments_modal_light_closed_1280x820.png"))
+            .expect("save light closed shot");
+    }
+
+    // 3. Light Mode Comments Modal (platform dropdown OPEN)
+    ui.execute_action(UiAction::Comments(CommentsModalAction::ToggleDropdown));
+    assert!(ui.comments_modal.dropdown_open);
+    ui.step_and_render_ex(&mut renderer, 0.016, false);
+    assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+    if let Some(ref dir) = dump_dir {
+        renderer
+            .save_backbuffer_to_png(&dir.join("03_comments_modal_light_dropdown_open_1280x820.png"))
+            .expect("save light dropdown shot");
+    }
+
+    // 4. Dark Mode Comments Modal (dropdown OPEN on QM)
+    ui.settings.theme_mode = AppThemeMode::Dark;
+    ui.execute_action(UiAction::Comments(CommentsModalAction::SelectPlatform(
+        CommentPlatform::Qm,
+    )));
+    let ep_qm = ui.comments_modal.epoch;
+    assert!(ui.comments_modal.ingest(
+        ep_qm,
+        &tk,
+        CommentsPageResult {
+            platform: CommentPlatform::Qm,
+            tab: CommentSortTab::Hot,
+            resolved_song_id: "405007729".into(),
+            hot_total: Some(3470),
+            latest_total: Some(21568),
+            page: 1,
+            page_size: COMMENTS_PAGE_SIZE,
+            total_pages: 174,
+            items: sample_items,
+            error: None,
+        }
+    ));
+    ui.execute_action(UiAction::Comments(CommentsModalAction::ToggleDropdown));
+    ui.step_and_render_ex(&mut renderer, 0.016, false);
+    assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+    if let Some(ref dir) = dump_dir {
+        renderer
+            .save_backbuffer_to_png(&dir.join("04_comments_modal_dark_dropdown_open_1280x820.png"))
+            .expect("save dark dropdown shot");
+    }
+
+    // Exercise wheel scroll, loading/error/empty states, and backdrop dismiss
+    ui.execute_action(UiAction::Comments(CommentsModalAction::CloseDropdown));
+    ui.mouse_pos = (
+        ui.comments_modal.list_rect.center_x(),
+        ui.comments_modal.list_rect.center_y(),
+    );
+    ui.on_wheel(-2.0);
+    assert!(ui.comments_modal.scroll_y > 0.0);
+    ui.step_and_render_ex(&mut renderer, 0.016, false);
+
+    ui.comments_modal.loading = true;
+    ui.step_and_render_ex(&mut renderer, 0.016, false);
+    ui.comments_modal.loading = false;
+    ui.comments_modal.current = Some(CommentsPageResult {
+        platform: CommentPlatform::Kg,
+        tab: CommentSortTab::Hot,
+        resolved_song_id: String::new(),
+        hot_total: None,
+        latest_total: None,
+        page: 1,
+        page_size: COMMENTS_PAGE_SIZE,
+        total_pages: 1,
+        items: Vec::new(),
+        error: Some("网络超时".into()),
+    });
+    ui.step_and_render_ex(&mut renderer, 0.016, false);
+    ui.comments_modal.current = Some(CommentsPageResult {
+        platform: CommentPlatform::Kg,
+        tab: CommentSortTab::Hot,
+        resolved_song_id: "abc".into(),
+        hot_total: Some(0),
+        latest_total: Some(0),
+        page: 1,
+        page_size: COMMENTS_PAGE_SIZE,
+        total_pages: 1,
+        items: Vec::new(),
+        error: None,
+    });
+    ui.step_and_render_ex(&mut renderer, 0.016, false);
+    assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+
+    // Clicking outside modal backdrop dismisses cleanly
+    ui.on_mouse_down(12.0, 12.0);
+    ui.on_mouse_up(12.0, 12.0);
+    assert!(!ui.comments_modal.open);
+
+    Theme::set_light_mode(prev_light);
+    drop(renderer);
+    destroy_offscreen_test_window(hwnd, com_init);
+}

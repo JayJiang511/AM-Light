@@ -758,6 +758,11 @@ pub enum AsyncMsg {
         backend: PlaybackBackend,
         data: HomePageData,
     },
+    CommentsLoaded {
+        epoch: u64,
+        track_key: String,
+        result: crate::comments::CommentsPageResult,
+    },
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1300,6 +1305,8 @@ pub enum UiAction {
     },
     OpenListenTogetherModal,
     CloseListenTogetherModal,
+    OpenCommentsModal,
+    Comments(CommentsModalAction),
     LtCreateRoom,
     LtJoinFromClipboard,
     LtJoinInvite {
