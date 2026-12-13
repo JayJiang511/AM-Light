@@ -352,7 +352,7 @@ fn test_v027_multi_backend_switching_cookies_flac_specs_and_live_apis() {
     assert_eq!(legacy.qq_quality, QQQuality::Mp3_320);
 
     // 2. Roundtrip serialization of all 8 PlaybackBackend variants + headings & motion support
-    assert_eq!(PlaybackBackend::ALL.len(), 8);
+    assert_eq!(PlaybackBackend::ALL.len(), 9);
     for &be in &PlaybackBackend::ALL {
         let s = serde_json::to_string(&be).unwrap();
         let back: PlaybackBackend = serde_json::from_str(&s).unwrap();

@@ -201,12 +201,14 @@ pub enum PlaybackBackend {
     Bilibili,
     /// Spotify 原生曲库与轻量 Widevine 音频引擎 (纯 Rust Pathfinder/spclient + 后台音频解码)
     Spotify,
+    /// 自定义 JS 音源 (沙箱 QuickJS 引擎，兼容洛雪音源 / MusicFree 插件，支持原生播放与歌曲下载)
+    CustomSource,
     /// 通用外置播放器接管 (Windows SMTC：兼容任意桌面/网页播放器 + 歌词与可视化)
     ExternalSmtc,
 }
 
 impl PlaybackBackend {
-    pub const ALL: [PlaybackBackend; 8] = [
+    pub const ALL: [PlaybackBackend; 9] = [
         PlaybackBackend::AppleMusicNative,
         PlaybackBackend::AppleMusicWeb,
         PlaybackBackend::NetEase,
@@ -214,6 +216,7 @@ impl PlaybackBackend {
         PlaybackBackend::Local,
         PlaybackBackend::Bilibili,
         PlaybackBackend::Spotify,
+        PlaybackBackend::CustomSource,
         PlaybackBackend::ExternalSmtc,
     ];
 
@@ -226,6 +229,7 @@ impl PlaybackBackend {
             Self::Local => "本地与 NAS",
             Self::Bilibili => "B 站音频",
             Self::Spotify => "Spotify",
+            Self::CustomSource => "自定义音源",
             Self::ExternalSmtc => "外置 SMTC",
         }
     }
@@ -239,6 +243,7 @@ impl PlaybackBackend {
             Self::Local => "本地与 NAS",
             Self::Bilibili => "B 站音频",
             Self::Spotify => "Spotify",
+            Self::CustomSource => "自定义音源",
             Self::ExternalSmtc => "外置媒体接管",
         }
     }
@@ -252,6 +257,7 @@ impl PlaybackBackend {
             Self::Local => "local",
             Self::Bilibili => "bilibili",
             Self::Spotify => "spotify",
+            Self::CustomSource => "custom-source",
             Self::ExternalSmtc => "smtc",
         }
     }
@@ -265,6 +271,7 @@ impl PlaybackBackend {
             Self::Local => "播放本机硬盘、SMB 共享 (\\\\nas\\share)、WebDAV 与 Subsonic/Navidrome 曲库，原生 MediaFoundation + WASAPI 直出",
             Self::Bilibili => "仅提取纯音频流播放（不下载视频画面），支持音乐区推荐、ASMR/播客、观看历史同步、多 P 合集与无损 FLAC",
             Self::Spotify => "纯 Rust Pathfinder/spclient 曲库与轻量 Widevine 音频引擎，支持主页推荐、最近播放、歌词同步与完整播放控制",
+            Self::CustomSource => "在沙箱 QuickJS 引擎中运行在线或本地 .js 音源（兼容洛雪 LX / MusicFree），原生 WASAPI 播放并支持歌曲下载",
             Self::ExternalSmtc => "只读/控制当前系统正在播放的任意音乐软件（Spotify / 客户端 / 浏览器），专注歌词与音频可视化",
         }
     }
@@ -277,6 +284,7 @@ impl PlaybackBackend {
             Self::Local => Color::rgba(20, 184, 166, 1.0),
             Self::Bilibili => Color::rgba(251, 114, 153, 1.0),
             Self::Spotify => Color::rgba(29, 185, 84, 1.0),
+            Self::CustomSource => Color::rgba(139, 92, 246, 1.0),
             Self::ExternalSmtc => Color::rgba(56, 189, 248, 1.0),
         }
     }
@@ -286,7 +294,10 @@ impl PlaybackBackend {
     }
 
     pub fn uses_native_stream_player(self) -> bool {
-        matches!(self, Self::NetEase | Self::QQMusic | Self::Local | Self::Bilibili)
+        matches!(
+            self,
+            Self::NetEase | Self::QQMusic | Self::Local | Self::Bilibili | Self::CustomSource
+        )
     }
 
     pub fn supports_motion_artwork(self) -> bool {
@@ -301,6 +312,7 @@ impl PlaybackBackend {
             Self::Local => "搜索本地与 NAS 歌曲、专辑、艺人、目录",
             Self::Bilibili => "搜索 B 站音频，或粘贴 BV 号 / b23.tv / 收藏夹 / UP 主链接",
             Self::Spotify => "搜索 Spotify 歌曲、专辑、艺人，或粘贴 Spotify 链接",
+            Self::CustomSource => "搜索自定义音源歌曲、艺人、专辑",
             Self::ExternalSmtc => "搜索曲库（切换对应后端播放）",
         }
     }
@@ -313,6 +325,7 @@ impl PlaybackBackend {
             Self::Local => "本地与 NAS 音乐库",
             Self::Bilibili => "B 站音频 · 音乐与电台",
             Self::Spotify => "Spotify · 主页",
+            Self::CustomSource => "自定义音源与下载",
             Self::ExternalSmtc => "主页",
         }
     }
@@ -325,6 +338,7 @@ impl PlaybackBackend {
             Self::Local => "目录与网络源",
             Self::Bilibili => "ASMR · 白噪音 · 故事电台",
             Self::Spotify => "Spotify · 发现与新发行",
+            Self::CustomSource => "自定义音源管理",
             Self::ExternalSmtc => "新发现",
         }
     }
@@ -337,6 +351,7 @@ impl PlaybackBackend {
             Self::Local => "本地随机漫游",
             Self::Bilibili => "B 站声音电台",
             Self::Spotify => "Spotify · 随心听",
+            Self::CustomSource => "自定义音源",
             Self::ExternalSmtc => "广播",
         }
     }
@@ -351,6 +366,7 @@ impl PlaybackBackend {
             Self::Local => 5,
             Self::Bilibili => 6,
             Self::Spotify => 7,
+            Self::CustomSource => 8,
         }
     }
 
@@ -363,6 +379,7 @@ impl PlaybackBackend {
             5 => Self::Local,
             6 => Self::Bilibili,
             7 => Self::Spotify,
+            8 => Self::CustomSource,
             _ => Self::AppleMusicNative,
         }
     }
@@ -375,7 +392,8 @@ impl PlaybackBackend {
             Self::QQMusic => Self::Local,
             Self::Local => Self::Bilibili,
             Self::Bilibili => Self::Spotify,
-            Self::Spotify => Self::ExternalSmtc,
+            Self::Spotify => Self::CustomSource,
+            Self::CustomSource => Self::ExternalSmtc,
             Self::ExternalSmtc => Self::AppleMusicNative,
         }
     }
@@ -464,6 +482,20 @@ impl PlaybackBackend {
                 supports_artist_tabs: true,
                 supports_user_albums: true,
                 supports_user_artists: true,
+                supports_quality_select: true,
+            },
+            Self::CustomSource => BackendCapabilities {
+                has_cloud_history: false,
+                has_top_rank: false,
+                has_scrobble_report: false,
+                has_daily_recs: false,
+                has_personal_fm: false,
+                supports_guest_browse: true,
+                supports_playlist_write: false,
+                supports_like_track: false,
+                supports_artist_tabs: false,
+                supports_user_albums: false,
+                supports_user_artists: false,
                 supports_quality_select: true,
             },
             Self::ExternalSmtc => BackendCapabilities::default(),
@@ -2414,7 +2446,7 @@ mod tests {
 
     #[test]
     fn playback_backend_cycle_and_native_stream_flags() {
-        assert_eq!(PlaybackBackend::ALL.len(), 8);
+        assert_eq!(PlaybackBackend::ALL.len(), 9);
         let mut cur = PlaybackBackend::AppleMusicNative;
         for expected in PlaybackBackend::ALL {
             assert_eq!(cur, expected);
@@ -2434,6 +2466,7 @@ mod tests {
         assert!(PlaybackBackend::QQMusic.uses_native_stream_player());
         assert!(PlaybackBackend::Local.uses_native_stream_player());
         assert!(PlaybackBackend::Bilibili.uses_native_stream_player());
+        assert!(PlaybackBackend::CustomSource.uses_native_stream_player());
         assert!(!PlaybackBackend::AppleMusicNative.uses_native_stream_player());
         assert!(!PlaybackBackend::AppleMusicWeb.uses_native_stream_player());
         assert!(!PlaybackBackend::Spotify.uses_native_stream_player());

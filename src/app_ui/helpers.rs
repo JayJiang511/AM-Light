@@ -872,6 +872,63 @@ pub(in crate::app_ui) async fn resolve_and_start_native_track(
         .map_err(|e| e.to_string())?;
     }
 
+    if backend_tag == "custom-source"
+        || track.id.starts_with(crate::custom_sources::CUSTOM_TRACK_ID_PREFIX)
+    {
+        let q = runtime_ctx::custom_source_quality();
+        let stream = crate::custom_sources::resolve_track_stream_for_playback(track, q.api_str()).await?;
+        if let Some(eg) = expected_gen {
+            if native_player::current_session_gen() != eg {
+                return Err(native_player::DOWNLOAD_CANCELLED_ERR.to_string());
+            }
+        }
+        let cache_key = native_player::stream_cache_key_for(
+            &stream,
+            "custom-source",
+            &track.id,
+            q.api_str(),
+        );
+        if let Some(local_path) =
+            tokio::task::spawn_blocking(move || native_player::find_cached_stream_for_key(cache_key))
+                .await
+                .ok()
+                .flatten()
+        {
+            return tokio::task::spawn_blocking(move || {
+                native_player::start_playback_file_for_gen(
+                    "custom-source",
+                    queue_replace,
+                    jump_index,
+                    stream,
+                    local_path,
+                    expected_gen,
+                )
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+        }
+        let local_path = native_player::download_stream_to_cache_keyed_for_gen(
+            &stream,
+            "custom-source",
+            &track.id,
+            q.api_str(),
+            expected_gen,
+        )
+        .await?;
+        return tokio::task::spawn_blocking(move || {
+            native_player::start_playback_file_for_gen(
+                "custom-source",
+                queue_replace,
+                jump_index,
+                stream,
+                local_path,
+                expected_gen,
+            )
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+
     if backend_tag == "bilibili" || track.id.starts_with("bili:") {
         let (ck, q, cdn_pref, prefer_dolby) = runtime_ctx::bili_stream_creds();
         let opts = bilibili_api::BiliStreamResolveOpts {

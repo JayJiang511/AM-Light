@@ -46,6 +46,7 @@ pub(in crate::app_ui) struct BackendRuntimeContext {
     pub bili_prefer_dolby: bool,
     pub spotify_token: String,
     pub spotify_quality: SpotifyQuality,
+    pub custom_source_quality: crate::custom_sources::CustomSourceQuality,
 }
 
 impl Default for BackendRuntimeContext {
@@ -63,6 +64,7 @@ impl Default for BackendRuntimeContext {
             bili_prefer_dolby: false,
             spotify_token: String::new(),
             spotify_quality: SpotifyQuality::High256,
+            custom_source_quality: crate::custom_sources::CustomSourceQuality::K320,
         }
     }
 }
@@ -217,6 +219,11 @@ pub(in crate::app_ui) fn qq_stream_creds() -> (Option<String>, QQQuality) {
     .unwrap_or((None, QQQuality::Mp3_320))
 }
 
+pub(in crate::app_ui) fn custom_source_quality() -> crate::custom_sources::CustomSourceQuality {
+    with_ctx("runtime_ctx::custom_source_quality", |c| c.custom_source_quality)
+        .unwrap_or(crate::custom_sources::CustomSourceQuality::K320)
+}
+
 pub(in crate::app_ui) fn fetch_context_for(backend: PlaybackBackend) -> BackendFetchContext {
     with_ctx("runtime_ctx::fetch_context_for", |c| match backend {
         PlaybackBackend::NetEase => BackendFetchContext {
@@ -244,6 +251,7 @@ pub(in crate::app_ui) fn fetch_context_for(backend: PlaybackBackend) -> BackendF
         },
         PlaybackBackend::AppleMusicNative
         | PlaybackBackend::AppleMusicWeb
+        | PlaybackBackend::CustomSource
         | PlaybackBackend::ExternalSmtc => BackendFetchContext::default(),
     })
     .unwrap_or_default()
@@ -263,6 +271,7 @@ pub(in crate::app_ui) fn sync_backend_runtime_globals(s: &AppSettings) {
         c.bili_prefer_dolby = s.bili_prefer_dolby;
         c.spotify_token = s.spotify_token.clone();
         c.spotify_quality = s.spotify_quality;
+        c.custom_source_quality = s.custom_source_quality;
     });
     let vol = if s.playback_volume.is_finite() {
         s.playback_volume.clamp(0.0, 1.0)

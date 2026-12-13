@@ -1173,6 +1173,9 @@ impl AppUi {
                 }
                 y += sec_h;
             }
+            PlaybackBackend::CustomSource => {
+                y = self.draw_custom_sources_section(r, cx, y, cw, view_h);
+            }
             PlaybackBackend::ExternalSmtc => {
                 let card_h = 52.0f32;
                 let foot_h = 32.0f32;

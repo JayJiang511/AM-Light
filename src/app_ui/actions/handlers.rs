@@ -1375,6 +1375,9 @@ impl AppUi {
                         .await
                     }
                 }
+                PlaybackBackend::CustomSource => {
+                    Err("自定义音源暂不支持写入远端歌单，可右键直接下载歌曲到本地".to_string())
+                }
                 PlaybackBackend::ExternalSmtc => {
                     Err("外置 SMTC 模式下请先切换至对应音乐平台后端".to_string())
                 }
@@ -1618,7 +1621,8 @@ impl AppUi {
                             }
                             PlaybackBackend::ExternalSmtc
                             | PlaybackBackend::Local
-                            | PlaybackBackend::Bilibili => None,
+                            | PlaybackBackend::Bilibili
+                            | PlaybackBackend::CustomSource => None,
                         }
                     }
                 },
@@ -2128,7 +2132,8 @@ impl AppUi {
                 }
                 PlaybackBackend::ExternalSmtc
                 | PlaybackBackend::Local
-                | PlaybackBackend::Bilibili => {}
+                | PlaybackBackend::Bilibili
+                | PlaybackBackend::CustomSource => {}
             }
             Self::post_ui_wake(hwnd);
         });

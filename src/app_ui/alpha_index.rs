@@ -1063,8 +1063,17 @@ impl AppUi {
                     let is_ne_inline = show_source_badge
                         && !is_pending_sync
                         && (tr.id.starts_with("ne:") || tr.kind.as_deref() == Some("ne-song"));
+                    let show_quick_download = !is_ne_inline
+                        && matches!(
+                            self.settings.playback_backend,
+                            PlaybackBackend::CustomSource
+                                | PlaybackBackend::NetEase
+                                | PlaybackBackend::QQMusic
+                                | PlaybackBackend::Bilibili
+                        )
+                        && self.is_track_downloadable(tr);
                     let up_btn = RectF::new(x0 + w - 60.0, ry + 14.0, 28.0, 28.0);
-                    let upload_hov = is_ne_inline
+                    let upload_hov = (is_ne_inline || show_quick_download)
                         && allow_page_hov
                         && up_btn.contains(self.mouse_pos.0, self.mouse_pos.1);
                     let upload_hov_t = self.eval_hover_alpha(hov_key ^ 0x5550_4C44, upload_hov);
@@ -1083,7 +1092,8 @@ impl AppUi {
                         hov_t,
                         bars5,
                         show_source_badge,
-                        reserve_upload_col,
+                        reserve_upload_col || show_quick_download,
+                        show_quick_download,
                         upload_hov_t,
                         dots_hov_t,
                         self.mouse_down,
@@ -1091,7 +1101,11 @@ impl AppUi {
                         glass_off,
                     );
 
-                    let right_controls_w = if is_ne_inline { 68.0 } else { 36.0 };
+                    let right_controls_w = if is_ne_inline || show_quick_download {
+                        68.0
+                    } else {
+                        36.0
+                    };
                     let play_row_rect =
                         RectF::new(row.x, row.y, (row.w - right_controls_w).max(80.0), row.h);
                     self.hit_regions.push(HitRegion {
@@ -1108,6 +1122,11 @@ impl AppUi {
                                 track: tr.clone(),
                                 target_playlist: None,
                             },
+                        });
+                    } else if show_quick_download {
+                        self.hit_regions.push(HitRegion {
+                            rect: up_btn,
+                            action: UiAction::DownloadTrack(tr.clone()),
                         });
                     }
                     self.hit_regions.push(HitRegion {

@@ -327,6 +327,32 @@ pub fn am_exclusive_dir() -> PathBuf {
         .join("am_exclusive")
 }
 
+/// Managed storage directory for imported Custom Audio Source `.js` scripts & `registry.json`.
+/// Strictly honors `ScopedTestDataDir` and `AM_LIGHT_TEST_SANDBOX=1` so tests never touch `%APPDATA%`.
+pub fn custom_sources_dir() -> PathBuf {
+    am_import_root_dir().join("custom_sources")
+}
+
+/// Default directory for downloaded tracks (`%USERPROFILE%\Music\AM-Light Downloads`).
+/// Strictly redirects into a temp sandbox when running under `ScopedTestDataDir` or `is_test_sandbox()`.
+pub fn default_track_downloads_dir() -> PathBuf {
+    if let Some(ov) = active_test_override() {
+        return ov.join("downloads");
+    }
+    if is_test_sandbox() {
+        return std::env::temp_dir()
+            .join("AMLight_test_sandbox")
+            .join(format!("pid_{}", std::process::id()))
+            .join("downloads");
+    }
+    if let Some(profile) = std::env::var_os("USERPROFILE") {
+        return PathBuf::from(profile)
+            .join("Music")
+            .join("AM-Light Downloads");
+    }
+    std::env::temp_dir().join("AM-Light Downloads")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -129,6 +129,7 @@ pub fn native_tag_to_backend(tag: &str) -> PlaybackBackend {
         "qqmusic" => PlaybackBackend::QQMusic,
         "local" | "am-pending" => PlaybackBackend::Local,
         "bilibili" => PlaybackBackend::Bilibili,
+        "custom-source" => PlaybackBackend::CustomSource,
         _ => PlaybackBackend::NetEase,
     }
 }
@@ -140,6 +141,8 @@ pub fn track_playback_backend(tr: &AgentTrackInput, fallback: PlaybackBackend) -
         || tr.id.starts_with("subsonic:")
     {
         PlaybackBackend::Local
+    } else if tr.id.starts_with(crate::custom_sources::CUSTOM_TRACK_ID_PREFIX) {
+        PlaybackBackend::CustomSource
     } else if tr.id.starts_with("bili:") {
         PlaybackBackend::Bilibili
     } else if tr.id.starts_with("ne:") {
@@ -196,6 +199,7 @@ mod lifecycle;
 mod messages;
 mod modals;
 mod navigation;
+mod page_custom_sources;
 mod page_detail;
 mod page_home;
 mod page_local;
@@ -766,6 +770,7 @@ pub struct AppUi {
     pub netease_personal_fm_refilling: bool,
     netease_personal_fm_gen: u64,
     netease_personal_fm_last_err_at: Option<Instant>,
+    pub custom_source_ui: page_custom_sources::CustomSourceUiState,
 }
 
 #[cfg(test)]

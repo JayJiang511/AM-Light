@@ -24,6 +24,7 @@ pub struct QQMusicBackend;
 pub struct LocalBackend;
 pub struct BilibiliBackend;
 pub struct SpotifyBackend;
+pub struct CustomSourceBackend;
 pub struct ExternalSmtcBackend;
 
 static AM_NATIVE: AppleMusicNativeBackend = AppleMusicNativeBackend;
@@ -33,6 +34,7 @@ static QQ: QQMusicBackend = QQMusicBackend;
 static LOCAL: LocalBackend = LocalBackend;
 static BILIBILI: BilibiliBackend = BilibiliBackend;
 static SPOTIFY: SpotifyBackend = SpotifyBackend;
+static CUSTOM_SOURCE: CustomSourceBackend = CustomSourceBackend;
 static EXTERNAL_SMTC: ExternalSmtcBackend = ExternalSmtcBackend;
 
 /// Returns the zero-cost static [`MusicBackend`] adapter for `backend`.
@@ -46,6 +48,7 @@ pub fn backend_for(backend: PlaybackBackend) -> &'static dyn MusicBackend {
         PlaybackBackend::Local => &LOCAL,
         PlaybackBackend::Bilibili => &BILIBILI,
         PlaybackBackend::Spotify => &SPOTIFY,
+        PlaybackBackend::CustomSource => &CUSTOM_SOURCE,
         PlaybackBackend::ExternalSmtc => &EXTERNAL_SMTC,
     }
 }
@@ -1014,7 +1017,89 @@ impl MusicBackend for SpotifyBackend {
 }
 
 // ============================================================================
-// 8. ExternalSmtc
+// 8. CustomSource (Sandboxed QuickJS LX / MusicFree / JS Audio Sources)
+// ============================================================================
+impl MusicBackend for CustomSourceBackend {
+    fn id(&self) -> PlaybackBackend {
+        PlaybackBackend::CustomSource
+    }
+
+    fn is_detail_kind_compatible(&self, kind: &str) -> bool {
+        is_universal_local_kind(kind) || kind.starts_with("cs-")
+    }
+
+    fn auth_status(&self, input: &BackendAuthInput) -> BackendAuthStatus {
+        if input.custom_sources_count > 0 {
+            BackendAuthStatus::Authenticated
+        } else {
+            BackendAuthStatus::NeedsSetup
+        }
+    }
+
+    fn is_player_active(&self) -> bool {
+        native_player_is_active()
+    }
+
+    fn playback_snapshot(&self) -> SmtcState {
+        native_player_snapshot()
+    }
+
+    fn control_transport<'a>(
+        &'a self,
+        req: TransportControlRequest,
+    ) -> BoxFuture<'a, Result<SmtcState, String>> {
+        control_native_stream(req)
+    }
+
+    fn fetch_home<'a>(
+        &'a self,
+        _ctx: BackendFetchContext,
+    ) -> BoxFuture<'a, Result<HomePageData, String>> {
+        Box::pin(async { Ok(HomePageData::default()) })
+    }
+
+    fn search_tracks<'a>(
+        &'a self,
+        query: String,
+        _ctx: BackendFetchContext,
+    ) -> BoxFuture<'a, Result<Vec<AgentTrackInput>, String>> {
+        Box::pin(async move { crate::custom_sources::search_active_source(&query, 1).await })
+    }
+
+    fn search_catalog<'a>(
+        &'a self,
+        query: String,
+        _ctx: BackendFetchContext,
+    ) -> BoxFuture<'a, Result<PlatformSearchResult, String>> {
+        Box::pin(async move {
+            let songs = crate::custom_sources::search_active_source(&query, 1).await?;
+            Ok(PlatformSearchResult {
+                songs,
+                ..PlatformSearchResult::default()
+            })
+        })
+    }
+
+    fn fetch_detail<'a>(
+        &'a self,
+        _kind: String,
+        _id: String,
+        _title_hint: String,
+        _ctx: BackendFetchContext,
+    ) -> BoxFuture<'a, Result<PlatformDetail, String>> {
+        Box::pin(async { Err("自定义音源暂不支持容器详情页".to_string()) })
+    }
+
+    fn fetch_history<'a>(
+        &'a self,
+        _ctx: BackendFetchContext,
+    ) -> BoxFuture<'a, Result<PlayHistoryBundle, String>> {
+        Box::pin(async { Ok(PlayHistoryBundle::default()) })
+    }
+}
+
+// ============================================================================
+// 9. ExternalSmtc
 // ============================================================================
 impl MusicBackend for ExternalSmtcBackend {
     fn id(&self) -> PlaybackBackend {

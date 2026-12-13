@@ -687,7 +687,7 @@ impl AppUi {
                 });
                 return;
             }
-            PlaybackBackend::ExternalSmtc => return,
+            PlaybackBackend::CustomSource | PlaybackBackend::ExternalSmtc => return,
             PlaybackBackend::AppleMusicNative | PlaybackBackend::AppleMusicWeb => {}
         }
 

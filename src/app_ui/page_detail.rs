@@ -367,107 +367,120 @@ impl AppUi {
 
         let end_y = match self.route.clone() {
             PageRoute::Home => {
-                let heading = self.settings.playback_backend.home_heading();
-                let allow_motion = self.settings.playback_backend.supports_motion_artwork();
-                if !self.home_sections.is_empty() {
-                    let sections = std::mem::take(&mut self.home_sections);
-                    let out_y = self.draw_home_sections_page(
-                        r,
-                        x0,
-                        start_y,
-                        inner_w,
-                        heading,
-                        &sections,
-                        allow_motion,
-                        false,
-                    );
-                    self.home_sections = sections;
-                    out_y
-                } else if !self.home_shelves.is_empty() {
-                    let shelves = std::mem::take(&mut self.home_shelves);
-                    let out_y = self.draw_editorial_shelves_page(
-                        r,
-                        x0,
-                        start_y,
-                        inner_w,
-                        heading,
-                        &shelves,
-                        allow_motion,
-                    );
-                    self.home_shelves = shelves;
-                    out_y
-                } else {
+                if self.settings.playback_backend == PlaybackBackend::CustomSource {
                     self.visible_home_motion_urls.clear();
                     self.visible_home_motion_targets.clear();
                     self.prefetch_home_motion_targets.clear();
                     self.rendered_home_motion_urls.clear();
                     self.rendered_home_motion_cards.clear();
-                    self.draw_home_or_browse(r, x0, start_y, inner_w, heading)
+                    self.draw_custom_sources_home_page(r, x0, start_y, inner_w)
+                } else {
+                    let heading = self.settings.playback_backend.home_heading();
+                    let allow_motion = self.settings.playback_backend.supports_motion_artwork();
+                    if !self.home_sections.is_empty() {
+                        let sections = std::mem::take(&mut self.home_sections);
+                        let out_y = self.draw_home_sections_page(
+                            r,
+                            x0,
+                            start_y,
+                            inner_w,
+                            heading,
+                            &sections,
+                            allow_motion,
+                            false,
+                        );
+                        self.home_sections = sections;
+                        out_y
+                    } else if !self.home_shelves.is_empty() {
+                        let shelves = std::mem::take(&mut self.home_shelves);
+                        let out_y = self.draw_editorial_shelves_page(
+                            r,
+                            x0,
+                            start_y,
+                            inner_w,
+                            heading,
+                            &shelves,
+                            allow_motion,
+                        );
+                        self.home_shelves = shelves;
+                        out_y
+                    } else {
+                        self.visible_home_motion_urls.clear();
+                        self.visible_home_motion_targets.clear();
+                        self.prefetch_home_motion_targets.clear();
+                        self.rendered_home_motion_urls.clear();
+                        self.rendered_home_motion_cards.clear();
+                        self.draw_home_or_browse(r, x0, start_y, inner_w, heading)
+                    }
                 }
             }
             PageRoute::Browse => {
-                let heading = self.settings.playback_backend.browse_heading();
-                self.visible_home_motion_urls.clear();
-                self.visible_home_motion_targets.clear();
-                self.prefetch_home_motion_targets.clear();
-                self.rendered_home_motion_urls.clear();
-                self.rendered_home_motion_cards.clear();
-                if !self.browse_sections.is_empty() {
-                    let sections = std::mem::take(&mut self.browse_sections);
-                    let out_y = self.draw_home_sections_page(
-                        r,
-                        x0,
-                        start_y,
-                        inner_w,
-                        heading,
-                        &sections,
-                        false,
-                        true,
-                    );
-                    self.browse_sections = sections;
-                    out_y
-                } else if !self.browse_shelves.is_empty() {
-                    let shelves = std::mem::take(&mut self.browse_shelves);
-                    let out_y = self.draw_editorial_shelves_page(
-                        r,
-                        x0,
-                        start_y,
-                        inner_w,
-                        heading,
-                        &shelves,
-                        false,
-                    );
-                    self.browse_shelves = shelves;
-                    out_y
-                } else if !self.home_sections.is_empty() {
-                    let sections = std::mem::take(&mut self.home_sections);
-                    let out_y = self.draw_home_sections_page(
-                        r,
-                        x0,
-                        start_y,
-                        inner_w,
-                        heading,
-                        &sections,
-                        false,
-                        false,
-                    );
-                    self.home_sections = sections;
-                    out_y
-                } else if !self.home_shelves.is_empty() {
-                    let shelves = std::mem::take(&mut self.home_shelves);
-                    let out_y = self.draw_editorial_shelves_page(
-                        r,
-                        x0,
-                        start_y,
-                        inner_w,
-                        heading,
-                        &shelves,
-                        false,
-                    );
-                    self.home_shelves = shelves;
-                    out_y
+                if self.settings.playback_backend == PlaybackBackend::CustomSource {
+                    self.draw_custom_sources_home_page(r, x0, start_y, inner_w)
                 } else {
-                    self.draw_home_or_browse(r, x0, start_y, inner_w, heading)
+                    let heading = self.settings.playback_backend.browse_heading();
+                    self.visible_home_motion_urls.clear();
+                    self.visible_home_motion_targets.clear();
+                    self.prefetch_home_motion_targets.clear();
+                    self.rendered_home_motion_urls.clear();
+                    self.rendered_home_motion_cards.clear();
+                    if !self.browse_sections.is_empty() {
+                        let sections = std::mem::take(&mut self.browse_sections);
+                        let out_y = self.draw_home_sections_page(
+                            r,
+                            x0,
+                            start_y,
+                            inner_w,
+                            heading,
+                            &sections,
+                            false,
+                            true,
+                        );
+                        self.browse_sections = sections;
+                        out_y
+                    } else if !self.browse_shelves.is_empty() {
+                        let shelves = std::mem::take(&mut self.browse_shelves);
+                        let out_y = self.draw_editorial_shelves_page(
+                            r,
+                            x0,
+                            start_y,
+                            inner_w,
+                            heading,
+                            &shelves,
+                            false,
+                        );
+                        self.browse_shelves = shelves;
+                        out_y
+                    } else if !self.home_sections.is_empty() {
+                        let sections = std::mem::take(&mut self.home_sections);
+                        let out_y = self.draw_home_sections_page(
+                            r,
+                            x0,
+                            start_y,
+                            inner_w,
+                            heading,
+                            &sections,
+                            false,
+                            false,
+                        );
+                        self.home_sections = sections;
+                        out_y
+                    } else if !self.home_shelves.is_empty() {
+                        let shelves = std::mem::take(&mut self.home_shelves);
+                        let out_y = self.draw_editorial_shelves_page(
+                            r,
+                            x0,
+                            start_y,
+                            inner_w,
+                            heading,
+                            &shelves,
+                            false,
+                        );
+                        self.home_shelves = shelves;
+                        out_y
+                    } else {
+                        self.draw_home_or_browse(r, x0, start_y, inner_w, heading)
+                    }
                 }
             }
             PageRoute::Radio => {
@@ -1919,6 +1932,7 @@ impl AppUi {
         bars5: [f32; 5],
         show_source_badge: bool,
         reserve_upload_col: bool,
+        show_quick_download: bool,
         upload_hov_t: f32,
         dots_hov_t: f32,
         mouse_down: bool,
@@ -1936,7 +1950,7 @@ impl AppUi {
         let is_ne_inline = show_source_badge && ne_acc.is_netease;
         let show_quick_upload = is_ne_inline && !is_pending_sync;
         let artist_col_x = x0 + w * 0.56;
-        let dur_col_x = if reserve_upload_col || show_quick_upload {
+        let dur_col_x = if reserve_upload_col || show_quick_upload || show_quick_download {
             x0 + w - 114.0
         } else {
             x0 + w - 82.0
@@ -2233,6 +2247,24 @@ impl AppUi {
                 Theme::text_secondary().lerp(Theme::accent(), up_a)
             };
             r.draw_icon(SfIcon::UploadCloud, up_btn.inset(5.5, 5.5), up_color);
+        } else if show_quick_download {
+            let dl_btn = RectF::new(x0 + w - 60.0, ry + 14.0, 28.0, 28.0);
+            let dl_a = upload_hov_t.clamp(0.0, 1.0);
+            if dl_a > 0.005 {
+                let dl_hov = dl_a > 0.35 && dl_btn.contains(mouse_pos.0, mouse_pos.1);
+                r.draw_liquid_glass_button_alpha(
+                    dl_btn,
+                    14.0,
+                    GlassBtnVariant::Regular,
+                    dl_hov,
+                    mouse_down && dl_hov,
+                    mouse_pos,
+                    glass_off,
+                    dl_a,
+                );
+            }
+            let dl_color = Theme::text_secondary().lerp(Theme::accent(), dl_a);
+            r.draw_icon(SfIcon::DownloadCircle, dl_btn.inset(5.5, 5.5), dl_color);
         }
 
         let dots = RectF::new(x0 + w - 28.0, ry + 14.0, 28.0, 28.0);
@@ -2382,6 +2414,7 @@ impl AppUi {
                             bars5,
                             false,
                             false,
+                            false,
                             0.0,
                             dots_hov_t,
                             self.mouse_down,
@@ -2506,10 +2539,20 @@ impl AppUi {
             let is_ne_inline = show_source_badge
                 && !is_pending_sync
                 && (tr.id.starts_with("ne:") || tr.kind.as_deref() == Some("ne-song"));
+            let show_quick_download = !is_ne_inline
+                && matches!(
+                    self.settings.playback_backend,
+                    PlaybackBackend::CustomSource
+                        | PlaybackBackend::NetEase
+                        | PlaybackBackend::QQMusic
+                        | PlaybackBackend::Bilibili
+                )
+                && self.is_track_downloadable(tr);
             let up_btn = RectF::new(x0 + w - 60.0, draw_ry + 14.0, 28.0, 28.0);
-            let upload_hov =
-                is_ne_inline && allow_page_hov && up_btn.contains(self.mouse_pos.0, self.mouse_pos.1);
-            let upload_hov_t = if is_ne_inline {
+            let upload_hov = (is_ne_inline || show_quick_download)
+                && allow_page_hov
+                && up_btn.contains(self.mouse_pos.0, self.mouse_pos.1);
+            let upload_hov_t = if is_ne_inline || show_quick_download {
                 self.eval_hover_alpha(hov_key ^ 0x5550_4C44_u64, upload_hov)
             } else {
                 0.0
@@ -2534,7 +2577,8 @@ impl AppUi {
                 hov_t,
                 bars5,
                 show_source_badge,
-                reserve_upload_col,
+                reserve_upload_col || show_quick_download,
+                show_quick_download,
                 upload_hov_t,
                 dots_hov_t,
                 self.mouse_down,
@@ -2545,7 +2589,11 @@ impl AppUi {
                 r.pop_layer();
             }
 
-            let right_controls_w = if is_ne_inline { 68.0 } else { 36.0 };
+            let right_controls_w = if is_ne_inline || show_quick_download {
+                68.0
+            } else {
+                36.0
+            };
             let play_row_rect = RectF::new(row.x, row.y, (row.w - right_controls_w).max(80.0), row.h);
             self.hit_regions.push(HitRegion {
                 rect: play_row_rect,
@@ -2561,6 +2609,11 @@ impl AppUi {
                         track: tr.clone(),
                         target_playlist: None,
                     },
+                });
+            } else if show_quick_download {
+                self.hit_regions.push(HitRegion {
+                    rect: up_btn,
+                    action: UiAction::DownloadTrack(tr.clone()),
                 });
             }
             self.hit_regions.push(HitRegion {

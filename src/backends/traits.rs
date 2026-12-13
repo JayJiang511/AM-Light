@@ -30,6 +30,7 @@ pub struct BackendAuthInput {
     pub spotify_token: String,
     pub spotify_user_session: bool,
     pub local_sources_count: usize,
+    pub custom_sources_count: usize,
 }
 
 /// Normalized authentication/readiness state across all backends.

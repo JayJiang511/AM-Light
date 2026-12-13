@@ -1058,6 +1058,7 @@ impl AppUi {
                 || id.starts_with("webdav:")
                 || id.starts_with("subsonic:")
                 || id.starts_with("bili:")
+                || id.starts_with(crate::custom_sources::CUSTOM_TRACK_ID_PREFIX)
                 || id.starts_with(am_import::AM_PENDING_ID_PREFIX)
         };
 
@@ -1220,6 +1221,14 @@ impl AppUi {
                         accent: false,
                         toggle_state: None,
                     });
+                    if self.is_track_downloadable(tr) {
+                        items.push(CtxMenuItem::Action {
+                            label: "下载歌曲".to_string(),
+                            action: UiAction::DownloadTrack(tr.clone()),
+                            accent: true,
+                            toggle_state: None,
+                        });
+                    }
                     if tr.id.starts_with("local:") {
                         items.push(CtxMenuItem::Action {
                             label: "在资源管理器中显示".to_string(),

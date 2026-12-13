@@ -71,6 +71,9 @@ impl AppUi {
             }
         }
 
+        if self.sync_custom_download_tasks() {
+            changed = true;
+        }
         // Same-frame (<4ms) direct pull whenever native MF+WASAPI stream player emits updates
         // (works across NetEase, QQ Music, Local/NAS, Bilibili, and AM pending staged playback!)
         let cur_native_seq = native_player::state_seq();
@@ -1653,13 +1656,57 @@ impl AppUi {
                     }
                     Err(e) => self.set_banner(e, true),
                 },
+                AsyncMsg::CustomSourceImported(res) => {
+                    self.custom_source_ui.importing = false;
+                    match res {
+                        Ok(rec) => {
+                            self.reload_custom_source_registry();
+                            self.custom_source_ui.url_input.clear();
+                            self.custom_source_ui.url_focused = false;
+                            let msg = format!(
+                                "已导入自定义音源「{}」({})",
+                                rec.meta.name,
+                                rec.meta.format.badge_label()
+                            );
+                            self.custom_source_ui.status_msg = Some((msg.clone(), false));
+                            self.set_banner(msg, false);
+                        }
+                        Err(e) => {
+                            self.custom_source_ui.status_msg = Some((e.clone(), true));
+                            self.set_banner(e, true);
+                        }
+                    }
+                }
+                AsyncMsg::CustomSourceRefreshed { id, res } => {
+                    if self.custom_source_ui.refreshing_id.as_deref() == Some(id.as_str()) {
+                        self.custom_source_ui.refreshing_id = None;
+                    }
+                    match res {
+                        Ok(rec) => {
+                            self.reload_custom_source_registry();
+                            let msg = format!("已更新在线音源「{}」", rec.meta.name);
+                            self.custom_source_ui.status_msg = Some((msg.clone(), false));
+                            self.set_banner(msg, false);
+                        }
+                        Err(e) => {
+                            self.custom_source_ui.status_msg = Some((e.clone(), true));
+                            self.set_banner(e, true);
+                        }
+                    }
+                }
+                AsyncMsg::CustomSourceDownloadDirPicked(dir) => {
+                    let s = dir.to_string_lossy().to_string();
+                    self.settings.download_dir = s.clone();
+                    self.save_settings();
+                    self.set_banner(format!("下载目录已更改为：{s}"), false);
+                }
                 AsyncMsg::PlaybackUpdated(mut st) => {
                     // Monotonic native-stream guard: never let an out-of-order/stale async snapshot
                     // (e.g. intermediate `"Paused"` from `control("next")` or older track) clobber
                     // the live authoritative `native_player` state!
                     if matches!(
                         st.backend_mode.as_str(),
-                        "netease" | "qqmusic" | "local" | "am-pending" | "bilibili"
+                        "netease" | "qqmusic" | "local" | "am-pending" | "bilibili" | "custom-source"
                     ) && native_player::is_active()
                     {
                         let cur_seq = native_player::state_seq();
@@ -3257,6 +3304,7 @@ impl AppUi {
                 PlaybackBackend::Local => matches!(st.backend_mode.as_str(), "local" | "am-pending"),
                 PlaybackBackend::Bilibili => st.backend_mode == "bilibili",
                 PlaybackBackend::Spotify => st.backend_mode == "spotify",
+                PlaybackBackend::CustomSource => st.backend_mode == "custom-source",
                 PlaybackBackend::ExternalSmtc => {
                     matches!(st.backend_mode.as_str(), "smtc" | "")
                 }
