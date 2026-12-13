@@ -2021,3 +2021,233 @@ fn continuous_squircle_source_hygiene_zero_circular_d2d_calls() {
         }
     }
 }
+
+#[test]
+fn eval_progress_arc_geometry_angles_clamping_and_invalid_inputs() {
+    let (cx, cy, r) = (100.0f32, 80.0f32, 20.0f32);
+    let approx = |a: f32, b: f32| (a - b).abs() < 1e-3;
+
+    // 0.0 -> Empty
+    let g0 = eval_progress_arc_geometry(cx, cy, r, 0.0);
+    assert_eq!(g0.kind, ProgressArcKind::Empty);
+    assert_eq!(g0.clamped_progress, 0.0);
+
+    // 0.25 -> 12 o'clock to 3 o'clock (small clockwise arc)
+    let g25 = eval_progress_arc_geometry(cx, cy, r, 0.25);
+    assert!(approx(g25.clamped_progress, 0.25));
+    match g25.kind {
+        ProgressArcKind::Arc {
+            start,
+            end,
+            sweep_rad,
+            is_large_arc,
+        } => {
+            assert!(approx(start.0, cx) && approx(start.1, cy - r));
+            assert!(approx(end.0, cx + r) && approx(end.1, cy));
+            assert!(approx(sweep_rad, PI * 0.5));
+            assert!(!is_large_arc);
+        }
+        other => panic!("expected Arc at 0.25, got {other:?}"),
+    }
+
+    // 0.50 -> 12 o'clock to 6 o'clock (exact semicircle, still small arc)
+    let g50 = eval_progress_arc_geometry(cx, cy, r, 0.50);
+    match g50.kind {
+        ProgressArcKind::Arc {
+            start,
+            end,
+            sweep_rad,
+            is_large_arc,
+        } => {
+            assert!(approx(start.0, cx) && approx(start.1, cy - r));
+            assert!(approx(end.0, cx) && approx(end.1, cy + r));
+            assert!(approx(sweep_rad, PI));
+            assert!(!is_large_arc);
+        }
+        other => panic!("expected Arc at 0.50, got {other:?}"),
+    }
+
+    // 0.75 -> 12 o'clock to 9 o'clock (large clockwise arc)
+    let g75 = eval_progress_arc_geometry(cx, cy, r, 0.75);
+    match g75.kind {
+        ProgressArcKind::Arc {
+            start,
+            end,
+            sweep_rad,
+            is_large_arc,
+        } => {
+            assert!(approx(start.0, cx) && approx(start.1, cy - r));
+            assert!(approx(end.0, cx - r) && approx(end.1, cy));
+            assert!(approx(sweep_rad, PI * 1.5));
+            assert!(is_large_arc);
+        }
+        other => panic!("expected Arc at 0.75, got {other:?}"),
+    }
+
+    // 1.0 & >= 0.999 -> FullCircle fallback (no zero-distance AddArc)
+    let g100 = eval_progress_arc_geometry(cx, cy, r, 1.0);
+    assert_eq!(g100.kind, ProgressArcKind::FullCircle);
+    assert_eq!(g100.clamped_progress, 1.0);
+    assert_eq!(
+        eval_progress_arc_geometry(cx, cy, r, 0.9995).kind,
+        ProgressArcKind::FullCircle
+    );
+
+    // Out-of-range & non-finite inputs
+    assert_eq!(
+        eval_progress_arc_geometry(cx, cy, r, -0.5).kind,
+        ProgressArcKind::Empty
+    );
+    assert_eq!(
+        eval_progress_arc_geometry(cx, cy, r, 1.75).kind,
+        ProgressArcKind::FullCircle
+    );
+    assert_eq!(
+        eval_progress_arc_geometry(cx, cy, r, f32::NAN).kind,
+        ProgressArcKind::Empty
+    );
+    assert_eq!(
+        eval_progress_arc_geometry(cx, cy, r, f32::INFINITY).kind,
+        ProgressArcKind::Empty
+    );
+    assert_eq!(
+        eval_progress_arc_geometry(cx, cy, r, f32::NEG_INFINITY).kind,
+        ProgressArcKind::Empty
+    );
+    assert_eq!(
+        eval_progress_arc_geometry(cx, cy, 0.0, 0.5).kind,
+        ProgressArcKind::Empty
+    );
+    assert_eq!(
+        eval_progress_arc_geometry(f32::NAN, cy, r, 0.5).kind,
+        ProgressArcKind::Empty
+    );
+
+    // Indeterminate loading arc: reduce_motion stays anchored at 12 o'clock; normal rotates with phase
+    let ind_static = eval_indeterminate_arc_geometry(cx, cy, r, 0.4, true);
+    match ind_static.kind {
+        ProgressArcKind::Arc {
+            start,
+            is_large_arc,
+            ..
+        } => {
+            assert!(approx(start.0, cx) && approx(start.1, cy - r));
+            assert!(!is_large_arc);
+        }
+        other => panic!("expected static Arc in reduce_motion, got {other:?}"),
+    }
+    let ind_rot = eval_indeterminate_arc_geometry(cx, cy, r, 0.25, false);
+    match ind_rot.kind {
+        ProgressArcKind::Arc {
+            start,
+            is_large_arc,
+            ..
+        } => {
+            assert!(approx(start.0, cx + r) && approx(start.1, cy));
+            assert!(!is_large_arc);
+        }
+        other => panic!("expected rotated Arc at phase=0.25, got {other:?}"),
+    }
+}
+
+#[test]
+fn draw_circular_progress_ring_real_d2d_rasterization_and_zero_errors() {
+    unsafe extern "system" fn ring_wnd_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+        DefWindowProcW(h, m, w, l)
+    }
+    let hwnd = unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let hinst: HINSTANCE = GetModuleHandleW(None).unwrap_or_default().into();
+        let cls = w!("AMLightProgressRingTestHost");
+        let wc = WNDCLASSW {
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(ring_wnd_proc),
+            hInstance: hinst,
+            lpszClassName: cls,
+            ..Default::default()
+        };
+        let _ = RegisterClassW(&wc);
+        CreateWindowExW(
+            WS_EX_NOREDIRECTIONBITMAP,
+            cls,
+            PCWSTR(w!("AM Light Progress Ring Test").as_ptr()),
+            WS_POPUP,
+            0,
+            0,
+            160,
+            160,
+            None,
+            None,
+            Some(hinst),
+            None,
+        )
+        .expect("CreateWindowExW")
+    };
+    let mut renderer = D2DRenderer::new(hwnd, 160, 160, 1.0).expect("D2DRenderer::new");
+
+    renderer.begin_draw(Color::rgb(0, 0, 0));
+    renderer.draw_circular_progress_ring(
+        80.0,
+        80.0,
+        40.0,
+        6.0,
+        0.62,
+        Color::rgba(255, 255, 255, 0.18),
+        Color::rgb(255, 255, 255),
+    );
+    // Also exercise full-circle, empty, and indeterminate loading modes on the same frame
+    renderer.draw_circular_progress_ring(
+        20.0,
+        20.0,
+        12.0,
+        2.5,
+        1.0,
+        Color::rgba(255, 255, 255, 0.20),
+        Color::rgb(255, 255, 255),
+    );
+    renderer.draw_circular_loading_ring(
+        140.0,
+        20.0,
+        12.0,
+        2.5,
+        0.35,
+        false,
+        Color::rgba(255, 255, 255, 0.20),
+        Color::rgb(255, 255, 255),
+    );
+    renderer.end_window_draw_and_present(0.0, true, 0);
+    assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+
+    let (w, _h, bgra) = renderer.readback_backbuffer_bgra().expect("readback ring");
+    let lum_at = |x: u32, y: u32| -> u8 {
+        let i = ((y * w + x) * 4) as usize;
+        bgra[i + 2]
+    };
+    // 62% clockwise from 12 o'clock sweeps past 12 (80,40), 3 (120,80), and 6 (80,120),
+    // while 9 o'clock (40,80) stays on the subtle track ring.
+    assert!(
+        lum_at(80, 40) > 200,
+        "12 o'clock active arc pixel must be bright white, got {}",
+        lum_at(80, 40)
+    );
+    assert!(
+        lum_at(120, 80) > 200,
+        "3 o'clock active arc pixel must be bright white, got {}",
+        lum_at(120, 80)
+    );
+    assert!(
+        lum_at(80, 120) > 200,
+        "6 o'clock active arc pixel must be bright white, got {}",
+        lum_at(80, 120)
+    );
+    assert!(
+        lum_at(40, 80) > 20 && lum_at(40, 80) < 100,
+        "9 o'clock track-only pixel must stay dimmed below active arc, got {}",
+        lum_at(40, 80)
+    );
+
+    drop(renderer);
+    unsafe {
+        let _ = DestroyWindow(hwnd);
+    }
+}

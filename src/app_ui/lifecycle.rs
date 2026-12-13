@@ -207,6 +207,7 @@ impl AppUi {
             minimal_scroll_vel_y: 0.0,
             minimal_max_scroll_y: 0.0,
             minimal_list_rect: RectF::default(),
+            minimal_pill_rect: RectF::default(),
             search_focused: false,
             search_query: String::new(),
             search_cursor: 0,

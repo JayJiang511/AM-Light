@@ -279,12 +279,18 @@ fn is_cjk_lyrics_glyph(c: char) -> bool {
 }
 
 
+mod arc_ring;
 mod aurora_and_media;
 mod core;
 mod glass;
 mod squircle;
 mod text_and_lyrics;
 mod types;
+
+pub use arc_ring::{
+    eval_indeterminate_arc_geometry, eval_progress_arc_geometry, ProgressArcGeometry,
+    ProgressArcKind,
+};
 
 pub use crate::window_transition::{
     MinimizeCommandDecision, WindowRectDip, WindowTransitionKind, WindowTransitionSample,

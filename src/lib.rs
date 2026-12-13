@@ -675,7 +675,7 @@ mod win_app {
         WM_EXITMENULOOP, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_HOTKEY, WM_IME_STARTCOMPOSITION,
         WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE,
         WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_NULL, WM_PAINT,
-        WM_SETCURSOR, WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_SIZE, WM_SIZING, WM_SYSCHAR,
+        WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_SIZE, WM_SIZING, WM_SYSCHAR,
         WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_TIMER, WM_WINDOWPOSCHANGED, WM_XBUTTONUP, WNDCLASSEXW,
         WS_EX_NOREDIRECTIONBITMAP, WS_MAXIMIZE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP,
         WS_SYSMENU, WS_THICKFRAME,
@@ -2457,6 +2457,22 @@ mod win_app {
                         if let Some(ctx) = borrow.as_mut() {
                             ctx.ui.on_mouse_up(px / scale, py / scale);
                             ctx.dirty = true;
+                        }
+                    }
+                });
+                LRESULT(0)
+            }
+
+            WM_RBUTTONUP => {
+                let px = (lparam.0 as i16) as f32;
+                let py = ((lparam.0 >> 16) as i16) as f32;
+                let scale = dpi_scale_for_hwnd(hwnd);
+                WIN_CTX.with(|cell| {
+                    if let Ok(mut borrow) = cell.try_borrow_mut() {
+                        if let Some(ctx) = borrow.as_mut() {
+                            if ctx.ui.on_right_click(px / scale, py / scale) {
+                                ctx.dirty = true;
+                            }
                         }
                     }
                 });

@@ -2532,8 +2532,23 @@ fn test_lyrics_lift_distance_3_tiers_and_minimal_mode_visual_png() {
         assert!(ui.hit_regions.iter().any(|h| matches!(h.action, UiAction::ToggleMinimalSectionPlaylists)));
         assert!(ui.hit_regions.iter().any(|h| matches!(h.action, UiAction::ToggleMinimalMode)));
         assert!(ui.hit_regions.iter().any(|h| matches!(h.action, UiAction::TogglePlayPause)));
-        assert!(ui.hit_regions.iter().any(|h| matches!(h.action, UiAction::NextTrack)));
+        assert!(
+            !ui.hit_regions.iter().any(|h| matches!(h.action, UiAction::NextTrack)),
+            "resting Minimal Mode glass pill omits always-visible Next button"
+        );
         assert!(ui.hit_regions.iter().any(|h| matches!(h.action, UiAction::ExitMinimalModeAndOpenLyrics)));
+        // Right-clicking the floating glass pill exposes Next / Prev / Open Lyrics / Exit Minimal Mode
+        let pill = ui.minimal_pill_rect;
+        assert!(ui.on_right_click(pill.center_x(), pill.center_y()));
+        for _ in 0..6 {
+            ui.step_and_render_ex(&mut renderer, 1.0 / 60.0, false);
+        }
+        assert!(ui.hit_regions.iter().any(|h| matches!(h.action, UiAction::NextTrack)));
+        assert!(ui.hit_regions.iter().any(|h| matches!(h.action, UiAction::PrevTrack)));
+        assert!(ui.on_right_click(pill.center_x(), pill.center_y()));
+        for _ in 0..4 {
+            ui.step_and_render_ex(&mut renderer, 1.0 / 60.0, false);
+        }
         assert!(
             ui.hit_regions.iter().any(|h| matches!(
                 &h.action,

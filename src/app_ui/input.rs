@@ -1275,6 +1275,52 @@ impl AppUi {
         false
     }
 
+    pub fn on_right_click(&mut self, x: f32, y: f32) -> bool {
+        self.mouse_pos = (x, y);
+        self.note_user_interaction();
+        if self.close_prompt_open
+            || self.artist_picker_modal.is_some()
+            || self.local_folder_modal.is_some()
+            || self.comments_modal.open
+            || self.update_modal.is_some()
+            || self.whats_new_modal.is_some()
+        {
+            return false;
+        }
+        if self.minimal_mode
+            && self.minimal_pill_rect.w > 4.0
+            && self.minimal_pill_rect.contains(x, y)
+        {
+            if matches!(
+                self.context_menu.as_ref().map(|c| &c.target),
+                Some(ContextMenuTarget::MinimalNowPlaying)
+            ) {
+                self.context_menu = None;
+            } else {
+                self.context_menu = Some(ContextMenuState {
+                    anchor: RectF::new(x, y, 1.0, 1.0),
+                    target: ContextMenuTarget::MinimalNowPlaying,
+                    show_playlist_submenu: false,
+                    show_artist_submenu: false,
+                    from_lyrics: false,
+                    scroll_y: 0.0,
+                    max_scroll_y: 0.0,
+                    menu_rect: RectF::default(),
+                });
+                Self::trigger_open_spring(
+                    &mut self.context_menu_open_spring,
+                    self.settings.reduce_motion,
+                );
+            }
+            return true;
+        }
+        if self.context_menu.is_some() {
+            self.context_menu = None;
+            return true;
+        }
+        false
+    }
+
     pub(in crate::app_ui) fn apply_drag_at(&mut self, x: f32, commit: bool) {
         self.apply_drag_at_xy(x, self.mouse_pos.1, commit);
     }

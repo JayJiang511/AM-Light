@@ -4,6 +4,94 @@ use super::*;
 const MINIMAL_ROW_H: f32 = 38.0;
 /// Minimal Mode media row vertical stride (row height + 2 DIP gap).
 const MINIMAL_ROW_STRIDE: f32 = MINIMAL_ROW_H + 2.0;
+/// Minimal Mode floating Now Playing glass capsule metrics (concentric with 40 DIP cover & ring).
+pub(crate) const MINIMAL_PILL_HEIGHT: f32 = 54.0;
+pub(crate) const MINIMAL_PILL_MARGIN_X: f32 = 8.0;
+pub(crate) const MINIMAL_PILL_MARGIN_BOTTOM: f32 = 8.0;
+pub(crate) const MINIMAL_PILL_ART_SIZE: f32 = 40.0;
+pub(crate) const MINIMAL_PILL_RING_STROKE_W: f32 = 2.5;
+
+/// Computes the canonical floating full-capsule bounds of the Minimal Mode Now Playing pill.
+#[inline]
+pub(crate) fn minimal_now_playing_pill_rect(win: RectF) -> RectF {
+    RectF::new(
+        win.x + MINIMAL_PILL_MARGIN_X,
+        win.bottom() - MINIMAL_PILL_HEIGHT - MINIMAL_PILL_MARGIN_BOTTOM,
+        (win.w - MINIMAL_PILL_MARGIN_X * 2.0).max(160.0),
+        MINIMAL_PILL_HEIGHT,
+    )
+}
+
+/// Resolves the secondary line inside the Minimal Mode floating glass pill.
+///
+/// Returns `(subtitle_text, is_live_lyric)`:
+/// - Idle (`title.trim().is_empty()`): artist if present, else `"选择任意歌曲即可开始播放"`.
+/// - Active synced non-instrumental lyrics at `position_sec + sync_offset_sec`: the current
+///   single-line lyric (`is_live_lyric = true`), falling back to `artist` before the first line
+///   or on explicit empty interlude markers.
+/// - Unavailable or instrumental lyrics: `artist` (or idle placeholder if artist is also empty).
+pub(crate) fn resolve_minimal_pill_subtitle(
+    lyrics: Option<&crate::lyrics::ParsedLyrics>,
+    position_sec: f64,
+    sync_offset_sec: f64,
+    title: &str,
+    artist: &str,
+) -> (String, bool) {
+    const IDLE_PLACEHOLDER: &str = "选择任意歌曲即可开始播放";
+    let artist_clean = artist.trim();
+    if title.trim().is_empty() {
+        if !artist_clean.is_empty() {
+            return (artist_clean.to_string(), false);
+        }
+        return (IDLE_PLACEHOLDER.to_string(), false);
+    }
+
+    if let Some(parsed) = lyrics {
+        if position_sec.is_finite()
+            && !crate::lyrics::is_effectively_instrumental_or_empty(Some(parsed))
+        {
+            let off = if sync_offset_sec.is_finite() {
+                sync_offset_sec
+            } else {
+                0.0
+            };
+            let t = position_sec + off;
+            if t.is_finite() {
+                let mut best: Option<(f64, usize)> = None;
+                for (idx, line) in parsed.lines.iter().enumerate() {
+                    if line.start_sec.is_finite() && line.start_sec <= t {
+                        match best {
+                            None => best = Some((line.start_sec, idx)),
+                            Some((best_s, _)) if line.start_sec >= best_s => {
+                                best = Some((line.start_sec, idx));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                if let Some((_, active_idx)) = best {
+                    let raw = parsed.lines[active_idx].text.trim();
+                    if !raw.is_empty() {
+                        let normalized = if raw.contains('\n') || raw.contains('\r') {
+                            raw.split_whitespace().collect::<Vec<_>>().join(" ")
+                        } else {
+                            raw.to_string()
+                        };
+                        if !normalized.is_empty() {
+                            return (normalized, true);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if !artist_clean.is_empty() {
+        (artist_clean.to_string(), false)
+    } else {
+        (IDLE_PLACEHOLDER.to_string(), false)
+    }
+}
 /// Outer left/bottom margin around the sidebar bottom-left account/settings button.
 pub(in crate::app_ui) const SIDEBAR_FOOTER_MARGIN: f32 = 8.0;
 /// Height of the sidebar bottom-left account/settings button.
@@ -263,6 +351,7 @@ impl AppUi {
                     }
                 }
             }
+            ContextMenuTarget::MinimalNowPlaying => {}
         }
         cm.anchor
     }
@@ -1482,6 +1571,13 @@ impl AppUi {
                 self.fetch_sidebar_playlists();
             }
         } else {
+            self.minimal_pill_rect = RectF::default();
+            if matches!(
+                self.context_menu.as_ref().map(|c| &c.target),
+                Some(ContextMenuTarget::MinimalNowPlaying)
+            ) {
+                self.context_menu = None;
+            }
             while self.nav_history.last().is_some_and(|e| e.route == self.route) {
                 self.nav_history.pop();
             }
@@ -1773,14 +1869,12 @@ impl AppUi {
         }
         r.draw_line(0.0, top_h - 0.5, win.w, top_h - 0.5, Theme::separator(), 1.0);
 
-        // 3. Scrollable Sidebar / List Area (`y = top_h .. win.bottom() - 62.0`)
-        let bottom_bar_zone_h = 62.0f32;
-        let list_clip = RectF::new(
-            0.0,
-            top_h,
-            win.w,
-            (win.h - top_h - bottom_bar_zone_h).max(48.0),
-        );
+        // 3. Scrollable Sidebar / List Area extends full height beneath the floating glass pill
+        // so scrolled rows & artwork peek softly through the translucent capsule, with generous
+        // bottom scroll clearance so the final item can always scroll cleanly above the pill.
+        let pill_rect = minimal_now_playing_pill_rect(win);
+        self.minimal_pill_rect = pill_rect;
+        let list_clip = RectF::new(0.0, top_h, win.w, (win.h - top_h).max(48.0));
         self.minimal_list_rect = list_clip;
         r.push_clip(list_clip);
         let content_h = match cur_page {
@@ -1789,7 +1883,8 @@ impl AppUi {
         };
         r.pop_clip();
 
-        self.minimal_max_scroll_y = (content_h - list_clip.h).max(0.0);
+        let scroll_bottom_pad = MINIMAL_PILL_HEIGHT + MINIMAL_PILL_MARGIN_BOTTOM + 10.0;
+        self.minimal_max_scroll_y = (content_h + scroll_bottom_pad - list_clip.h).max(0.0);
         if self.minimal_scroll_target_y > self.minimal_max_scroll_y {
             self.minimal_scroll_target_y = self.minimal_max_scroll_y;
         }
@@ -1797,8 +1892,26 @@ impl AppUi {
             self.minimal_scroll_y = self.minimal_max_scroll_y;
         }
 
-        // 4. Bottom Now Playing Bar (fitted cleanly inside the square width!)
+        // 4. Floating Bottom Translucent Glass Capsule (captures live backdrop underneath!)
+        let need_minimal_backdrop = self.surface_style().uses_live_backdrop();
+        if need_minimal_backdrop {
+            r.set_glass_snapshot_x_rois(
+                [(0.0, 0.0); 2],
+                0,
+                Some((pill_rect.x - 4.0, pill_rect.right() + 4.0)),
+            );
+            r.begin_glass_backdrop_snapshot_strips_ex(
+                false,
+                0.0,
+                pill_rect.h + MINIMAL_PILL_MARGIN_BOTTOM + 18.0,
+                None,
+                crate::d2d_renderer::BACKDROP_DIRTY_BOTTOM,
+            );
+        }
         self.draw_minimal_now_playing_bar(r, win);
+        if need_minimal_backdrop {
+            r.end_glass_backdrop_snapshot();
+        }
     }
 
     pub(in crate::app_ui) fn draw_minimal_section_header(
@@ -1813,7 +1926,9 @@ impl AppUi {
     ) -> f32 {
         let hdr = RectF::new(10.0, y, clip.w - 20.0, 26.0);
         if hdr.bottom() >= clip.y && hdr.y <= clip.bottom() {
-            let hov = clip.contains(self.mouse_pos.0, self.mouse_pos.1)
+            let over_pill = self.minimal_pill_rect.contains(self.mouse_pos.0, self.mouse_pos.1);
+            let hov = !over_pill
+                && clip.contains(self.mouse_pos.0, self.mouse_pos.1)
                 && hdr.contains(self.mouse_pos.0, self.mouse_pos.1);
             let ht = self.eval_hover_alpha(fnv1a_hover_key("min_hdr", key), hov);
             if ht > 0.01 {
@@ -1864,7 +1979,9 @@ impl AppUi {
     ) -> f32 {
         let row = RectF::new(10.0, y, clip.w - 20.0, 32.0);
         if row.bottom() >= clip.y && row.y <= clip.bottom() && clip.h > 0.5 {
-            let hov = clip.contains(self.mouse_pos.0, self.mouse_pos.1)
+            let over_pill = self.minimal_pill_rect.contains(self.mouse_pos.0, self.mouse_pos.1);
+            let hov = !over_pill
+                && clip.contains(self.mouse_pos.0, self.mouse_pos.1)
                 && row.contains(self.mouse_pos.0, self.mouse_pos.1);
             let ht = self.eval_hover_alpha(fnv1a_hover_key("min_row", key), hov);
             if ht > 0.008 {
@@ -2066,7 +2183,11 @@ impl AppUi {
                     for pl in pls_own.iter().chain(pls_extra.iter()) {
                         let row = RectF::new(10.0, iy, clip.w - 20.0, 32.0);
                         if row.bottom() >= active_clip.y && row.y <= active_clip.bottom() {
-                            let hov = active_clip.h > 1.0
+                            let over_pill = self
+                                .minimal_pill_rect
+                                .contains(self.mouse_pos.0, self.mouse_pos.1);
+                            let hov = !over_pill
+                                && active_clip.h > 1.0
                                 && active_clip.contains(self.mouse_pos.0, self.mouse_pos.1)
                                 && row.contains(self.mouse_pos.0, self.mouse_pos.1);
                             let ht = self.eval_hover_alpha(fnv1a_hover_key("min_pl", &pl.id), hov);
@@ -2175,7 +2296,9 @@ impl AppUi {
         let row_h = MINIMAL_ROW_H;
         let row = RectF::new(8.0, y, clip.w - 16.0, row_h);
         if row.bottom() >= clip.y && row.y <= clip.bottom() {
-            let hov = clip.contains(self.mouse_pos.0, self.mouse_pos.1)
+            let over_pill = self.minimal_pill_rect.contains(self.mouse_pos.0, self.mouse_pos.1);
+            let hov = !over_pill
+                && clip.contains(self.mouse_pos.0, self.mouse_pos.1)
                 && row.contains(self.mouse_pos.0, self.mouse_pos.1);
             let ht = self.eval_hover_alpha(fnv1a_hover_key("min_item", row_key), hov);
             if is_active {
@@ -2787,26 +2910,69 @@ impl AppUi {
     }
 
     pub(in crate::app_ui) fn draw_minimal_now_playing_bar(&mut self, r: &mut D2DRenderer, win: RectF) {
-        let bar_h = 54.0f32;
-        let bar = RectF::new(8.0, win.bottom() - bar_h - 6.0, (win.w - 16.0).max(160.0), bar_h);
+        let bar = minimal_now_playing_pill_rect(win);
+        let bar_rad = bar.h * 0.5;
+        self.minimal_pill_rect = bar;
+
+        // Swallow clicks anywhere on the floating glass pill so they never bleed into rows below.
         self.hit_regions.push(HitRegion {
             rect: bar,
             action: UiAction::SwallowClick,
         });
 
-        r.fill_rounded_rect(
+        let is_light = Theme::is_light();
+        let style = self.surface_style();
+        let pill_tint = if is_light {
+            Color::rgba(255, 255, 255, 0.78)
+        } else {
+            Color::rgba(14, 16, 24, 0.44)
+        };
+        let pill_rim = Theme::glass_rim_light();
+        r.draw_liquid_glass(
             bar,
-            15.0,
-            if Theme::is_light() {
-                Color::rgba(255, 255, 255, 0.94)
-            } else {
-                Color::rgba(32, 31, 38, 0.94)
-            },
+            bar_rad,
+            24.0,
+            pill_tint,
+            pill_rim,
+            style == UiSurfaceStyle::Solid,
         );
-        r.stroke_rounded_rect(bar, 15.0, Theme::glass_rim_subtle(), 1.0);
 
-        let cy = bar.y + (bar_h - 6.0) * 0.5;
-        let art_rect = RectF::new(bar.x + 8.0, cy - 17.5, 35.0, 35.0);
+        let pill_hov = bar.contains(self.mouse_pos.0, self.mouse_pos.1);
+        r.draw_surface_hover_border_highlight(bar, bar_rad, pill_hov, false, self.mouse_pos);
+
+        if style != UiSurfaceStyle::Solid {
+            // Subtle cylindrical top inner specular highlight + crisp 1px outer optical rim.
+            let inner = bar.inset(1.0, 1.0);
+            if inner.w > 4.0 && inner.h > 4.0 {
+                let top_gleam = if is_light {
+                    Color::rgba(255, 255, 255, 0.30)
+                } else {
+                    Color::rgba(255, 255, 255, 0.09)
+                };
+                r.fill_linear_gradient_rect(
+                    inner,
+                    (bar_rad - 1.0).max(0.0),
+                    inner.x,
+                    inner.y,
+                    inner.x,
+                    inner.y + inner.h * 0.34,
+                    top_gleam,
+                    Color::rgba(255, 255, 255, 0.0),
+                );
+            }
+            let outer_rim = if is_light {
+                Color::rgba(15, 23, 42, 0.14)
+            } else {
+                Color::rgba(255, 255, 255, 0.28)
+            };
+            r.stroke_rounded_rect(bar, bar_rad, outer_rim, 1.0);
+        }
+
+        // Left circular album cover concentrically nested inside the left pill curve (`pad = 7 DIP`).
+        let art_sz = MINIMAL_PILL_ART_SIZE;
+        let art_rad = art_sz * 0.5;
+        let concentric_pad = (bar.h - art_sz) * 0.5;
+        let art_rect = RectF::new(bar.x + concentric_pad, bar.y + concentric_pad, art_sz, art_sz);
         if let Some(ref u) = self.smtc.artwork_url.clone() {
             self.request_artwork_sized(r, u, false, 160);
         }
@@ -2814,121 +2980,210 @@ impl AppUi {
             .smtc
             .artwork_url
             .as_deref()
-            .map(|u| r.draw_rounded_artwork(u, false, art_rect, 7.0, 1.0))
+            .map(|u| r.draw_rounded_artwork(u, false, art_rect, art_rad, 1.0))
             .unwrap_or(false);
         if !drew_cov {
-            r.fill_rounded_rect(art_rect, 7.0, Theme::control_fill());
-            r.draw_icon(SfIcon::MusicNote, art_rect.inset(9.0, 9.0), Theme::text_muted());
-        }
-
-        // Right compact transport cluster (`Play/Pause` + `Next`)
-        let next_r = RectF::new(bar.right() - 28.0, cy - 12.0, 24.0, 24.0);
-        let play_r = RectF::new(next_r.x - 30.0, cy - 14.0, 28.0, 28.0);
-        let is_playing = self.smtc.status == "Playing";
-
-        let play_hov = play_r.contains(self.mouse_pos.0, self.mouse_pos.1);
-        if play_hov {
-            r.fill_rounded_rect(play_r, 14.0, Theme::control_fill());
-        }
-        if self.playback_loading {
-            r.draw_loading_spinner(play_r.center_x(), play_r.center_y(), 9.0, self.spinner_phase, Theme::text_primary());
-        } else {
+            let ph_bg = if style == UiSurfaceStyle::Solid {
+                Theme::control_fill()
+            } else if is_light {
+                Color::rgba(15, 23, 42, 0.07)
+            } else {
+                Color::rgba(255, 255, 255, 0.11)
+            };
+            r.fill_circle(art_rect.center_x(), art_rect.center_y(), art_rad, ph_bg);
             r.draw_icon(
-                if is_playing { SfIcon::Pause } else { SfIcon::Play },
-                play_r.inset(6.0, 6.0),
-                Theme::text_primary(),
+                SfIcon::MusicNote,
+                art_rect.inset(10.0, 10.0),
+                if is_light {
+                    Theme::text_muted()
+                } else {
+                    Color::rgba(255, 255, 255, 0.62)
+                },
             );
         }
-        self.hit_regions.push(HitRegion {
-            rect: play_r,
-            action: UiAction::TogglePlayPause,
-        });
+        let art_rim = if is_light {
+            Color::rgba(15, 23, 42, 0.12)
+        } else {
+            Color::rgba(255, 255, 255, 0.18)
+        };
+        r.stroke_circle(
+            art_rect.center_x(),
+            art_rect.center_y(),
+            art_rad - 0.5,
+            art_rim,
+            1.0,
+        );
 
-        let next_hov = next_r.contains(self.mouse_pos.0, self.mouse_pos.1);
-        if next_hov {
-            r.fill_rounded_rect(next_r, 12.0, Theme::control_fill());
+        // Right circular Play/Pause control + crisp clockwise circular playback progress ring,
+        // concentrically inset on the right end of the capsule.
+        let ring_diam = art_sz;
+        let play_r = RectF::new(
+            bar.right() - concentric_pad - ring_diam,
+            bar.y + concentric_pad,
+            ring_diam,
+            ring_diam,
+        );
+        let ring_cx = play_r.center_x();
+        let ring_cy = play_r.center_y();
+        let stroke_w = MINIMAL_PILL_RING_STROKE_W;
+        let ring_radius = ring_diam * 0.5 - stroke_w * 0.5 - 0.5;
+        let is_playing = self.smtc.status == "Playing";
+        let play_hov = play_r.contains(self.mouse_pos.0, self.mouse_pos.1);
+        let play_hov_t = self.eval_hover_alpha(fnv1a_hover_key("min_pill", "play"), play_hov);
+        let play_down = play_hov && self.mouse_down;
+
+        let inner_fill_rad = (ring_radius - stroke_w * 0.5).max(8.0);
+        let inner_fill = if is_light {
+            let base = Color::rgba(15, 23, 42, 0.06);
+            let hov = Color::rgba(15, 23, 42, 0.13);
+            let down = Color::rgba(15, 23, 42, 0.18);
+            if play_down {
+                down
+            } else {
+                base.lerp(hov, play_hov_t)
+            }
+        } else {
+            let base = Color::rgba(0, 0, 0, 0.24);
+            let hov = Color::rgba(255, 255, 255, 0.18);
+            let down = Color::rgba(255, 255, 255, 0.10);
+            if play_down {
+                down
+            } else {
+                base.lerp(hov, play_hov_t)
+            }
+        };
+        r.fill_circle(ring_cx, ring_cy, inner_fill_rad, inner_fill);
+
+        let track_color = if is_light {
+            Color::rgba(15, 23, 42, 0.14 + 0.06 * play_hov_t)
+        } else {
+            Color::rgba(255, 255, 255, 0.18 + 0.08 * play_hov_t)
+        };
+        let active_color = if is_light {
+            Theme::accent()
+        } else {
+            Color::rgba(255, 255, 255, 0.96)
+        };
+        if self.playback_loading {
+            r.draw_circular_loading_ring(
+                ring_cx,
+                ring_cy,
+                ring_radius,
+                stroke_w,
+                self.spinner_phase,
+                self.settings.reduce_motion,
+                track_color,
+                active_color,
+            );
+        } else {
+            let progress = if self.smtc.duration_sec > 0.5 && !self.smtc.title.trim().is_empty() {
+                (self.smtc.position_sec / self.smtc.duration_sec).clamp(0.0, 1.0) as f32
+            } else {
+                0.0
+            };
+            r.draw_circular_progress_ring(
+                ring_cx,
+                ring_cy,
+                ring_radius,
+                stroke_w,
+                progress,
+                track_color,
+                active_color,
+            );
         }
-        r.draw_icon(SfIcon::Next, next_r.inset(5.5, 5.5), Theme::text_primary());
-        self.hit_regions.push(HitRegion {
-            rect: next_r,
-            action: UiAction::NextTrack,
-        });
 
-        // Middle marquee track title + artist
-        let meta_x = art_rect.right() + 8.0;
-        let meta_w = (play_r.x - meta_x - 4.0).max(40.0);
-        let title_str = if self.smtc.title.is_empty() {
+        let icon_color = if is_light {
+            Theme::text_primary()
+        } else {
+            Color::rgba(255, 255, 255, 0.96)
+        };
+        let icon_alpha = if self.playback_loading { 0.55 } else { 1.0 };
+        r.draw_icon(
+            if is_playing {
+                SfIcon::Pause
+            } else {
+                SfIcon::Play
+            },
+            play_r.inset(11.0, 11.0),
+            icon_color.with_alpha(icon_color.a * icon_alpha),
+        );
+
+        // Center two-line metadata: bold track title + active live synced lyric (or artist/idle fallback).
+        let meta_x = art_rect.right() + 9.0;
+        let meta_w = (play_r.x - meta_x - 8.0).max(40.0);
+        let title_str = if self.smtc.title.trim().is_empty() {
             self.settings.playback_backend.display_name().to_string()
         } else {
             self.smtc.title.clone()
         };
-        let sub_str = if self.smtc.artist.is_empty() {
-            "选择任意歌曲即可开始播放"
-        } else {
-            self.smtc.artist.as_str()
-        };
+        let (sub_str, is_live_lyric) = resolve_minimal_pill_subtitle(
+            self.current_lyrics.as_ref(),
+            self.smtc.position_sec,
+            self.lyrics_view.sync_offset_sec,
+            &self.smtc.title,
+            &self.smtc.artist,
+        );
         if self.mini_marquee_title_key != title_str {
             self.mini_marquee_title_key = title_str.clone();
             self.mini_marquee_start = Instant::now();
         }
-        let title_rect = RectF::new(meta_x, bar.y + 8.0, meta_w, 17.0);
-        self.mini_marquee_text_w = r.measure_single_line_text_width(&title_str, 12.4, 600);
+        let title_rect = RectF::new(meta_x, bar.y + 9.5, meta_w, 18.0);
+        self.mini_marquee_text_w = r.measure_single_line_text_width(&title_str, 13.0, 600);
         self.mini_marquee_box_w = title_rect.w;
         let marquee_elapsed = self.mini_marquee_start.elapsed().as_secs_f32();
+        let title_color = if is_light {
+            Theme::text_primary()
+        } else {
+            Color::rgba(255, 255, 255, 0.96)
+        };
         let _ = r.draw_marquee_text(
             &title_str,
             title_rect,
-            12.4,
+            13.0,
             600,
-            Theme::text_primary(),
+            title_color,
             true,
             marquee_elapsed,
             self.settings.reduce_motion,
         );
+
+        let sub_color = if is_light {
+            if is_live_lyric {
+                Theme::text_primary().with_alpha(0.76)
+            } else {
+                Theme::text_secondary()
+            }
+        } else if is_live_lyric {
+            Color::rgba(255, 255, 255, 0.80)
+        } else {
+            Color::rgba(255, 255, 255, 0.66)
+        };
         r.draw_text(
-            sub_str,
-            RectF::new(meta_x, bar.y + 24.5, meta_w, 15.0),
-            10.6,
+            &sub_str,
+            RectF::new(meta_x, bar.y + 28.0, meta_w, 16.0),
+            11.0,
             400,
-            Theme::text_secondary(),
+            sub_color,
             TextAlign::Left,
             true,
             false,
         );
 
-        // Clicking cover/metadata restores full window and opens immersive Lyrics view!
+        // Clicking cover/metadata restores full window and opens immersive Lyrics view;
+        // clicking the circular Play/Pause ring toggles playback (pushed last to win hit-tests).
         self.hit_regions.push(HitRegion {
-            rect: RectF::new(art_rect.x, bar.y + 4.0, (play_r.x - art_rect.x - 4.0).max(40.0), bar_h - 14.0),
+            rect: RectF::new(
+                bar.x + 2.0,
+                bar.y + 2.0,
+                (play_r.x - bar.x - 4.0).max(40.0),
+                bar.h - 4.0,
+            ),
             action: UiAction::ExitMinimalModeAndOpenLyrics,
         });
-
-        // Sleek bottom progress hairline with unified loading shimmer & zero-flicker smooth fill
-        let pb = RectF::new(bar.x + 12.0, bar.bottom() - 5.5, (bar.w - 24.0).max(20.0), 2.5);
-        let pb_track_col = if Theme::is_light() {
-            Color::rgba(0, 0, 0, 0.12)
-        } else {
-            crate::lyrics_view::PROGRESS_TRACK_BG_COLOR
-        };
-        r.fill_rounded_rect(pb, 1.25, pb_track_col);
-        if self.playback_loading {
-            let (seg_r, seg_a) = crate::lyrics_view::eval_loading_progress_segment(
-                pb,
-                self.spinner_phase,
-                self.settings.reduce_motion,
-            );
-            r.fill_rounded_rect(seg_r, pb.h * 0.5, Theme::ink(seg_a));
-        } else if self.smtc.duration_sec > 0.5 {
-            let frac = (self.smtc.position_sec / self.smtc.duration_sec).clamp(0.0, 1.0) as f32;
-            crate::lyrics_view::draw_smooth_progress_fill(r, pb, frac, Theme::accent());
-            let seek_hit = RectF::new(pb.x, pb.y - 5.0, pb.w, 11.0);
-            if seek_hit.contains(self.mouse_pos.0, self.mouse_pos.1) {
-                let ratio = ((self.mouse_pos.0 - pb.x) / pb.w).clamp(0.0, 1.0) as f64;
-                self.hit_regions.push(HitRegion {
-                    rect: seek_hit,
-                    action: UiAction::SeekRatio(ratio),
-                });
-            }
-        }
+        self.hit_regions.push(HitRegion {
+            rect: play_r,
+            action: UiAction::TogglePlayPause,
+        });
     }
 
     #[allow(clippy::too_many_arguments)]

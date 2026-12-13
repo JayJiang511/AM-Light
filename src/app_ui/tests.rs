@@ -14404,3 +14404,457 @@ fn scroll_loading_az_offscreen_d2d_visual_proof_zero_errors() {
     drop(renderer);
     destroy_offscreen_test_window(hwnd, com_init);
 }
+
+#[test]
+fn minimal_pill_active_synced_lyric_lookup_and_fallbacks() {
+    use crate::lyrics::{LyricLine, ParsedLyrics};
+
+    let make_line = |start_sec: f64, end_sec: f64, text: &str| LyricLine {
+        start_sec,
+        end_sec,
+        text: text.to_string(),
+        ..LyricLine::default()
+    };
+
+    let synced = ParsedLyrics {
+        source_name: "AMLL".to_string(),
+        is_syllable_synced: true,
+        lines: vec![
+            make_line(10.0, 14.5, "Hold me hold me hold me hold me"),
+            make_line(14.5, 19.0, "   "),
+            make_line(19.0, 24.0, "Three strikes and\nyou're out"),
+        ],
+        songwriters: Vec::new(),
+        source_lang: Some("en".to_string()),
+    };
+
+    // 1. Mid-line active synced lyric
+    assert_eq!(
+        sidebar::resolve_minimal_pill_subtitle(
+            Some(&synced),
+            12.4,
+            0.0,
+            "3 Strikes(三振出局)",
+            "Terror Jr",
+        ),
+        ("Hold me hold me hold me hold me".to_string(), true)
+    );
+
+    // 2. Sync offset shifts effective time across line boundary
+    assert_eq!(
+        sidebar::resolve_minimal_pill_subtitle(
+            Some(&synced),
+            9.6,
+            0.5,
+            "3 Strikes(三振出局)",
+            "Terror Jr",
+        ),
+        ("Hold me hold me hold me hold me".to_string(), true)
+    );
+
+    // 3. Multi-line lyric text is normalized to single line
+    assert_eq!(
+        sidebar::resolve_minimal_pill_subtitle(
+            Some(&synced),
+            20.0,
+            0.0,
+            "3 Strikes(三振出局)",
+            "Terror Jr",
+        ),
+        ("Three strikes and you're out".to_string(), true)
+    );
+
+    // 4. Before first lyric line -> smooth fallback to artist
+    assert_eq!(
+        sidebar::resolve_minimal_pill_subtitle(
+            Some(&synced),
+            4.2,
+            0.0,
+            "3 Strikes(三振出局)",
+            "Terror Jr",
+        ),
+        ("Terror Jr".to_string(), false)
+    );
+
+    // 5. Explicit empty interlude marker -> fallback to artist
+    assert_eq!(
+        sidebar::resolve_minimal_pill_subtitle(
+            Some(&synced),
+            16.0,
+            0.0,
+            "3 Strikes(三振出局)",
+            "Terror Jr",
+        ),
+        ("Terror Jr".to_string(), false)
+    );
+
+    // 6. No lyrics -> artist fallback
+    assert_eq!(
+        sidebar::resolve_minimal_pill_subtitle(None, 30.0, 0.0, "3 Strikes(三振出局)", "Terror Jr"),
+        ("Terror Jr".to_string(), false)
+    );
+
+    // 7. Instrumental lyrics -> artist fallback
+    let inst = ParsedLyrics {
+        source_name: "NetEase".to_string(),
+        is_syllable_synced: false,
+        lines: vec![make_line(0.0, 120.0, "纯音乐，请欣赏")],
+        songwriters: Vec::new(),
+        source_lang: None,
+    };
+    assert_eq!(
+        sidebar::resolve_minimal_pill_subtitle(Some(&inst), 40.0, 0.0, "Summer", "Joe Hisaishi"),
+        ("Joe Hisaishi".to_string(), false)
+    );
+
+    // 8. Non-finite position -> artist fallback
+    assert_eq!(
+        sidebar::resolve_minimal_pill_subtitle(
+            Some(&synced),
+            f64::NAN,
+            0.0,
+            "3 Strikes(三振出局)",
+            "Terror Jr",
+        ),
+        ("Terror Jr".to_string(), false)
+    );
+
+    // 9. Idle (empty title & artist) -> placeholder even if stale lyrics remain attached
+    assert_eq!(
+        sidebar::resolve_minimal_pill_subtitle(Some(&synced), 12.4, 0.0, "", ""),
+        ("选择任意歌曲即可开始播放".to_string(), false)
+    );
+}
+
+#[test]
+fn minimal_mode_glass_pill_real_d2d_proof() {
+    use crate::lyrics::{LyricLine, ParsedLyrics};
+    use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+    use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, WS_EX_TOOLWINDOW, WS_POPUP};
+
+    let prev_light = Theme::is_light();
+    let prev_lang = i18n::active_language();
+    Theme::set_accent_rgb(None);
+
+    let (hwnd, com_init, mut renderer) = {
+        let ci = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
+        let hw = unsafe {
+            CreateWindowExW(
+                WS_EX_TOOLWINDOW,
+                windows::core::w!("STATIC"),
+                windows::core::w!("AMLightMinimalPillProof"),
+                WS_POPUP,
+                0,
+                0,
+                640,
+                640,
+                None,
+                None,
+                None,
+                None,
+            )
+            .expect("create offscreen hwnd for minimal pill proof")
+        };
+        let r = D2DRenderer::new(hw, 640, 640, 2.0).expect("D2DRenderer::new(640, 640, 2.0)");
+        (hw, ci, r)
+    };
+
+    let dump_dir = std::env::var_os("AM_LIGHT_TEST_MINIMAL_PILL_DIR").map(PathBuf::from);
+    if let Some(ref dir) = dump_dir {
+        let _ = std::fs::create_dir_all(dir);
+    }
+
+    for (key, c0, c1, acc) in [
+        ("mp://art/pink", (232, 46, 142), (255, 118, 178), (255, 212, 232)),
+        ("mp://art/ocean", (10, 92, 178), (38, 168, 232), (182, 238, 255)),
+        ("mp://art/amber", (184, 112, 48), (236, 192, 134), (255, 240, 216)),
+        ("mp://art/indigo", (54, 40, 148), (118, 76, 224), (218, 196, 255)),
+        ("mp://art/emerald", (18, 128, 92), (48, 196, 148), (188, 248, 224)),
+    ] {
+        let thumb = make_procedural_artwork_bgra(256, c0, c1, acc);
+        renderer.upload_decoded_artwork(key.to_string(), thumb, false);
+    }
+
+    let mut ui = AppUi::new(0);
+    ui.settings.language = AppLanguage::ZhCn;
+    i18n::set_active_language(AppLanguage::ZhCn);
+    ui.settings.reduce_motion = true;
+    ui.settings.set_surface_style(UiSurfaceStyle::LiquidGlass);
+    ui.settings.playback_backend = PlaybackBackend::AppleMusicNative;
+    ui.settings.visual_render_tier = VisualRenderTier::Balanced;
+    ui.set_minimal_mode(true);
+    ui.lyrics_view.smooth_palette = [
+        Color::rgb(214, 58, 132),
+        Color::rgb(32, 142, 214),
+        Color::rgb(112, 72, 212),
+        Color::rgb(42, 46, 58),
+    ];
+
+    // Populate vivid playlists so scrolling content peeks softly behind the floating glass pill.
+    let make_pl = |id: &str, title: &str, sub: &str, art: &str| MediaCardItem {
+        id: id.into(),
+        kind: "library-playlists".into(),
+        title: title.into(),
+        subtitle: sub.into(),
+        description: String::new(),
+        artwork_url: Some(art.into()),
+        badge: None,
+        track_input: None,
+    };
+    ui.sidebar_playlists = vec![
+        make_pl("pl-1", "Midnight Neon Drive", "24 首歌曲", "mp://art/ocean"),
+        make_pl("pl-2", "Sunset Warmth", "18 首歌曲", "mp://art/amber"),
+        make_pl("pl-3", "Bop City Essentials", "36 首歌曲", "mp://art/pink"),
+        make_pl("pl-4", "Electric Blue Horizon", "15 首歌曲", "mp://art/ocean"),
+        make_pl("pl-5", "Velvet Synthwave", "29 首歌曲", "mp://art/indigo"),
+        make_pl("pl-6", "Emerald Chill", "21 首歌曲", "mp://art/emerald"),
+        make_pl("pl-7", "Late Night Focus", "42 首歌曲", "mp://art/amber"),
+    ];
+
+    ui.smtc.title = "3 Strikes(三振出局)".to_string();
+    ui.smtc.artist = "Terror Jr".to_string();
+    ui.smtc.album = "Bop City".to_string();
+    ui.smtc.artwork_url = Some("mp://art/pink".to_string());
+    ui.smtc.status = "Playing".to_string();
+    ui.smtc.duration_sec = 200.0;
+    ui.smtc.position_sec = 124.0; // 62% circular progress ring
+    ui.playhead_anchor_sec = 124.0;
+    ui.playhead_anchor_inst = Instant::now();
+    ui.smtc_anchor_calibrated = true;
+    ui.current_lyrics = Some(ParsedLyrics {
+        source_name: "AMLL".to_string(),
+        is_syllable_synced: true,
+        lines: vec![
+            LyricLine {
+                start_sec: 120.0,
+                end_sec: 128.0,
+                text: "Hold me hold me hold me hold me".to_string(),
+                ..LyricLine::default()
+            },
+            LyricLine {
+                start_sec: 128.0,
+                end_sec: 135.0,
+                text: "Three strikes and you're out".to_string(),
+                ..LyricLine::default()
+            },
+        ],
+        songwriters: Vec::new(),
+        source_lang: Some("en".to_string()),
+    });
+
+    let clear_banner = |ui: &mut AppUi| {
+        ui.banner_text = None;
+        ui.closing_banner_toast = None;
+        ui.banner_toast_spring.snap(0.0);
+    };
+
+    // 1. Dark Mode (320x320 DIP @ 2x) — Playing with live synced lyric + 62% progress ring
+    ui.execute_action(UiAction::SetThemeMode(AppThemeMode::Dark));
+    clear_banner(&mut ui);
+    for _ in 0..4 {
+        ui.playhead_anchor_inst = Instant::now();
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+    }
+    assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+    assert!(
+        ui.smtc.position_sec >= 123.5 && ui.smtc.position_sec <= 125.0,
+        "live playhead must hold near 124.0s (62%), got {}",
+        ui.smtc.position_sec
+    );
+    assert_eq!(
+        sidebar::resolve_minimal_pill_subtitle(
+            ui.current_lyrics.as_ref(),
+            ui.smtc.position_sec,
+            ui.lyrics_view.sync_offset_sec,
+            &ui.smtc.title,
+            &ui.smtc.artist,
+        ),
+        ("Hold me hold me hold me hold me".to_string(), true)
+    );
+    // Resting pill silhouette must NOT expose legacy NextTrack or SeekRatio hit regions.
+    assert!(
+        !ui.hit_regions
+            .iter()
+            .any(|hr| matches!(hr.action, UiAction::NextTrack | UiAction::SeekRatio(_))),
+        "resting Minimal Mode glass pill must not expose legacy Next or linear Seek hit regions"
+    );
+    // Hit-test verification: Play/Pause ring wins over underlying list rows; cover/text opens lyrics.
+    let pill = ui.minimal_pill_rect;
+    assert!((pill.h - sidebar::MINIMAL_PILL_HEIGHT).abs() < 0.1);
+    let pad = (pill.h - sidebar::MINIMAL_PILL_ART_SIZE) * 0.5;
+    let play_cx = pill.right() - pad - sidebar::MINIMAL_PILL_ART_SIZE * 0.5;
+    let play_cy = pill.center_y();
+    let ring_r = sidebar::MINIMAL_PILL_ART_SIZE * 0.5 - sidebar::MINIMAL_PILL_RING_STROKE_W * 0.5 - 0.5;
+    // Pixel proof: 62% clockwise arc in Dark Mode must light up 12 & 3 o'clock bright white while
+    // 9 o'clock stays on the subtle translucent track ring.
+    {
+        let (pw, _ph, bgra) = renderer.readback_backbuffer_bgra().expect("readback dark pill");
+        let luma_dip = |dx: f32, dy: f32| -> u8 {
+            let px = (dx * 2.0).round() as u32;
+            let py = (dy * 2.0).round() as u32;
+            let i = ((py * pw + px) * 4) as usize;
+            bgra[i + 2]
+        };
+        let top_l = luma_dip(play_cx, play_cy - ring_r);
+        let right_l = luma_dip(play_cx + ring_r, play_cy);
+        let left_l = luma_dip(play_cx - ring_r, play_cy);
+        assert!(
+            top_l > 195 && right_l > 195,
+            "62% progress ring must render bright white active arc at 12 & 3 o'clock (top={top_l}, right={right_l})"
+        );
+        assert!(
+            left_l < 130,
+            "62% progress ring must keep 9 o'clock on dimmed track (left={left_l})"
+        );
+    }
+    let hit_play = ui
+        .hit_regions
+        .iter()
+        .rev()
+        .find(|hr| hr.rect.contains(play_cx, play_cy))
+        .map(|hr| hr.action.clone());
+    assert!(
+        matches!(hit_play, Some(UiAction::TogglePlayPause)),
+        "clicking circular Play/Pause ring must hit TogglePlayPause, got {hit_play:?}"
+    );
+    let hit_meta = ui
+        .hit_regions
+        .iter()
+        .rev()
+        .find(|hr| hr.rect.contains(pill.x + pad + 20.0, pill.center_y()))
+        .map(|hr| hr.action.clone());
+    assert!(
+        matches!(hit_meta, Some(UiAction::ExitMinimalModeAndOpenLyrics)),
+        "clicking circular cover/text must hit ExitMinimalModeAndOpenLyrics, got {hit_meta:?}"
+    );
+    // Corner pixel of pill rect must swallow click rather than bleeding to rows below.
+    let hit_corner = ui
+        .hit_regions
+        .iter()
+        .rev()
+        .find(|hr| hr.rect.contains(pill.x + 1.0, pill.y + 1.0))
+        .map(|hr| hr.action.clone());
+    assert!(
+        matches!(hit_corner, Some(UiAction::SwallowClick)),
+        "pill perimeter must swallow clicks without bleeding through to list rows, got {hit_corner:?}"
+    );
+    if let Some(ref dir) = dump_dir {
+        renderer
+            .save_backbuffer_to_png(&dir.join("01_minimal_pill_dark_playing_lyrics.png"))
+            .expect("save dark playing 320x320 proof");
+    }
+
+    // 2. Light Mode (320x320 DIP @ 2x) — Playing with live synced lyric + 62% progress ring
+    ui.execute_action(UiAction::SetThemeMode(AppThemeMode::Light));
+    clear_banner(&mut ui);
+    for _ in 0..4 {
+        ui.playhead_anchor_inst = Instant::now();
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+    }
+    assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+    if let Some(ref dir) = dump_dir {
+        renderer
+            .save_backbuffer_to_png(&dir.join("02_minimal_pill_light_playing_lyrics.png"))
+            .expect("save light playing 320x320 proof");
+    }
+
+    // 3. Standard 264x264 DIP @ 2x (`528x528 px`) — Playing, Paused, Loading, Idle, Frosted, Solid
+    renderer.resize(528, 528, 2.0);
+    ui.execute_action(UiAction::SetThemeMode(AppThemeMode::Dark));
+    clear_banner(&mut ui);
+    for _ in 0..4 {
+        ui.playhead_anchor_inst = Instant::now();
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+    }
+    assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+    if let Some(ref dir) = dump_dir {
+        renderer
+            .save_backbuffer_to_png(&dir.join("04_minimal_pill_264_dark_playing.png"))
+            .expect("save dark playing 264x264 proof");
+    }
+
+    // Right-click opens compact MinimalNowPlaying context menu (Next / Prev / Open Lyrics / Exit)
+    let pill_264 = ui.minimal_pill_rect;
+    assert!(ui.on_right_click(pill_264.center_x(), pill_264.center_y()));
+    assert!(matches!(
+        ui.context_menu.as_ref().map(|c| &c.target),
+        Some(ContextMenuTarget::MinimalNowPlaying)
+    ));
+    for _ in 0..4 {
+        ui.playhead_anchor_inst = Instant::now();
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+    }
+    assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+    if let Some(ref dir) = dump_dir {
+        renderer
+            .save_backbuffer_to_png(&dir.join("06_minimal_pill_264_context_menu.png"))
+            .expect("save context menu 264x264 proof");
+    }
+    assert!(ui
+        .hit_regions
+        .iter()
+        .any(|hr| matches!(hr.action, UiAction::NextTrack)));
+    assert!(ui
+        .hit_regions
+        .iter()
+        .any(|hr| matches!(hr.action, UiAction::PrevTrack)));
+    assert!(ui
+        .hit_regions
+        .iter()
+        .any(|hr| matches!(hr.action, UiAction::ExitMinimalModeAndOpenLyrics)));
+    assert!(ui
+        .hit_regions
+        .iter()
+        .any(|hr| matches!(hr.action, UiAction::ToggleMinimalMode)));
+    // Second right-click toggles it closed cleanly
+    assert!(ui.on_right_click(pill_264.center_x(), pill_264.center_y()));
+    assert!(ui.context_menu.is_none());
+
+    // Paused state + Loading state + FrostedGlass & Solid surface styles
+    ui.smtc.status = "Paused".to_string();
+    for style in [
+        UiSurfaceStyle::LiquidGlass,
+        UiSurfaceStyle::FrostedGlass,
+        UiSurfaceStyle::Solid,
+    ] {
+        ui.settings.set_surface_style(style);
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+        assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+    }
+    ui.settings.set_surface_style(UiSurfaceStyle::LiquidGlass);
+    ui.playback_loading = true;
+    ui.spinner_phase = 0.25;
+    for _ in 0..3 {
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+    }
+    assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+    if let Some(ref dir) = dump_dir {
+        renderer
+            .save_backbuffer_to_png(&dir.join("05_minimal_pill_264_dark_loading.png"))
+            .expect("save dark loading 264x264 proof");
+    }
+
+    // Idle state (264x264 DIP @ 2x) -> Play glyph, circular MusicNote fallback, idle prompt
+    ui.playback_loading = false;
+    ui.smtc.title.clear();
+    ui.smtc.artist.clear();
+    ui.smtc.album.clear();
+    ui.smtc.artwork_url = None;
+    ui.smtc.status = "Paused".to_string();
+    ui.smtc.position_sec = 0.0;
+    ui.smtc.duration_sec = 0.0;
+    for _ in 0..4 {
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+    }
+    assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+    if let Some(ref dir) = dump_dir {
+        renderer
+            .save_backbuffer_to_png(&dir.join("03_minimal_pill_dark_paused_idle.png"))
+            .expect("save dark paused/idle 264x264 proof");
+    }
+
+    Theme::set_light_mode(prev_light);
+    i18n::set_active_language(prev_lang);
+    drop(renderer);
+    destroy_offscreen_test_window(hwnd, com_init);
+}

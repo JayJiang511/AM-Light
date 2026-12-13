@@ -1728,6 +1728,33 @@ impl AppUi {
                     });
                 }
             }
+            ContextMenuTarget::MinimalNowPlaying => {
+                items.push(CtxMenuItem::Action {
+                    label: "下一首".to_string(),
+                    action: UiAction::NextTrack,
+                    accent: false,
+                    toggle_state: None,
+                });
+                items.push(CtxMenuItem::Action {
+                    label: "上一首".to_string(),
+                    action: UiAction::PrevTrack,
+                    accent: false,
+                    toggle_state: None,
+                });
+                items.push(CtxMenuItem::Divider);
+                items.push(CtxMenuItem::Action {
+                    label: "打开歌词".to_string(),
+                    action: UiAction::ExitMinimalModeAndOpenLyrics,
+                    accent: false,
+                    toggle_state: None,
+                });
+                items.push(CtxMenuItem::Action {
+                    label: "退出极简模式".to_string(),
+                    action: UiAction::ToggleMinimalMode,
+                    accent: false,
+                    toggle_state: None,
+                });
+            }
         }
 
         let pls_shown: Vec<MediaCardItem> =
@@ -1755,8 +1782,15 @@ impl AppUi {
             0.0
         };
 
-        let menu_w = (if wide_menu { 286.0f32 } else { 246.0f32 })
-            .min((win_rect.w - 24.0).max(180.0))
+        let base_menu_w = if matches!(cm.target, ContextMenuTarget::MinimalNowPlaying) {
+            196.0f32
+        } else if wide_menu {
+            286.0f32
+        } else {
+            246.0f32
+        };
+        let menu_w = base_menu_w
+            .min((win_rect.w - 24.0).max(168.0))
             .min(win_rect.w.max(120.0));
         let row_h = if is_now_playing { 33.0f32 } else { 34.0f32 };
         let info_h = 26.0f32;

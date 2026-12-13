@@ -276,6 +276,7 @@ pub struct AppUi {
     pub minimal_scroll_vel_y: f32,
     pub minimal_max_scroll_y: f32,
     pub minimal_list_rect: RectF,
+    pub minimal_pill_rect: RectF,
 
     // Search & Input
     pub search_focused: bool,

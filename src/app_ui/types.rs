@@ -87,6 +87,7 @@ pub enum ContextMenuTarget {
         card: MediaCardItem,
     },
     NowPlaying,
+    MinimalNowPlaying,
 }
 
 #[derive(Clone, Debug)]
