@@ -16,6 +16,10 @@ pub mod backends;
 #[cfg(feature = "full-app")]
 pub mod bilibili_api;
 #[cfg(feature = "full-app")]
+pub mod bili_danmaku;
+#[cfg(all(feature = "full-app", target_os = "windows"))]
+pub mod bili_video;
+#[cfg(feature = "full-app")]
 pub mod binaural_dsp;
 #[cfg(feature = "full-app")]
 pub mod bplist;

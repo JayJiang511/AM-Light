@@ -1,4 +1,4 @@
-//! Song Comments modal (NetEase / QQ Music / Kugou) opened from the Lyrics page.
+//! Song Comments modal (NetEase / QQ Music / Kugou / Bilibili) opened from the Lyrics & Video overlays.
 //!
 //! [`CommentsModalState`] is a pure reducer: every user action returns at most one
 //! [`CommentsFetchRequest`] tagged with a request epoch. Results are cached per
@@ -280,6 +280,7 @@ impl CommentsModalState {
                 resolved_song_id: self.resolved_ids.get(&tp).cloned(),
                 want_other_total,
                 ncm_cookie: None,
+                bili_cookie: None,
             },
         ))
     }
@@ -442,13 +443,21 @@ fn tab_label(tab: CommentSortTab, total: Option<u64>) -> String {
 // ============================================================================
 
 impl AppUi {
+    fn effective_comments_backend(&self) -> PlaybackBackend {
+        if self.is_playing_bilibili_track() {
+            PlaybackBackend::Bilibili
+        } else {
+            self.effective_playing_backend()
+        }
+    }
+
     fn now_playing_comment_query(&self) -> CommentTrackQuery {
         CommentTrackQuery::from_now_playing(
             &self.smtc.title,
             &self.smtc.artist,
             self.smtc.duration_sec,
             self.smtc.adam_id.as_deref(),
-            self.effective_playing_backend(),
+            self.effective_comments_backend(),
         )
     }
 
@@ -459,7 +468,7 @@ impl AppUi {
             return;
         }
         self.context_menu = None;
-        let platform = comments::default_platform_for_backend(self.effective_playing_backend());
+        let platform = comments::default_platform_for_backend(self.effective_comments_backend());
         if let Some(plan) = self.comments_modal.open_for(query, platform) {
             self.dispatch_comments_fetch(plan);
         }
@@ -478,6 +487,8 @@ impl AppUi {
         }
         let cookie = self.settings.netease_cookie.trim();
         req.ncm_cookie = (!cookie.is_empty()).then(|| cookie.to_string());
+        let bili_cookie = self.settings.bili_cookie.trim();
+        req.bili_cookie = (!bili_cookie.is_empty()).then(|| bili_cookie.to_string());
         let track_key = self.comments_modal.track_key.clone();
         let tx = self.tx.clone();
         let hwnd = self.wake_hwnd;

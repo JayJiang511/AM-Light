@@ -1816,6 +1816,159 @@ impl D2DRenderer {
         true
     }
 
+    /// Uploads (or updates in-place via `CopyFromMemory`) a decoded BGRA8 video frame and draws it
+    /// aspect-fit (letterboxed) inside `rect` using continuous-curvature squircle rounding (or crisp
+    /// edges when `radius <= 0.0`). Returns the exact fitted video rectangle on screen.
+    #[cfg(feature = "full-app")]
+    pub fn draw_bgra_video_frame(
+        &mut self,
+        cache_key: &str,
+        width: u32,
+        height: u32,
+        frame_seq: u64,
+        bgra: &std::sync::Arc<Vec<u8>>,
+        rect: RectF,
+        radius: f32,
+        opacity: f32,
+    ) -> Option<RectF> {
+        let a = opacity.clamp(0.0, 1.0);
+        if a <= 0.005 || rect.w <= 1.0 || rect.h <= 1.0 || width == 0 || height == 0 {
+            return None;
+        }
+        let need_bytes = (width as usize)
+            .saturating_mul(height as usize)
+            .saturating_mul(4);
+        if bgra.len() < need_bytes {
+            return None;
+        }
+
+        self.motion_lru_clock = self.motion_lru_clock.wrapping_add(1);
+        let touch_stamp = self.motion_lru_clock;
+
+        let need_recreate = self
+            .motion_textures
+            .get(cache_key)
+            .map(|entry| match entry.cpu_surface {
+                Some((_, _, w, h)) => w != width || h != height,
+                None => true,
+            })
+            .unwrap_or(true);
+
+        if need_recreate {
+            self.evict_motion_textures_if_full(cache_key);
+            unsafe {
+                let props = D2D1_BITMAP_PROPERTIES1 {
+                    pixelFormat: D2D1_PIXEL_FORMAT {
+                        format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                        alphaMode: D2D1_ALPHA_MODE_IGNORE,
+                    },
+                    dpiX: 96.0,
+                    dpiY: 96.0,
+                    bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
+                    colorContext: std::mem::ManuallyDrop::new(None),
+                };
+                let Ok(bmp) = self.dc.CreateBitmap(
+                    D2D_SIZE_U { width, height },
+                    Some(bgra.as_ptr() as *const c_void),
+                    width * 4,
+                    &props,
+                ) else {
+                    return None;
+                };
+                let b_props = D2D1_BITMAP_BRUSH_PROPERTIES1 {
+                    extendModeX: D2D1_EXTEND_MODE_CLAMP,
+                    extendModeY: D2D1_EXTEND_MODE_CLAMP,
+                    interpolationMode: D2D1_INTERPOLATION_MODE_LINEAR,
+                };
+                let Ok(bbrush) = self.dc.CreateBitmapBrush(&bmp, Some(&b_props), None) else {
+                    return None;
+                };
+                self.motion_textures.insert(
+                    cache_key.to_string(),
+                    MotionTextureEntry {
+                        dxgi_slots: [None, None],
+                        dxgi_next_replace: 0,
+                        active_dxgi_slot: None,
+                        cpu_surface: Some((bmp, bbrush, width, height)),
+                        cached_seq: frame_seq,
+                        last_used_frame: touch_stamp,
+                        last_bgra_arc: Some(std::sync::Arc::clone(bgra)),
+                    },
+                );
+            }
+        } else if let Some(entry) = self.motion_textures.get_mut(cache_key) {
+            entry.last_used_frame = touch_stamp;
+            let bgra_changed = !entry
+                .last_bgra_arc
+                .as_ref()
+                .is_some_and(|prev| std::sync::Arc::ptr_eq(prev, bgra));
+            if entry.cached_seq != frame_seq || bgra_changed {
+                if let Some((ref bmp, _, _, _)) = entry.cpu_surface {
+                    unsafe {
+                        let dst_u = D2D_RECT_U {
+                            left: 0,
+                            top: 0,
+                            right: width,
+                            bottom: height,
+                        };
+                        let _ = bmp.CopyFromMemory(
+                            Some(&dst_u),
+                            bgra.as_ptr() as *const c_void,
+                            width * 4,
+                        );
+                    }
+                }
+                entry.cached_seq = frame_seq;
+                entry.last_bgra_arc = Some(std::sync::Arc::clone(bgra));
+            }
+        }
+
+        let Some(entry) = self.motion_textures.get(cache_key) else {
+            return None;
+        };
+        let Some((_, ref brush, fw_u, fh_u)) = entry.cpu_surface else {
+            return None;
+        };
+        let fw = (fw_u as f32).max(1.0);
+        let fh = (fh_u as f32).max(1.0);
+        let scale = (rect.w / fw).min(rect.h / fh);
+        let draw_w = fw * scale;
+        let draw_h = fh * scale;
+        let tx = rect.x + (rect.w - draw_w) * 0.5;
+        let ty = rect.y + (rect.h - draw_h) * 0.5;
+        let fit_rect = RectF::new(tx, ty, draw_w, draw_h);
+
+        unsafe {
+            brush.SetOpacity(a);
+            brush.SetTransform(&Matrix3x2 {
+                M11: scale,
+                M12: 0.0,
+                M21: 0.0,
+                M22: scale,
+                M31: tx,
+                M32: ty,
+            });
+            if radius > 0.5 {
+                self.fill_continuous_rounded_rect_with_brush(fit_rect, radius, brush);
+            } else {
+                let d2d_r = D2D_RECT_F {
+                    left: fit_rect.x,
+                    top: fit_rect.y,
+                    right: fit_rect.right(),
+                    bottom: fit_rect.bottom(),
+                };
+                self.dc.FillRectangle(&d2d_r, brush);
+            }
+        }
+        Some(fit_rect)
+    }
+
+    /// Immediately releases a cached BGRA video frame GPU bitmap to reclaim VRAM on stage close.
+    #[cfg(feature = "full-app")]
+    pub fn release_video_frame_texture(&mut self, cache_key: &str) {
+        self.invalidate_motion_texture(cache_key);
+    }
+
     /// Real-time audio-reactive vertical equalizer bars (unified 5-bar symmetric style)
     /// for playing track covers and left sidebar `可视化` icon. Settles cleanly when silent/paused!
     pub fn draw_live_equalizer_bars(

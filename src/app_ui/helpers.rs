@@ -2117,48 +2117,70 @@ pub(in crate::app_ui) fn build_local_radio_shelf(tracks: &[AgentTrackInput]) -> 
     }
 }
 
-pub(in crate::app_ui) fn build_bili_radio_payload(
+/// Builds the Bilibili Radio page shelves & station cards using each station's OWN resolved
+/// cover URL from `station_covers` (never assigning unrelated shelf/track artwork by index!).
+pub(in crate::app_ui) fn build_bili_radio_payload_with_covers(
     tracks: &[AgentTrackInput],
+    station_covers: &HashMap<String, String>,
 ) -> (Vec<EditorialShelf>, Vec<MediaCardItem>) {
-    let channel_specs: &[(&str, &str, &str)] = &[
-        ("ASMR 助眠", "助眠 ASMR 电台", "轻柔触发音 · 沉浸助眠"),
-        ("白噪音 雨声", "雨声与白噪音", "淅沥雨夜 · 屏蔽干扰"),
-        ("深夜电台 睡前故事", "深夜故事电台", "温柔伴睡 · 治愈人声"),
-        ("纯音乐 学习 专注", "专注学习轻音乐", "Lo-Fi · 钢琴与氛围"),
-        ("壁炉 森林 自然白噪音", "自然与壁炉声", "篝火 · 海浪 · 山林风声"),
-        ("相声 评书 播客", "评书与有声播客", "通勤与睡前长音频"),
-    ];
-    let channel_items: Vec<am_api::EditorialItem> = channel_specs
+    let station_specs: Vec<bilibili_api::BiliRadioStationSpec> = bilibili_api::list_bili_radio_stations()
         .iter()
-        .map(|&(query, title, sub)| am_api::EditorialItem {
-            id: query.to_string(),
-            kind: "bili-channel".to_string(),
-            play_kind: "bili-channel".to_string(),
-            title: title.to_string(),
-            subtitle: sub.to_string(),
-            badge: "电台".to_string(),
-            artwork_url: String::new(),
-            motion_video_url: None,
-            motion_tall_video_url: None,
-            storefront: String::new(),
+        .copied()
+        .filter(|s| !s.is_music || s.id == bilibili_api::BILI_MILLION_STUDIO_ID)
+        .collect();
+
+    let channel_items: Vec<am_api::EditorialItem> = station_specs
+        .iter()
+        .map(|spec| {
+            let cover = station_covers
+                .get(spec.id)
+                .and_then(|u| bilibili_api::normalize_bili_cover_url(Some(u)))
+                .unwrap_or_default();
+            let item_kind = if spec.id == bilibili_api::BILI_MILLION_STUDIO_ID {
+                bilibili_api::BILI_HIRES_KIND
+            } else {
+                "bili-channel"
+            };
+            am_api::EditorialItem {
+                id: spec.id.to_string(),
+                kind: item_kind.to_string(),
+                play_kind: item_kind.to_string(),
+                title: spec.title.to_string(),
+                subtitle: spec.subtitle.to_string(),
+                badge: spec.badge.to_string(),
+                artwork_url: cover,
+                motion_video_url: None,
+                motion_tall_video_url: None,
+                storefront: String::new(),
+            }
         })
         .collect();
-    let cards: Vec<MediaCardItem> = channel_specs
+    let cards: Vec<MediaCardItem> = station_specs
         .iter()
-        .map(|&(query, title, sub)| MediaCardItem {
-            id: query.to_string(),
-            kind: "bili-channel".to_string(),
-            title: title.to_string(),
-            subtitle: sub.to_string(),
-            description: String::new(),
-            artwork_url: None,
-            badge: Some("电台".to_string()),
-            track_input: None,
+        .map(|spec| {
+            let cover = station_covers
+                .get(spec.id)
+                .and_then(|u| bilibili_api::normalize_bili_cover_url(Some(u)));
+            let item_kind = if spec.id == bilibili_api::BILI_MILLION_STUDIO_ID {
+                bilibili_api::BILI_HIRES_KIND
+            } else {
+                "bili-channel"
+            };
+            MediaCardItem {
+                id: spec.id.to_string(),
+                kind: item_kind.to_string(),
+                title: spec.title.to_string(),
+                subtitle: spec.subtitle.to_string(),
+                description: String::new(),
+                artwork_url: cover,
+                badge: Some(spec.badge.to_string()),
+                track_input: None,
+            }
         })
         .collect();
     let mut shelves = vec![EditorialShelf {
-        title: "场景声音电台".to_string(),
-        subtitle: String::new(),
+        title: "百万录音棚与场景声音电台".to_string(),
+        subtitle: "JLRS-jayfm 百万录音棚 · 助眠 ASMR · 白噪音 · 深夜电台".to_string(),
         kind: EditorialShelfKind::RadioStationRow,
         items: channel_items,
     }];

@@ -11,6 +11,8 @@ mod common;
 mod audio_dsp_and_viz;
 #[path = "regression/auth_and_api.rs"]
 mod auth_and_api;
+#[path = "regression/bili_pro_suite.rs"]
+mod bili_pro_suite;
 #[path = "regression/lyrics_regression.rs"]
 mod lyrics_regression;
 #[path = "regression/repo_hygiene_gates.rs"]

@@ -420,6 +420,7 @@ impl AppUi {
                     // P2-7: Immediately fold manual wheel scroll offset & release 3.2s scroll lock on progress click seek.
                     self.lyrics_view.release_user_scroll_for_seek();
                     self.lyrics_view.animator.reset_word_clamps();
+                    self.sync_bili_video_stage_track_and_clock(true);
                     self.control_player("seek", Some(sec));
                 }
             }
@@ -3986,6 +3987,58 @@ impl AppUi {
             }
             UiAction::Comments(act) => {
                 self.handle_comments_modal_action(act);
+            }
+            UiAction::SearchSetPage(target_page) => {
+                let q = if !self.search_completed_query.trim().is_empty() {
+                    self.search_completed_query.clone()
+                } else {
+                    self.search_query.trim().to_string()
+                };
+                if !q.is_empty() {
+                    let max_p = self.search_num_pages.max(1);
+                    let clamped = target_page.clamp(1, max_p);
+                    if clamped != self.search_page {
+                        self.scroll_y = 0.0;
+                        self.scroll_target_y = 0.0;
+                        self.dispatch_search_page(q, clamped, false);
+                    }
+                }
+            }
+            UiAction::SearchPrevPage => {
+                if self.search_page > 1 {
+                    let prev = self.search_page - 1;
+                    self.execute_action(UiAction::SearchSetPage(prev));
+                }
+            }
+            UiAction::SearchNextPage => {
+                if self.search_page < self.search_num_pages.max(1) || self.search_has_more {
+                    let next = self.search_page.saturating_add(1);
+                    self.execute_action(UiAction::SearchSetPage(next));
+                }
+            }
+            UiAction::ToggleBiliVideoStage => {
+                self.toggle_bili_video_stage();
+            }
+            UiAction::OpenBiliVideoStage => {
+                self.open_bili_video_stage();
+            }
+            UiAction::CloseBiliVideoStage => {
+                self.close_bili_video_stage();
+            }
+            UiAction::RetryBiliVideoStage => {
+                self.retry_bili_video_stage();
+            }
+            UiAction::ToggleBiliDanmaku => {
+                self.bili_video_stage.danmaku_enabled = !self.bili_video_stage.danmaku_enabled;
+                self.bili_video_stage.danmaku_config.enabled =
+                    self.bili_video_stage.danmaku_enabled;
+            }
+            UiAction::SwitchBiliVideoToLyrics => {
+                self.close_bili_video_stage();
+                if !self.show_lyrics_overlay {
+                    self.show_lyrics_overlay = true;
+                    self.update_viz_subscription();
+                }
             }
             UiAction::LtCreateRoom => {
                 if self.settings.netease_cookie.trim().is_empty() {

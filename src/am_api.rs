@@ -747,7 +747,11 @@ pub async fn fetch_artwork_bytes_if_current(
         return Err("CANCELLED".to_string());
     }
 
-    let referer = if effective_url.contains("hdslb.com") || effective_url.contains("bilibili.com") {
+    let referer = if effective_url.contains("hdslb.com")
+        || effective_url.contains("bilibili.com")
+        || effective_url.contains("biliimg.com")
+        || effective_url.contains("bilivideo.com")
+    {
         "https://www.bilibili.com".to_string()
     } else if effective_url.contains("126.net") || effective_url.contains("163.com") {
         "https://music.163.com/".to_string()
