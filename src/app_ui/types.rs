@@ -763,6 +763,16 @@ pub enum AsyncMsg {
         track_key: String,
         result: crate::comments::CommentsPageResult,
     },
+    BiliVideoMetaLoaded {
+        epoch: u64,
+        track_id: String,
+        res: Result<crate::bilibili_api::BiliVideoAndDanmakuMeta, String>,
+    },
+    BiliDanmakuLoaded {
+        epoch: u64,
+        cid: u64,
+        res: Result<Vec<crate::bili_danmaku::DanmakuItem>, String>,
+    },
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1404,6 +1414,15 @@ pub enum UiAction {
     CloseListenTogetherModal,
     OpenCommentsModal,
     Comments(CommentsModalAction),
+    SearchSetPage(u32),
+    SearchNextPage,
+    SearchPrevPage,
+    ToggleBiliVideoStage,
+    OpenBiliVideoStage,
+    CloseBiliVideoStage,
+    RetryBiliVideoStage,
+    ToggleBiliDanmaku,
+    SwitchBiliVideoToLyrics,
     LtCreateRoom,
     LtJoinFromClipboard,
     LtJoinInvite {
@@ -1456,6 +1475,11 @@ pub struct SearchCatalogPayload {
     pub albums: Vec<MediaCardItem>,
     pub playlists: Vec<MediaCardItem>,
     pub songs: Vec<AgentTrackInput>,
+    pub page: u32,
+    pub page_size: u32,
+    pub num_pages: u32,
+    pub total_results: u32,
+    pub has_more: bool,
 }
 
 #[derive(Clone, Debug)]

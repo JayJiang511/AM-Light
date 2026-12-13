@@ -3896,14 +3896,27 @@ impl AppUi {
             }
         };
 
+        let is_bili = self.settings.playback_backend == PlaybackBackend::Bilibili;
+        let songs_overview_cap = if is_bili { 16 } else { 5 };
+        let cards_overview_cap = if is_bili { 12 } else { 6 };
+
         if (self.search_filter == 0 || self.search_filter == 1) && !self.search_songs.is_empty() {
             let total_s = self.search_songs.len();
             let cur_f = self.search_filter;
-            draw_section_hdr(r, &mut self.hit_regions, "歌曲", total_s, 5, 1, cur_f, y);
+            draw_section_hdr(
+                r,
+                &mut self.hit_regions,
+                "歌曲",
+                total_s,
+                songs_overview_cap,
+                1,
+                cur_f,
+                y,
+            );
             y += 32.0;
             let s = std::mem::take(&mut self.search_songs);
             let lim = if self.search_filter == 0 {
-                s.len().min(5)
+                s.len().min(songs_overview_cap)
             } else {
                 s.len()
             };
@@ -3931,11 +3944,20 @@ impl AppUi {
         if (self.search_filter == 0 || self.search_filter == 3) && !self.search_albums.is_empty() {
             let total_al = self.search_albums.len();
             let cur_f = self.search_filter;
-            draw_section_hdr(r, &mut self.hit_regions, "专辑", total_al, 6, 3, cur_f, y);
+            draw_section_hdr(
+                r,
+                &mut self.hit_regions,
+                if is_bili { "视频与分 P" } else { "专辑" },
+                total_al,
+                cards_overview_cap,
+                3,
+                cur_f,
+                y,
+            );
             y += 32.0;
             let a = std::mem::take(&mut self.search_albums);
             let lim = if self.search_filter == 0 {
-                a.len().min(6)
+                a.len().min(cards_overview_cap)
             } else {
                 a.len()
             };
@@ -3958,9 +3980,95 @@ impl AppUi {
             };
             y = self.draw_media_card_grid(r, x0, y, w, &p[..lim]);
             self.search_playlists = p;
+            y += 18.0;
+        }
+
+        // Bilibili multi-page search pagination bar (`上一页` / `第 N / M 页 (共 X 条)` / `下一页`)
+        if is_bili && (has_remote || self.search_num_pages > 1) {
+            y = self.draw_bili_search_pagination_bar(r, x0, y + 6.0, w);
         }
 
         y
+    }
+
+    fn draw_bili_search_pagination_bar(
+        &mut self,
+        r: &mut D2DRenderer,
+        x0: f32,
+        y: f32,
+        w: f32,
+    ) -> f32 {
+        let cur_page = self.search_page.max(1);
+        let num_pages = self.search_num_pages.max(cur_page);
+        let total_res = self.search_total_results.max(self.search_songs.len() as u32);
+        let can_prev = !self.search_loading && cur_page > 1;
+        let can_next = !self.search_loading && (cur_page < num_pages || self.search_has_more);
+
+        let bar_h = 44.0f32;
+        let bar = RectF::new(x0, y, w, bar_h);
+        let center_x = bar.center_x();
+        let pill_h = 34.0f32;
+        let pill_y = y + (bar_h - pill_h) * 0.5;
+        let info_txt = format!("第 {cur_page} / {num_pages} 页 (共 {total_res} 条)");
+        let info_w = (r.measure_single_line_text_width(&info_txt, 13.0, 600) + 34.0).clamp(150.0, 260.0);
+        let btn_w = 88.0f32;
+        let gap = 12.0f32;
+
+        let info_r = RectF::new(center_x - info_w * 0.5, pill_y, info_w, pill_h);
+        let prev_r = RectF::new(info_r.x - gap - btn_w, pill_y, btn_w, pill_h);
+        let next_r = RectF::new(info_r.right() + gap, pill_y, btn_w, pill_h);
+
+        // Center page status pill
+        r.fill_rounded_rect(info_r, pill_h * 0.5, Theme::ink(0.065));
+        r.stroke_rounded_rect(info_r, pill_h * 0.5, Theme::ink(0.11), 0.9);
+        r.draw_text(
+            &info_txt,
+            info_r,
+            13.0,
+            600,
+            Theme::text_primary(),
+            TextAlign::Center,
+            true,
+            false,
+        );
+
+        let (mx, my) = self.mouse_pos;
+        for (key, rect, label, enabled, action) in [
+            ("bili_pg_prev", prev_r, "上一页", can_prev, UiAction::SearchPrevPage),
+            ("bili_pg_next", next_r, "下一页", can_next, UiAction::SearchNextPage),
+        ] {
+            let hov = enabled && my >= TOP_BAR_GUARD_H && rect.contains(mx, my);
+            let hov_t = self.eval_hover_alpha(fnv1a_hover_key("srch_pg", key), hov);
+            let bg = if !enabled {
+                Theme::ink(0.035)
+            } else if hov && self.mouse_down {
+                Theme::accent().with_alpha(0.88)
+            } else if hov {
+                Theme::accent().with_alpha(0.18 + 0.14 * hov_t)
+            } else {
+                Theme::ink(0.08)
+            };
+            let border = if enabled && hov {
+                Theme::accent().with_alpha(0.60)
+            } else {
+                Theme::ink(if enabled { 0.14 } else { 0.06 })
+            };
+            let fg = if !enabled {
+                Theme::text_muted()
+            } else if hov && self.mouse_down {
+                Color::rgb(255, 255, 255)
+            } else {
+                Theme::text_primary()
+            };
+            r.fill_rounded_rect(rect, pill_h * 0.5, bg);
+            r.stroke_rounded_rect(rect, pill_h * 0.5, border, 0.9);
+            r.draw_text(label, rect, 13.0, if enabled { 600 } else { 450 }, fg, TextAlign::Center, true, false);
+            if enabled {
+                self.hit_regions.push(HitRegion { rect, action });
+            }
+        }
+
+        y + bar_h + 18.0
     }
 
     pub(in crate::app_ui) fn draw_downloads_page(&mut self, r: &mut D2DRenderer, x0: f32, mut y: f32, w: f32) -> f32 {

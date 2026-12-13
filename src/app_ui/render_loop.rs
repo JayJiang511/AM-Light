@@ -1445,6 +1445,65 @@ impl AppUi {
             }
         }
 
+        if !self.bili_video_stage.open && self.bili_video_stage.pending_release_tex {
+            r.release_video_frame_texture("__bili_video_stage__");
+            self.bili_video_stage.pending_release_tex = false;
+        }
+
+        // Fast path when Bilibili Video + Danmaku Stage overlay is active (skips painting
+        // Home/Library/Lyrics underneath and renders crisp full-frame cinema stage + Danmaku!)
+        if self.bili_video_stage.open {
+            let _video_dark_guard = ScopedDarkTheme::enter();
+            r.set_light_mode(false);
+            self.settled_home_baseline_valid = false;
+            r.release_lyrics_transition_surfaces();
+            self.release_inactive_visualizer_resources(r, false);
+            self.hover_alphas.clear();
+            self.hover_backdrop_bands.clear();
+            self.hit_regions.clear();
+            let vid_plan = DirtyFramePlan::full();
+            self.last_dirty_plan = vid_plan.clone();
+            if !r.begin_draw_dirty(Theme::BG_PRIMARY, &vid_plan) {
+                return;
+            }
+            self.live_ctx_anchor_this_frame = None;
+            self.draw_bili_video_stage(r, win_rect);
+            if self.comments_modal.open {
+                self.draw_comments_modal(r, win_rect);
+            }
+            if let Some((msg, is_err)) = self
+                .banner_text
+                .as_ref()
+                .map(|(m, e, _)| (m.clone(), *e))
+                .or_else(|| {
+                    (self.banner_toast_spring.value > 0.012)
+                        .then(|| self.closing_banner_toast.clone())
+                        .flatten()
+                })
+            {
+                self.draw_banner_toast(r, win_rect, &msg, is_err);
+            }
+            if self.close_prompt_open || self.close_prompt_open_spring.value > 0.012 {
+                self.draw_close_prompt_modal(r, win_rect);
+            }
+            self.has_active_glass_motion = r.has_active_glass_motion();
+            self.sync_window_transition_to_renderer(r);
+            let sync_int = if live_resize_no_vsync {
+                0
+            } else {
+                self.effective_frame_pacing().0
+            };
+            r.end_window_draw_and_present(
+                self.settings.window_corner_radius,
+                flush_window_edges,
+                sync_int,
+            );
+            let render_ms = perf_frame_start.elapsed().as_secs_f32() * 1000.0;
+            self.last_perf_frame_ms = render_ms;
+            perf_policy::report_frame_render_ratio(render_ms, budget_ms);
+            return;
+        }
+
         // Fast path when Lyrics view is fully expanded (`lyr_open_t >= 0.996`)
         // Lyrics Overlay stays intentionally dark & artwork-driven per Apple HIG `dark-mode.md`.
         if lyr_open_t >= 0.996 {
@@ -1497,6 +1556,7 @@ impl AppUi {
                 1.0,
                 lyrics_motion_frame.as_ref(),
             );
+            self.draw_bili_video_lyrics_pill(r, win_rect, 1.0, backdrop_off);
             if self.context_menu.is_some()
                 || (self.closing_context_menu.is_some()
                     && self.context_menu_open_spring.value > 0.012)

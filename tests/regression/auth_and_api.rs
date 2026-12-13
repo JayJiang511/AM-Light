@@ -1107,6 +1107,7 @@ fn test_v0212_am_playlist_pagination_and_fast_search_overhaul() {
             albums: Vec::new(),
             playlists: Vec::new(),
             songs: vec![ui.lib_songs[0].clone()],
+            ..SearchCatalogPayload::default()
         },
     );
     // Add a char then backspace back to "周杰伦" -> instant 0ms cache hit!

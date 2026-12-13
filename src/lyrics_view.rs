@@ -472,7 +472,7 @@ const BR_PILL_H: f32 = BR_PILL_BTN_SZ + BR_PILL_PAD_V * 2.0; // 42.0 DIP
 
 /// Computes the exact bounding rectangle of the bottom-right 4-icon floating glass controls capsule.
 #[inline]
-fn lyrics_br_pill_rect(win_rect: RectF) -> RectF {
+pub(crate) fn lyrics_br_pill_rect(win_rect: RectF) -> RectF {
     RectF::new(
         win_rect.right() - BR_PILL_W - 24.0,
         win_rect.bottom() - BR_PILL_H - 18.0,

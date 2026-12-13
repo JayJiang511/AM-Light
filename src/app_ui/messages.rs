@@ -471,6 +471,10 @@ impl AppUi {
                             self.search_albums = payload.albums;
                             self.search_playlists = payload.playlists;
                             self.search_songs = payload.songs;
+                            self.search_page = payload.page.max(1);
+                            self.search_num_pages = payload.num_pages.max(self.search_page);
+                            self.search_total_results = payload.total_results;
+                            self.search_has_more = payload.has_more;
                             self.search_results_rev = self.search_results_rev.wrapping_add(1);
                         }
                     }
@@ -2869,6 +2873,52 @@ impl AppUi {
                     result,
                 } => {
                     self.comments_modal.ingest(epoch, &track_key, result);
+                }
+                AsyncMsg::BiliVideoMetaLoaded {
+                    epoch,
+                    track_id,
+                    res,
+                } => {
+                    if self.bili_video_stage.open
+                        && epoch == self.bili_video_stage.resolve_epoch
+                        && track_id == self.bili_video_stage.active_track_id
+                    {
+                        match res {
+                            Ok(meta) => {
+                                self.bili_video_stage.active_bvid = meta.bvid.clone();
+                                self.bili_video_stage.active_cid = meta.cid;
+                                let is_playing =
+                                    self.smtc.status == "Playing" && !self.playback_loading;
+                                self.bili_video_engine.start_stream(
+                                    &self.rt,
+                                    meta,
+                                    self.smtc.position_sec,
+                                    is_playing,
+                                );
+                            }
+                            Err(err) => {
+                                self.bili_video_stage.danmaku_loading = false;
+                                self.bili_video_engine.mark_unavailable(err);
+                            }
+                        }
+                    }
+                }
+                AsyncMsg::BiliDanmakuLoaded { epoch, cid, res } => {
+                    if epoch == self.bili_video_stage.resolve_epoch
+                        && (self.bili_video_stage.active_cid == 0
+                            || self.bili_video_stage.active_cid == cid)
+                    {
+                        self.bili_video_stage.danmaku_loading = false;
+                        match res {
+                            Ok(items) => {
+                                self.bili_video_stage.danmaku_items = items;
+                                self.bili_video_stage.danmaku_error = None;
+                            }
+                            Err(err) => {
+                                self.bili_video_stage.danmaku_error = Some(err);
+                            }
+                        }
+                    }
                 }
             }
             // Enforce a 10ms per-frame soft budget after processing at least 1 message so heavy

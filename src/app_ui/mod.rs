@@ -196,6 +196,7 @@ mod lifecycle;
 mod messages;
 mod modals;
 mod navigation;
+mod page_bili_video;
 mod page_detail;
 mod page_home;
 mod page_local;
@@ -213,6 +214,7 @@ mod types;
 pub use alpha_index::*;
 pub use comments_modal::{CommentsModalAction, CommentsModalState};
 pub use helpers::*;
+pub use page_bili_video::{eval_bili_video_hud_target, BiliVideoStageState};
 pub use page_detail::{
     draw_detail_loading_dots, eval_detail_loading_dots, eval_detail_track_row_reveal,
     DetailLoadTransition, DETAIL_LOADER_EXIT_DURATION_SEC, DETAIL_TRACKS_REVEAL_DURATION_SEC,
@@ -332,6 +334,10 @@ pub struct AppUi {
     pub search_albums: Vec<MediaCardItem>,
     pub search_playlists: Vec<MediaCardItem>,
     pub search_songs: Vec<AgentTrackInput>,
+    pub search_page: u32,
+    pub search_num_pages: u32,
+    pub search_total_results: u32,
+    pub search_has_more: bool,
     pub search_local_cards: Vec<MediaCardItem>,
     pub search_local_songs: Vec<AgentTrackInput>,
     pub lib_cards: HashMap<String, Vec<MediaCardItem>>,
@@ -456,6 +462,8 @@ pub struct AppUi {
     pub local_cover_match_running: bool,
     pub local_folder_modal: Option<LocalFolderPickerModalState>,
     pub comments_modal: CommentsModalState,
+    pub bili_video_stage: BiliVideoStageState,
+    pub bili_video_engine: crate::bili_video::BiliVideoEngine,
     pub local_lyrics_indexed_count: usize,
     pub local_lib_rev: u64,
     pub local_sources_panel_open: bool,

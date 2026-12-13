@@ -1364,7 +1364,9 @@ impl AppUi {
     /// Fullscreen is eligible ONLY when the Lyrics overlay OR the Visualizer page is active.
     #[inline]
     pub fn can_enter_fullscreen(&self) -> bool {
-        self.show_lyrics_overlay || self.route == PageRoute::Visualizer
+        self.show_lyrics_overlay
+            || self.bili_video_stage.open
+            || self.route == PageRoute::Visualizer
     }
 
     /// Enters or exits borderless fullscreen mode cleanly.
@@ -3654,6 +3656,8 @@ impl AppUi {
             r.draw_icon(SfIcon::MusicNote, art_rect.inset(11.0, 11.0), Theme::text_muted());
         }
 
+        let show_bili_video_pill = self.is_playing_bilibili_track();
+        let bili_video_pill_w = if show_bili_video_pill { 58.0 } else { 0.0 };
         let sleep_badge_opt = self.sleep_timer.short_badge();
         let sleep_badge_w = if let Some(ref b) = sleep_badge_opt {
             (b.chars().count() as f32 * 8.2 + 16.0).clamp(64.0, 96.0)
@@ -3661,11 +3665,16 @@ impl AppUi {
             0.0
         };
         let right_cluster_start = pill.right() - 158.0;
-        let meta_right_limit = if sleep_badge_w > 0.0 {
-            right_cluster_start - sleep_badge_w - 10.0
+        let extra_pills_w = (if sleep_badge_w > 0.0 {
+            sleep_badge_w + 10.0
         } else {
-            right_cluster_start
-        };
+            0.0
+        }) + (if bili_video_pill_w > 0.0 {
+            bili_video_pill_w + 8.0
+        } else {
+            0.0
+        });
+        let meta_right_limit = right_cluster_start - extra_pills_w;
         let meta_rect = RectF::new(
             art_rect.right() + 12.0,
             pill.y + 8.0,
@@ -3791,9 +3800,10 @@ impl AppUi {
         }
 
         // Optional subtle Sleep Timer countdown indicator pill right beside `•••`
+        let mut pill_cursor_right = right_cluster_start - 8.0;
         if let Some(ref badge) = sleep_badge_opt {
             let sr = RectF::new(
-                right_cluster_start - sleep_badge_w - 8.0,
+                pill_cursor_right - sleep_badge_w,
                 cy - 12.0,
                 sleep_badge_w,
                 24.0,
@@ -3819,6 +3829,53 @@ impl AppUi {
             self.hit_regions.push(HitRegion {
                 rect: sr,
                 action: UiAction::ToggleMorePopover,
+            });
+            pill_cursor_right = sr.x - 8.0;
+        }
+        // Bilibili Video + Danmaku Stage toggle pill when playing a Bilibili track
+        if show_bili_video_pill {
+            let vr = RectF::new(
+                pill_cursor_right - bili_video_pill_w,
+                cy - 13.0,
+                bili_video_pill_w,
+                26.0,
+            );
+            let vhov = vr.contains(self.mouse_pos.0, self.mouse_pos.1);
+            let vhov_t = self.eval_hover_alpha(fnv1a_hover_key("mini_btn", "bili_vid"), vhov);
+            let active = self.bili_video_stage.open;
+            let bili_pink = Color::rgb(251, 114, 153);
+            r.fill_rounded_rect(
+                vr,
+                13.0,
+                if active {
+                    bili_pink
+                } else {
+                    bili_pink.with_alpha(0.18 + 0.14 * vhov_t)
+                },
+            );
+            r.stroke_rounded_rect(
+                vr,
+                13.0,
+                bili_pink.with_alpha(if active { 0.90 } else { 0.52 }),
+                0.9,
+            );
+            r.draw_text(
+                "视频",
+                vr,
+                11.8,
+                600,
+                if active {
+                    Color::rgb(255, 255, 255)
+                } else {
+                    Theme::text_primary()
+                },
+                TextAlign::Center,
+                true,
+                false,
+            );
+            self.hit_regions.push(HitRegion {
+                rect: vr,
+                action: UiAction::ToggleBiliVideoStage,
             });
         }
 

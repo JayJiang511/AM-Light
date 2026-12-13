@@ -69,6 +69,9 @@ impl AppUi {
             }
             return;
         }
+        if self.bili_video_stage.open {
+            return;
+        }
         if self.show_lyrics_overlay {
             if self.lyrics_view.show_queue
                 && self
@@ -765,6 +768,12 @@ impl AppUi {
             self.last_hovered_interactive = over;
             return over || changed || self.comments_modal.modal_rect.contains(x, y);
         }
+        if self.bili_video_stage.open {
+            self.last_mouse_move_at = Instant::now();
+            let over = x >= 0.0 && y >= 0.0 && self.is_interactive_at(x, y);
+            self.last_hovered_interactive = over;
+            return true;
+        }
         if self.show_lyrics_overlay {
             if self.settings.lyrics_immersive_mode || self.is_window_fullscreen {
                 return true;
@@ -1186,6 +1195,20 @@ impl AppUi {
             return true;
         }
 
+        if self.bili_video_stage.open {
+            self.last_mouse_move_at = Instant::now();
+            let hit = self
+                .hit_regions
+                .iter()
+                .rev()
+                .find(|hr| hr.rect.contains(x, y))
+                .map(|hr| hr.action.clone());
+            if let Some(act) = hit {
+                self.execute_action(act);
+            }
+            return true;
+        }
+
         if self.show_lyrics_overlay {
             if self.context_menu.is_some()
                 || self.listen_together.modal_open
@@ -1204,6 +1227,18 @@ impl AppUi {
                     self.context_menu = None;
                     self.listen_together.modal_open = false;
                 }
+                return true;
+            }
+            if let Some(act) = self
+                .hit_regions
+                .iter()
+                .rev()
+                .find(|hr| {
+                    matches!(hr.action, UiAction::ToggleBiliVideoStage) && hr.rect.contains(x, y)
+                })
+                .map(|hr| hr.action.clone())
+            {
+                self.execute_action(act);
                 return true;
             }
             self.lyrics_view.animator.set_pressed_line(None);
@@ -1689,6 +1724,10 @@ impl AppUi {
         }
         if self.is_window_fullscreen {
             let _ = self.set_fullscreen_mode(false);
+            return true;
+        }
+        if self.bili_video_stage.open {
+            self.close_bili_video_stage();
             return true;
         }
         if self.show_lyrics_overlay {

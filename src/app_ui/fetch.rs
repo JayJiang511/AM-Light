@@ -2237,9 +2237,10 @@ impl AppUi {
                 let g_radio = InFlightGuard::acquire(&self.radio_in_flight, hwnd);
                 self.rt.spawn(async move {
                     let _guard = g_radio;
-                    match bilibili_api::fetch_radio_tracks(ck.as_deref(), None).await {
-                        Ok(tracks) => {
-                            let (shelves, cards) = build_bili_radio_payload(&tracks);
+                    match bilibili_api::fetch_radio_bundle(ck.as_deref()).await {
+                        Ok((station_covers, tracks)) => {
+                            let (shelves, cards) =
+                                build_bili_radio_payload_with_covers(&tracks, &station_covers);
                             let _ = tx.send(AsyncMsg::BackendRadioLoaded {
                                 backend,
                                 shelves,
@@ -2316,13 +2317,19 @@ impl AppUi {
     pub(in crate::app_ui) const SEARCH_CACHE_TTL_SECS: u64 = 300;
     pub(in crate::app_ui) const SEARCH_CACHE_MAX_ENTRIES: usize = 48;
 
-    pub(in crate::app_ui) fn search_cache_key(&self, query: &str) -> String {
-        format!(
-            "{:?}:{}:{}",
-            self.settings.playback_backend,
-            self.settings.storefront.trim().to_ascii_lowercase(),
+    pub(in crate::app_ui) fn search_cache_key_for_page(&self, query: &str, page: u32) -> String {
+        let norm_q = if self.settings.playback_backend == PlaybackBackend::Bilibili {
+            bilibili_api::normalize_bili_search_query(query).to_ascii_lowercase()
+        } else {
             query.trim().to_ascii_lowercase()
-        )
+        };
+        let p = page.max(1);
+        let sf = self.settings.storefront.trim().to_ascii_lowercase();
+        if p <= 1 {
+            format!("{:?}:{sf}:{norm_q}", self.settings.playback_backend)
+        } else {
+            format!("{:?}:{sf}:{norm_q}:p{p}", self.settings.playback_backend)
+        }
     }
 
     pub fn cancel_in_flight_search(&mut self) {
@@ -2358,7 +2365,15 @@ impl AppUi {
     }
 
     pub(in crate::app_ui) fn try_apply_cached_search(&mut self, trimmed_query: &str) -> bool {
-        let key = self.search_cache_key(trimmed_query);
+        self.try_apply_cached_search_page(trimmed_query, 1)
+    }
+
+    pub(in crate::app_ui) fn try_apply_cached_search_page(
+        &mut self,
+        trimmed_query: &str,
+        page: u32,
+    ) -> bool {
+        let key = self.search_cache_key_for_page(trimmed_query, page);
         let hit = self.search_cache.get_mut(&key).and_then(|entry| {
             if entry.fetched_at.elapsed().as_secs() < Self::SEARCH_CACHE_TTL_SECS {
                 entry.last_used = Instant::now();
@@ -2378,6 +2393,10 @@ impl AppUi {
         self.search_albums = payload.albums;
         self.search_playlists = payload.playlists;
         self.search_songs = payload.songs;
+        self.search_page = payload.page.max(1);
+        self.search_num_pages = payload.num_pages.max(self.search_page);
+        self.search_total_results = payload.total_results;
+        self.search_has_more = payload.has_more;
         self.search_results_rev = self.search_results_rev.wrapping_add(1);
         true
     }
@@ -2478,6 +2497,10 @@ impl AppUi {
             self.search_albums.clear();
             self.search_playlists.clear();
             self.search_songs.clear();
+            self.search_page = 1;
+            self.search_num_pages = 1;
+            self.search_total_results = 0;
+            self.search_has_more = false;
             self.search_error = None;
             self.search_completed_query.clear();
             self.last_dispatched_query.clear();
@@ -2521,14 +2544,19 @@ impl AppUi {
     }
 
     pub fn dispatch_search(&mut self, query: String) {
-        self.dispatch_search_ex(query, false);
+        self.dispatch_search_page(query, 1, false);
     }
 
     pub fn dispatch_search_ex(&mut self, query: String, force_refresh: bool) {
+        self.dispatch_search_page(query, 1, force_refresh);
+    }
+
+    pub fn dispatch_search_page(&mut self, query: String, page: u32, force_refresh: bool) {
         let q = query.trim().to_string();
         if q.is_empty() {
             return;
         }
+        let target_page = page.max(1);
         if let Some(h) = self.search_debounce_abort.take() {
             h.abort();
         }
@@ -2540,14 +2568,17 @@ impl AppUi {
             self.navigate_to(PageRoute::Search);
         }
 
-        if !force_refresh && self.try_apply_cached_search(&q) {
+        if !force_refresh && self.try_apply_cached_search_page(&q, target_page) {
+            self.scroll_y = 0.0;
+            self.scroll_target_y = 0.0;
             return;
         }
 
         self.cancel_in_flight_search();
         let req_seq = self.search_req_seq;
-        let cache_key = self.search_cache_key(&q);
+        let cache_key = self.search_cache_key_for_page(&q, target_page);
         self.last_dispatched_query = q.clone();
+        self.search_page = target_page;
         self.search_loading = true;
         self.search_error = None;
         if self.search_completed_query != q {
@@ -2555,17 +2586,91 @@ impl AppUi {
             self.search_albums.clear();
             self.search_playlists.clear();
             self.search_songs.clear();
+            self.search_num_pages = 1;
+            self.search_total_results = 0;
+            self.search_has_more = false;
         }
 
         let backend = self.settings.playback_backend;
         let tx = self.tx.clone();
         let hwnd = self.wake_hwnd;
 
+        if backend == PlaybackBackend::Bilibili {
+            let ck = non_empty_opt(&self.settings.bili_cookie);
+            let handle = self.rt.spawn(async move {
+                match bilibili_api::search_page(
+                    &q,
+                    target_page,
+                    bilibili_api::BILI_SEARCH_DEFAULT_PAGE_SIZE,
+                    ck.as_deref(),
+                )
+                .await
+                {
+                    Ok(sr) => {
+                        if let Some(det) = sr.direct_detail {
+                            let pdet = det.into_platform_detail();
+                            let extra_meta = Some(DetailExtraMeta::from_platform_detail(&pdet));
+                            let detail = platform_detail_to_container(pdet);
+                            let _ = tx.send(AsyncMsg::BiliDirectDetailOpened {
+                                seq: req_seq,
+                                backend,
+                                detail,
+                                extra_meta,
+                            });
+                            Self::post_ui_wake(hwnd);
+                            return;
+                        }
+                        let mut artists = Vec::new();
+                        let mut albums = Vec::new();
+                        let mut playlists = Vec::new();
+                        for c in sr.cards {
+                            let mc = platform_card_to_media_card(c.to_platform_card());
+                            match mc.kind.as_str() {
+                                "bili-up" => artists.push(mc),
+                                "bili-fav" | "bili-season" | "bili-series" | "bili-channel" => {
+                                    playlists.push(mc)
+                                }
+                                _ => albums.push(mc),
+                            }
+                        }
+                        let _ = tx.send(AsyncMsg::SearchCompleted {
+                            seq: req_seq,
+                            backend,
+                            cache_key,
+                            query: q,
+                            res: Ok(SearchCatalogPayload {
+                                artists,
+                                albums,
+                                playlists,
+                                songs: sr.songs,
+                                page: sr.page,
+                                page_size: sr.page_size,
+                                num_pages: sr.num_pages,
+                                total_results: sr.total_results,
+                                has_more: sr.has_more,
+                            }),
+                        });
+                    }
+                    Err(e) => {
+                        let _ = tx.send(AsyncMsg::SearchCompleted {
+                            seq: req_seq,
+                            backend,
+                            cache_key,
+                            query: q,
+                            res: Err(e),
+                        });
+                    }
+                }
+                Self::post_ui_wake(hwnd);
+            });
+            self.search_task_abort = Some(handle.abort_handle());
+            return;
+        }
+
         match backend {
             PlaybackBackend::NetEase
             | PlaybackBackend::QQMusic
             | PlaybackBackend::Local
-            | PlaybackBackend::Bilibili
             | PlaybackBackend::Spotify => {
                 let ctx = match backend {
                     PlaybackBackend::NetEase => backends::BackendFetchContext {
@@ -2580,10 +2685,6 @@ impl AppUi {
                         local_sources: self.settings.local_sources.clone(),
                         ..backends::BackendFetchContext::default()
                     },
-                    PlaybackBackend::Bilibili => backends::BackendFetchContext {
-                        cookie_or_token: non_empty_opt(&self.settings.bili_cookie),
-                        ..backends::BackendFetchContext::default()
-                    },
                     PlaybackBackend::Spotify => backends::BackendFetchContext {
                         cookie_or_token: non_empty_opt(&self.settings.spotify_token),
                         ..backends::BackendFetchContext::default()
@@ -2595,33 +2696,18 @@ impl AppUi {
                     match adapter.search_catalog(q.clone(), ctx).await {
                         Ok(sr) => {
                             if let Some(pdet) = sr.direct_detail {
-                                match backend {
-                                    PlaybackBackend::Bilibili => {
-                                        let extra_meta =
-                                            Some(DetailExtraMeta::from_platform_detail(&pdet));
-                                        let detail = platform_detail_to_container(pdet);
-                                        let _ = tx.send(AsyncMsg::BiliDirectDetailOpened {
-                                            seq: req_seq,
-                                            backend,
-                                            detail,
-                                            extra_meta,
-                                        });
-                                        Self::post_ui_wake(hwnd);
-                                        return;
-                                    }
-                                    PlaybackBackend::Spotify => {
-                                        let detail = platform_detail_to_container(pdet);
-                                        let _ = tx.send(AsyncMsg::SpotifyDirectDetailOpened {
-                                            seq: req_seq,
-                                            backend,
-                                            detail,
-                                        });
-                                        Self::post_ui_wake(hwnd);
-                                        return;
-                                    }
-                                    _ => {}
+                                if backend == PlaybackBackend::Spotify {
+                                    let detail = platform_detail_to_container(pdet);
+                                    let _ = tx.send(AsyncMsg::SpotifyDirectDetailOpened {
+                                        seq: req_seq,
+                                        backend,
+                                        detail,
+                                    });
+                                    Self::post_ui_wake(hwnd);
+                                    return;
                                 }
                             }
+                            let total = sr.songs.len() as u32;
                             let _ = tx.send(AsyncMsg::SearchCompleted {
                                 seq: req_seq,
                                 backend,
@@ -2644,6 +2730,11 @@ impl AppUi {
                                         .map(platform_card_to_media_card)
                                         .collect(),
                                     songs: sr.songs,
+                                    page: 1,
+                                    page_size: total.max(1),
+                                    num_pages: 1,
+                                    total_results: total,
+                                    has_more: false,
                                 }),
                             });
                         }
@@ -2714,20 +2805,32 @@ impl AppUi {
                     } else {
                         am_songs
                     };
+                    let total = songs.len() as u32;
                     Ok(SearchCatalogPayload {
                         artists,
                         albums,
                         playlists,
                         songs,
+                        page: 1,
+                        page_size: total.max(1),
+                        num_pages: 1,
+                        total_results: total,
+                        has_more: false,
                     })
                 }
                 Err(e) => {
                     if merge_netease && !ne_songs.is_empty() {
+                        let total = ne_songs.len() as u32;
                         Ok(SearchCatalogPayload {
                             artists: Vec::new(),
                             albums: Vec::new(),
                             playlists: Vec::new(),
                             songs: ne_songs,
+                            page: 1,
+                            page_size: total.max(1),
+                            num_pages: 1,
+                            total_results: total,
+                            has_more: false,
                         })
                     } else {
                         Err(e)

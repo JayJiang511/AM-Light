@@ -1,4 +1,4 @@
-//! Multi-platform song comments (NetEase Cloud Music / QQ Music / Kugou).
+//! Multi-platform song comments (NetEase Cloud Music / QQ Music / Kugou / Bilibili).
 //!
 //! Resolves the currently playing track on each platform (direct id when the track already comes
 //! from that platform, otherwise a scored `title + artist` search), then fetches one page of hot or
@@ -15,22 +15,25 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const KG_COMMENT_CODE: &str = "fc4be23b4e972707f36b8a828a93ba8a";
 const QQ_REFERER: &str = "https://y.qq.com/";
 const NE_REFERER: &str = "https://music.163.com/";
+const BILI_REFERER: &str = "https://www.bilibili.com";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CommentPlatform {
     Ncm,
     Qm,
     Kg,
+    Bili,
 }
 
 impl CommentPlatform {
-    pub const ALL: [CommentPlatform; 3] = [Self::Ncm, Self::Qm, Self::Kg];
+    pub const ALL: [CommentPlatform; 4] = [Self::Ncm, Self::Qm, Self::Kg, Self::Bili];
 
     pub fn short_label(self) -> &'static str {
         match self {
             Self::Ncm => "NCM",
             Self::Qm => "QM",
             Self::Kg => "KG",
+            Self::Bili => "BILI",
         }
     }
 
@@ -39,15 +42,17 @@ impl CommentPlatform {
             Self::Ncm => "网易云音乐",
             Self::Qm => "QQ 音乐",
             Self::Kg => "酷狗音乐",
+            Self::Bili => "哔哩哔哩",
         }
     }
 }
 
-/// Picks the comment source matching the active playback backend (NetEase and QQ Music map to
-/// their own comment sections, everything else starts on NetEase).
+/// Picks the comment source matching the active playback backend (NetEase, QQ Music, and Bilibili
+/// map to their own comment sections; everything else starts on NetEase).
 pub fn default_platform_for_backend(backend: PlaybackBackend) -> CommentPlatform {
     match backend {
         PlaybackBackend::QQMusic => CommentPlatform::Qm,
+        PlaybackBackend::Bilibili => CommentPlatform::Bili,
         _ => CommentPlatform::Ncm,
     }
 }
@@ -125,11 +130,13 @@ pub struct CommentTrackQuery {
     pub ncm_song_id: Option<u64>,
     pub qm_song_id: Option<u64>,
     pub qm_song_mid: Option<String>,
+    pub bili_bvid: Option<String>,
+    pub bili_aid: Option<u64>,
 }
 
 impl CommentTrackQuery {
     /// Builds the query from the now-playing metadata. `track_id` is the backend track id
-    /// (`ne:123`, `qq:<mid>`, or a bare catalog id) and only trusted for the matching backend.
+    /// (`ne:123`, `qq:<mid>`, `bili:BV...:cid`, or a bare catalog id) and only trusted for the matching backend.
     pub fn from_now_playing(
         title: &str,
         artist: &str,
@@ -155,6 +162,16 @@ impl CommentTrackQuery {
                     q.qm_song_id = Some(num).filter(|v| *v > 0);
                 } else if !id.is_empty() {
                     q.qm_song_mid = Some(id.to_string());
+                }
+            }
+            PlaybackBackend::Bilibili => {
+                if let Ok((vid, _cid)) = crate::bilibili_api::parse_bili_track_id_bvid_cid(raw) {
+                    if vid.starts_with("BV") {
+                        q.bili_aid = crate::bilibili_api::bv2av(&vid);
+                        q.bili_bvid = Some(vid);
+                    } else if let Some(av_rest) = vid.strip_prefix("av").or_else(|| vid.strip_prefix("AV")) {
+                        q.bili_aid = av_rest.parse::<u64>().ok().filter(|&v| v > 0);
+                    }
                 }
             }
             _ => {}
@@ -242,6 +259,13 @@ fn format_location(raw: &str) -> String {
     let t = raw.trim();
     if t.is_empty() {
         String::new()
+    } else if let Some(rest) = t
+        .strip_prefix("IP属地：")
+        .or_else(|| t.strip_prefix("IP属地:"))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        format!("来自{rest}")
     } else if t.starts_with("来自") {
         t.to_string()
     } else {
@@ -413,6 +437,95 @@ fn parse_kg_comment(v: &Value) -> Option<SongCommentItem> {
     })
 }
 
+/// Parses Bilibili `/x/v2/reply/wbi/main` or `/x/v2/reply` responses into `(items, total)`.
+pub fn parse_bili_comments_page(json: &Value) -> Result<(Vec<SongCommentItem>, u64), String> {
+    let code = json.get("code").and_then(Value::as_i64).unwrap_or(-1);
+    if code != 0 {
+        let msg = json
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("未知错误");
+        return Err(format!("B 站评论接口返回错误 ({code}) {msg}").trim().to_string());
+    }
+    let data = json.get("data");
+    let mut items = Vec::new();
+    let mut seen_ids = std::collections::HashSet::new();
+
+    if let Some(top_arr) = data.and_then(|d| d.get("top_replies")).and_then(Value::as_array) {
+        for node in top_arr {
+            if let Some(item) = parse_bili_comment(node) {
+                if item.id.is_empty() || seen_ids.insert(item.id.clone()) {
+                    items.push(item);
+                }
+            }
+        }
+    }
+    if let Some(upper_top) = data.and_then(|d| d.pointer("/top/upper")).filter(|v| v.is_object()) {
+        if let Some(item) = parse_bili_comment(upper_top) {
+            if item.id.is_empty() || seen_ids.insert(item.id.clone()) {
+                items.push(item);
+            }
+        }
+    }
+    if let Some(arr) = data.and_then(|d| d.get("replies")).and_then(Value::as_array) {
+        for node in arr {
+            if let Some(item) = parse_bili_comment(node) {
+                if item.id.is_empty() || seen_ids.insert(item.id.clone()) {
+                    items.push(item);
+                }
+            }
+        }
+    }
+    let total = u64_field(data.and_then(|d| d.pointer("/cursor/all_count")))
+        .or_else(|| u64_field(data.and_then(|d| d.pointer("/page/count"))))
+        .or_else(|| u64_field(data.and_then(|d| d.pointer("/page/acount"))))
+        .unwrap_or(items.len() as u64);
+    Ok((items, total))
+}
+
+fn parse_bili_comment(v: &Value) -> Option<SongCommentItem> {
+    let raw_msg = v
+        .pointer("/content/message")
+        .and_then(Value::as_str)?;
+    let content = clean_comment_text(raw_msg);
+    if content.is_empty() {
+        return None;
+    }
+    let id = {
+        let s = str_field(v, "rpid_str");
+        if s.is_empty() {
+            str_field(v, "rpid")
+        } else {
+            s
+        }
+    };
+    let member = v.get("member");
+    let user_name = member.map(|m| str_field(m, "uname")).unwrap_or_default();
+    let avatar_url = member
+        .and_then(|m| m.get("avatar").and_then(Value::as_str))
+        .and_then(|u| crate::bilibili_api::normalize_bili_cover_url(Some(u)))
+        .unwrap_or_default();
+    let ctime = v.get("ctime").and_then(Value::as_i64).unwrap_or(0);
+    let ip_location = v
+        .pointer("/reply_control/location")
+        .and_then(Value::as_str)
+        .map(format_location)
+        .unwrap_or_default();
+    Some(SongCommentItem {
+        id,
+        user_name,
+        avatar_url,
+        content,
+        time_text: if ctime > 0 {
+            format_comment_date(ctime)
+        } else {
+            String::new()
+        },
+        ip_location,
+        liked_count: u64_field(v.get("like")).unwrap_or(0),
+    })
+}
+
 // ============================================================================
 // Search parsers (track matching)
 // ============================================================================
@@ -513,11 +626,24 @@ pub fn kg_comments_url(hash: &str, tab: CommentSortTab, page: u32, page_size: u3
     }
 }
 
+pub fn bili_comments_legacy_url(oid: &str, tab: CommentSortTab, page: u32, page_size: u32) -> String {
+    let sort = match tab {
+        CommentSortTab::Hot => 2,
+        CommentSortTab::Latest => 0,
+    };
+    let page = page.max(1);
+    let ps = page_size.clamp(1, 49);
+    format!(
+        "https://api.bilibili.com/x/v2/reply?type=1&oid={oid}&sort={sort}&pn={page}&ps={ps}&nohot=1"
+    )
+}
+
 fn comments_url(platform: CommentPlatform, id: &str, tab: CommentSortTab, page: u32, ps: u32) -> String {
     match platform {
         CommentPlatform::Ncm => ncm_comments_url(id, tab, page, ps),
         CommentPlatform::Qm => qm_comments_url(id, tab, page, ps),
         CommentPlatform::Kg => kg_comments_url(id, tab, page, ps),
+        CommentPlatform::Bili => bili_comments_legacy_url(id, tab, page, ps),
     }
 }
 
@@ -526,6 +652,7 @@ fn referer_for(platform: CommentPlatform) -> Option<&'static str> {
         CommentPlatform::Ncm => Some(NE_REFERER),
         CommentPlatform::Qm => Some(QQ_REFERER),
         CommentPlatform::Kg => None,
+        CommentPlatform::Bili => Some(BILI_REFERER),
     }
 }
 
@@ -538,6 +665,7 @@ fn parse_page(
         CommentPlatform::Ncm => parse_ncm_comments(json, tab),
         CommentPlatform::Qm => parse_qm_comments(json),
         CommentPlatform::Kg => parse_kg_comments(json),
+        CommentPlatform::Bili => parse_bili_comments_page(json),
     }
 }
 
@@ -583,6 +711,7 @@ async fn resolve_song_id(
     platform: CommentPlatform,
     query: &CommentTrackQuery,
     ncm_cookie: Option<&str>,
+    bili_cookie: Option<&str>,
 ) -> Result<String, String> {
     let keyword = query.search_keyword();
     match platform {
@@ -647,7 +776,75 @@ async fn resolve_song_id(
                 .map(|c| c.id.clone())
                 .ok_or_else(|| NO_MATCH_ERR.to_string())
         }
+        CommentPlatform::Bili => {
+            if let Some(aid) = query.bili_aid.filter(|&a| a > 0) {
+                return Ok(aid.to_string());
+            }
+            if let Some(bvid) = query.bili_bvid.as_deref() {
+                if let Some(aid) = crate::bilibili_api::bv2av(bvid).filter(|&a| a > 0) {
+                    return Ok(aid.to_string());
+                }
+            }
+            let sr = crate::bilibili_api::search_page(&keyword, 1, 10, bili_cookie).await?;
+            let cands: Vec<CommentSongCandidate> = sr
+                .songs
+                .iter()
+                .filter_map(|t| {
+                    let bv = t.catalog_id.as_deref().unwrap_or(&t.id);
+                    let (vid, _) = crate::bilibili_api::parse_bili_track_id_bvid_cid(bv).ok()?;
+                    let aid = crate::bilibili_api::bv2av(&vid)?;
+                    Some(CommentSongCandidate {
+                        id: aid.to_string(),
+                        title: t.name.clone(),
+                        artist: t.artist_name.clone(),
+                        duration_sec: t.duration_sec,
+                    })
+                })
+                .collect();
+            pick_best_candidate(query, &cands)
+                .or_else(|| cands.first())
+                .map(|c| c.id.clone())
+                .ok_or_else(|| NO_MATCH_ERR.to_string())
+        }
     }
+}
+
+async fn fetch_bili_tab_page(
+    oid: &str,
+    tab: CommentSortTab,
+    page: u32,
+    page_size: u32,
+    bili_cookie: Option<&str>,
+) -> Result<(Vec<SongCommentItem>, u64), String> {
+    if page <= 1 {
+        let mode = match tab {
+            CommentSortTab::Hot => "3",
+            CommentSortTab::Latest => "2",
+        };
+        let params = [
+            ("oid", oid.to_string()),
+            ("type", "1".to_string()),
+            ("mode", mode.to_string()),
+            ("plat", "1".to_string()),
+            ("seek_rpid", String::new()),
+            ("web_location", "1315875".to_string()),
+            ("pagination_str", r#"{"offset":""}"#.to_string()),
+        ];
+        if let Ok(json) = crate::bilibili_api::get_wbi_json_public(
+            "https://api.bilibili.com/x/v2/reply/wbi/main",
+            &params,
+            bili_cookie,
+        )
+        .await
+        {
+            if let Ok(parsed) = parse_bili_comments_page(&json) {
+                return Ok(parsed);
+            }
+        }
+    }
+    let url = bili_comments_legacy_url(oid, tab, page, page_size);
+    let json = crate::bilibili_api::get_json_public(&url, bili_cookie).await?;
+    parse_bili_comments_page(&json)
 }
 
 async fn fetch_tab_page(
@@ -656,7 +853,11 @@ async fn fetch_tab_page(
     tab: CommentSortTab,
     page: u32,
     page_size: u32,
+    bili_cookie: Option<&str>,
 ) -> Result<(Vec<SongCommentItem>, u64), String> {
+    if platform == CommentPlatform::Bili {
+        return fetch_bili_tab_page(song_id, tab, page, page_size, bili_cookie).await;
+    }
     let url = comments_url(platform, song_id, tab, page, page_size);
     let json = get_json(&url, referer_for(platform)).await?;
     parse_page(platform, &json, tab)
@@ -673,6 +874,7 @@ pub struct CommentsFetchRequest {
     pub resolved_song_id: Option<String>,
     pub want_other_total: bool,
     pub ncm_cookie: Option<String>,
+    pub bili_cookie: Option<String>,
 }
 
 pub async fn fetch_comments_page(req: CommentsFetchRequest) -> CommentsPageResult {
@@ -691,7 +893,14 @@ pub async fn fetch_comments_page(req: CommentsFetchRequest) -> CommentsPageResul
     };
     let song_id = match req.resolved_song_id.clone() {
         Some(id) if !id.is_empty() => id,
-        _ => match resolve_song_id(req.platform, &req.query, req.ncm_cookie.as_deref()).await {
+        _ => match resolve_song_id(
+            req.platform,
+            &req.query,
+            req.ncm_cookie.as_deref(),
+            req.bili_cookie.as_deref(),
+        )
+        .await
+        {
             Ok(id) => id,
             Err(e) => {
                 out.error = Some(e);
@@ -701,11 +910,12 @@ pub async fn fetch_comments_page(req: CommentsFetchRequest) -> CommentsPageResul
     };
     out.resolved_song_id = song_id.clone();
 
-    let main = fetch_tab_page(req.platform, &song_id, req.tab, page, COMMENTS_PAGE_SIZE);
+    let bili_ck = req.bili_cookie.as_deref();
+    let main = fetch_tab_page(req.platform, &song_id, req.tab, page, COMMENTS_PAGE_SIZE, bili_ck);
     let other_tab = req.tab.other();
     let other = async {
         if req.want_other_total {
-            fetch_tab_page(req.platform, &song_id, other_tab, 1, 1)
+            fetch_tab_page(req.platform, &song_id, other_tab, 1, 1, bili_ck)
                 .await
                 .ok()
                 .map(|(_, total)| total)
@@ -896,8 +1106,92 @@ mod tests {
         assert_eq!(am.search_keyword(), "A B");
         assert_eq!(default_platform_for_backend(PlaybackBackend::NetEase), CommentPlatform::Ncm);
         assert_eq!(default_platform_for_backend(PlaybackBackend::QQMusic), CommentPlatform::Qm);
+        assert_eq!(default_platform_for_backend(PlaybackBackend::Bilibili), CommentPlatform::Bili);
         assert_eq!(default_platform_for_backend(PlaybackBackend::Spotify), CommentPlatform::Ncm);
+        let bili = CommentTrackQuery::from_now_playing(
+            "百万录音棚 晴天",
+            "JLRS-jayfm",
+            268.0,
+            Some("bili:BV1xx411c7mD:123456"),
+            PlaybackBackend::Bilibili,
+        );
+        assert_eq!(bili.bili_bvid.as_deref(), Some("BV1xx411c7mD"));
+        assert_eq!(bili.bili_aid, crate::bilibili_api::bv2av("BV1xx411c7mD"));
         assert_eq!(format_comment_date(0), "1970/01/01");
         assert_eq!(format_comment_date(951_782_400), "2000/02/29");
+    }
+
+    #[test]
+    fn bili_comments_parse_wbi_main_and_legacy_with_top_dedupe_and_ip_location() {
+        assert_eq!(CommentPlatform::ALL.len(), 4);
+        assert_eq!(CommentPlatform::Bili.short_label(), "BILI");
+        assert_eq!(CommentPlatform::Bili.display_name(), "哔哩哔哩");
+
+        let wbi_json = json!({
+            "code": 0,
+            "data": {
+                "cursor": { "all_count": 3240 },
+                "top_replies": [{
+                    "rpid_str": "9001",
+                    "ctime": 1739518819i64,
+                    "like": 18888,
+                    "member": {
+                        "uname": "JLRS-jayfm",
+                        "avatar": "//i0.hdslb.com/bfs/face/jlrs.jpg"
+                    },
+                    "content": { "message": "欢迎来到百万录音棚母带试听！" },
+                    "reply_control": { "location": "IP属地：广东" }
+                }],
+                "replies": [
+                    {
+                        "rpid_str": "9001",
+                        "ctime": 1739518819i64,
+                        "like": 18888,
+                        "member": { "uname": "JLRS-jayfm", "avatar": "//i0.hdslb.com/bfs/face/jlrs.jpg" },
+                        "content": { "message": "重复置顶应去重" }
+                    },
+                    {
+                        "rpid": 9002u64,
+                        "ctime": 1739605219i64,
+                        "like": 520,
+                        "member": {
+                            "uname": "耳机发烧友",
+                            "avatar": "http://i1.hdslb.com/bfs/face/u2.jpg"
+                        },
+                        "content": { "message": "声场太通透了，人声颗粒感拉满" },
+                        "reply_control": { "location": "IP属地：上海" }
+                    }
+                ]
+            }
+        });
+        let (items, total) = parse_bili_comments_page(&wbi_json).unwrap();
+        assert_eq!(total, 3240);
+        assert_eq!(items.len(), 2, "duplicate pinned rpid must be deduplicated");
+        assert_eq!(items[0].id, "9001");
+        assert_eq!(items[0].user_name, "JLRS-jayfm");
+        assert_eq!(items[0].avatar_url, "https://i0.hdslb.com/bfs/face/jlrs.jpg");
+        assert_eq!(items[0].ip_location, "来自广东");
+        assert_eq!(items[0].liked_count, 18888);
+        assert_eq!(items[1].id, "9002");
+        assert_eq!(items[1].avatar_url, "https://i1.hdslb.com/bfs/face/u2.jpg");
+        assert_eq!(items[1].ip_location, "来自上海");
+
+        let legacy_json = json!({
+            "code": 0,
+            "data": {
+                "page": { "count": 48 },
+                "replies": [{
+                    "rpid": 77,
+                    "ctime": 1700000000i64,
+                    "like": 12,
+                    "member": { "uname": "听众", "avatar": "" },
+                    "content": { "message": "翻页测试" }
+                }]
+            }
+        });
+        let (leg_items, leg_total) = parse_bili_comments_page(&legacy_json).unwrap();
+        assert_eq!(leg_total, 48);
+        assert_eq!(leg_items.len(), 1);
+        assert!(parse_bili_comments_page(&json!({"code": -404, "message": "啥都木有"})).is_err());
     }
 }

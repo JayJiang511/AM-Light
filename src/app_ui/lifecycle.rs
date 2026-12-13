@@ -259,6 +259,10 @@ impl AppUi {
             search_albums: Vec::new(),
             search_playlists: Vec::new(),
             search_songs: Vec::new(),
+            search_page: 1,
+            search_num_pages: 1,
+            search_total_results: 0,
+            search_has_more: false,
             search_local_cards: Vec::new(),
             search_local_songs: Vec::new(),
             lib_cards: HashMap::new(),
@@ -386,6 +390,8 @@ impl AppUi {
             local_cover_match_running: false,
             local_folder_modal: None,
             comments_modal: CommentsModalState::default(),
+            bili_video_stage: BiliVideoStageState::default(),
+            bili_video_engine: crate::bili_video::BiliVideoEngine::new(),
             local_lyrics_indexed_count: 0,
             local_lib_rev: 0,
             local_sources_panel_open: false,
@@ -675,6 +681,7 @@ impl AppUi {
 
         if wake_hwnd != 0 {
             ui.motion_art.set_wake_hwnd(wake_hwnd);
+            ui.bili_video_engine.set_wake_hwnd(wake_hwnd);
             native_player::set_wake_hwnd(wake_hwnd);
             web_am_player::set_wake_hwnd(wake_hwnd);
             spotify_player::set_wake_hwnd(wake_hwnd);
@@ -4190,7 +4197,7 @@ impl AppUi {
                 }
                 PlaybackBackend::Bilibili => {
                     let ck_opt = non_empty_opt(&bili_ck);
-                    let radio_fut = bilibili_api::fetch_radio_tracks(ck_opt.as_deref(), None);
+                    let radio_fut = bilibili_api::fetch_radio_bundle(ck_opt.as_deref());
                     let fav_fut = async {
                         if !bili_ck.trim().is_empty() {
                             bilibili_api::fetch_user_favorites(&bili_ck).await.ok()
@@ -4202,8 +4209,9 @@ impl AppUi {
                     if get_active_playback_backend() != backend {
                         return;
                     }
-                    let tracks = r_res.unwrap_or_default();
-                    let (shelves, cards) = build_bili_radio_payload(&tracks);
+                    let (station_covers, tracks) = r_res.unwrap_or_default();
+                    let (shelves, cards) =
+                        build_bili_radio_payload_with_covers(&tracks, &station_covers);
                     let _ = tx.send(AsyncMsg::BackendRadioLoaded {
                         backend,
                         shelves,
@@ -4350,6 +4358,10 @@ impl AppUi {
             || self.has_active_output_device_popover_scroll()
             || self.has_active_listen_together_scroll()
             || self.comments_modal.is_animating()
+            || self.bili_video_stage.is_animating(
+                self.smtc.status == "Playing" && self.bili_video_engine.is_active(),
+                self.settings.reduce_motion,
+            )
         {
             return true;
         }
@@ -4591,6 +4603,10 @@ impl AppUi {
             || self.has_active_output_device_popover_scroll()
             || self.has_active_listen_together_scroll()
             || self.comments_modal.is_animating()
+            || self.bili_video_stage.is_animating(
+                self.smtc.status == "Playing" && self.bili_video_engine.is_active(),
+                self.settings.reduce_motion,
+            )
         {
             return true;
         }
@@ -4749,6 +4765,14 @@ impl AppUi {
                     UiAction::Comments(_) => true,
                     _ => false,
                 });
+        }
+        if self.bili_video_stage.open {
+            return self
+                .hit_regions
+                .iter()
+                .rev()
+                .find(|hr| hr.rect.contains(lx, ly))
+                .is_some_and(|hr| !matches!(hr.action, UiAction::SwallowClick));
         }
         if self.show_lyrics_overlay {
             if self.close_prompt_open
