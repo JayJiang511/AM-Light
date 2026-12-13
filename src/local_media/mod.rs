@@ -21,7 +21,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use url::Url;
 
 pub const LOCAL_AUDIO_EXTENSIONS: &[&str] = &[
-    "mp3", "flac", "wav", "m4a", "aac", "alac", "mp4", "ogg", "opus", "wma", "m4b",
+    "mp3", "flac", "wav", "m4a", "aac", "alac", "mp4", "ogg", "oga", "opus", "wma", "m4b",
 ];
 
 pub const LOCAL_LYRICS_EXTENSIONS: &[&str] = &["ttml", "yrc", "lrc"];
@@ -478,7 +478,7 @@ fn codec_from_ext(ext: &str) -> String {
         "wav" => "WAV".to_string(),
         "mp3" => "MP3".to_string(),
         "m4a" | "mp4" | "m4b" | "aac" => "AAC".to_string(),
-        "ogg" => "Vorbis".to_string(),
+        "ogg" | "oga" => "Vorbis".to_string(),
         "opus" => "Opus".to_string(),
         "wma" => "WMA".to_string(),
         other => other.to_ascii_uppercase(),

@@ -32,7 +32,7 @@ required-features = ["full-app"]
 
 [features]
 default = ["full-app"]
-full-app = ["dep:reqwest", "dep:tokio", "dep:regex", "dep:percent-encoding", "dep:url", "dep:qrcode", "dep:rquickjs"]
+full-app = ["dep:reqwest", "dep:tokio", "dep:regex", "dep:percent-encoding", "dep:url", "dep:qrcode", "dep:rquickjs", "dep:symphonia", "dep:symphonia-opus"]
 viz-studio = []
 
 [build-dependencies]
@@ -50,6 +50,8 @@ url = { version = "2", optional = true }
 once_cell = "1"
 qrcode = { version = "0.14", default-features = false, optional = true }
 rquickjs = { version = "0.15", features = ["loader", "classes"], optional = true }
+symphonia = { version = "0.6.1", default-features = false, features = ["ogg", "vorbis", "flac"], optional = true }
+symphonia-opus = { version = "0.1.3", optional = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-numerics = "0.3"

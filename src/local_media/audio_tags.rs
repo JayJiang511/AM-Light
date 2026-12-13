@@ -2016,7 +2016,7 @@ pub(super) fn parse_audio_file_metadata(path: &Path, ext: &str, file_size: u64) 
         "m4a" | "mp4" | "alac" | "m4b" => parse_mp4_reader(&mut file, file_size),
         "wav" => parse_wav_reader(&mut file, file_size),
         "aif" | "aiff" => parse_aiff_reader(&mut file, file_size),
-        "ogg" | "opus" => parse_ogg_reader(&mut file, file_size, ext),
+        "ogg" | "oga" | "opus" => parse_ogg_reader(&mut file, file_size, ext),
         "aac" => {
             let mut meta = parse_mp3_reader(&mut file, file_size);
             meta.codec = "AAC".to_string();

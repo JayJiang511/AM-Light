@@ -873,7 +873,7 @@ pub(super) fn extract_embedded_lyrics_from_reader<R: Read + Seek>(
         "m4a" | "mp4" | "alac" | "m4b" => walk_mp4_boxes_for_lyrics(reader, 0, file_size, 0),
         "wav" => extract_wav_embedded_lyrics(reader, file_size),
         "aif" | "aiff" => extract_aiff_embedded_lyrics(reader, file_size),
-        "ogg" | "opus" => extract_ogg_embedded_lyrics(reader, file_size),
+        "ogg" | "oga" | "opus" => extract_ogg_embedded_lyrics(reader, file_size),
         _ => {
             let mut magic = [0u8; 12];
             let n = reader.read(&mut magic).unwrap_or(0);

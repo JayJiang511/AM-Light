@@ -47,6 +47,8 @@ pub mod lyrics;
 pub mod motion_art;
 #[cfg(feature = "full-app")]
 pub mod netease_api;
+#[cfg(feature = "full-app")]
+pub mod ogg_decoder;
 pub mod paths;
 #[cfg(feature = "full-app")]
 pub mod perf_policy;
