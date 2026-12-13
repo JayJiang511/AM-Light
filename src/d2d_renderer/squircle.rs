@@ -28,6 +28,8 @@ const QUARTER_CIRCLE_KAPPA: f32 = 0.552_284_75;
 
 /// Bounded LRU capacity for cached unit-origin `(0, 0, qw, qh)` continuous-corner geometries.
 pub(in crate::d2d_renderer) const SQUIRCLE_GEOM_CACHE_CAP: usize = 256;
+/// Bounded LRU capacity for cached unit-origin asymmetric continuous-corner geometries.
+pub(in crate::d2d_renderer) const ASYMMETRIC_SQUIRCLE_GEOM_CACHE_CAP: usize = 64;
 
 /// One cubic Bézier segment in `(x, y)` coordinates (`c1`, `c2`, `end`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -297,6 +299,273 @@ pub fn build_continuous_rounded_rect_path(rect: RectF, radius: f32) -> Continuou
     }
 }
 
+/// Clamps 4 independent corner radii `[tl, tr, br, bl]` proportionally so adjacent corners never
+/// overlap along any edge (matching CSS Border-Radius / CoreGraphics rules), guarding against NaN.
+#[inline]
+pub fn clamp_asymmetric_radii(w: f32, h: f32, radii: [f32; 4]) -> [f32; 4] {
+    if !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0 {
+        return [0.0; 4];
+    }
+    let mut r = [0.0f32; 4];
+    for i in 0..4 {
+        r[i] = if radii[i].is_finite() {
+            radii[i].max(0.0)
+        } else {
+            0.0
+        };
+    }
+    let mut scale = 1.0f32;
+    let pairs = [
+        (r[0] + r[1], w),
+        (r[1] + r[2], h),
+        (r[2] + r[3], w),
+        (r[3] + r[0], h),
+    ];
+    for (sum, side) in pairs {
+        if sum > side && sum > 1e-6 {
+            scale = scale.min(side / sum);
+        }
+    }
+    if scale < 1.0 {
+        for v in &mut r {
+            *v *= scale;
+        }
+    }
+    r
+}
+
+/// Quantizes `(w, h, [tl, tr, br, bl])` at `0.5 DIP` size / `0.25 DIP` radius precision.
+#[inline]
+pub fn quantize_asymmetric_squircle_key(
+    w: f32,
+    h: f32,
+    radii: [f32; 4],
+) -> ((u16, u16, u16, u16, u16, u16), f32, f32, [f32; 4]) {
+    let w_q = (w * 2.0).round().clamp(1.0, u16::MAX as f32) as u16;
+    let h_q = (h * 2.0).round().clamp(1.0, u16::MAX as f32) as u16;
+    let qw = (w_q as f32) * 0.5;
+    let qh = (h_q as f32) * 0.5;
+    let clamped = clamp_asymmetric_radii(qw, qh, radii);
+    let mut rq = [0u16; 4];
+    let mut qrad = [0.0f32; 4];
+    for i in 0..4 {
+        rq[i] = (clamped[i] * 4.0).round().clamp(0.0, u16::MAX as f32) as u16;
+        qrad[i] = (rq[i] as f32) * 0.25;
+    }
+    let qrad = clamp_asymmetric_radii(qw, qh, qrad);
+    ((w_q, h_q, rq[0], rq[1], rq[2], rq[3]), qw, qh, qrad)
+}
+
+/// Computes per-corner local cubic segments `(p, cubics)` for a single continuous-curvature corner
+/// with radius `r` and available shoulder budget `max_p` (`max_p >= r`).
+fn build_single_continuous_corner(r: f32, max_p: f32) -> (f32, Vec<CubicSeg2D>) {
+    if r <= 0.25 {
+        return (0.0, Vec::new());
+    }
+    let max_p = max_p.max(r);
+    let p_raw = APPLE_CONTINUOUS_SHOULDER_MULT * r;
+    let p = p_raw.min(max_p);
+    let taper = if p_raw > max_p {
+        let span = (p_raw - r).max(1e-6);
+        ((max_p - r) / span).clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    let s_eff = APPLE_CONTINUOUS_SMOOTHING * taper;
+    if s_eff <= 1e-4 {
+        let k = r * (1.0 - QUARTER_CIRCLE_KAPPA);
+        return (
+            r,
+            vec![CubicSeg2D {
+                c1: (k, 0.0),
+                c2: (0.0, k),
+                end: (0.0, r),
+            }],
+        );
+    }
+    let theta = (PI * 0.25) * s_eff;
+    let beta = (PI * 0.5) * (1.0 - s_eff);
+    let r_arc = r * (1.0 - APPLE_CONTINUOUS_ARC_FULLNESS * s_eff);
+    let sin_t = theta.sin();
+    let cos_t = theta.cos();
+    let tan_half_t = (theta * 0.5).tan();
+
+    let p1_u = r_arc * (1.0 - sin_t);
+    let p1_v = r_arc * (1.0 - cos_t);
+    let d_tan = r_arc * tan_half_t;
+    let c2_u = r_arc * (1.0 - tan_half_t);
+
+    let avail = (p - c2_u).max(0.0);
+    let b_g2 = (1.5 * d_tan * d_tan / (r_arc * sin_t).max(1e-6)).min(avail * 0.5);
+    let c1_u = c2_u + b_g2;
+
+    let k_arc = (4.0 / 3.0) * (beta * 0.25).tan() * r_arc;
+    let c3_u = p1_u - k_arc * cos_t;
+    let c3_v = p1_v + k_arc * sin_t;
+    let c4_u = c3_v;
+    let c4_v = c3_u;
+
+    (
+        p,
+        vec![
+            CubicSeg2D {
+                c1: (c1_u, 0.0),
+                c2: (c2_u, 0.0),
+                end: (p1_u, p1_v),
+            },
+            CubicSeg2D {
+                c1: (c3_u, c3_v),
+                c2: (c4_u, c4_v),
+                end: (p1_v, p1_u),
+            },
+            CubicSeg2D {
+                c1: (0.0, c2_u),
+                c2: (0.0, c1_u),
+                end: (0.0, p),
+            },
+        ],
+    )
+}
+
+/// Computes the pure-Rust Apple continuous-curvature path description for `rect` with independent
+/// corner radii `[tl, tr, br, bl]` (clockwise winding).
+pub fn build_asymmetric_continuous_rounded_rect_path(
+    rect: RectF,
+    radii: [f32; 4],
+) -> ContinuousRectPath {
+    let w = rect.w.max(0.0);
+    let h = rect.h.max(0.0);
+    let r = clamp_asymmetric_radii(w, h, radii);
+    let max_r = r[0].max(r[1]).max(r[2]).max(r[3]);
+    let min_r = r[0].min(r[1]).min(r[2]).min(r[3]);
+    if max_r <= 0.25 {
+        return ContinuousRectPath::Rect(rect);
+    }
+    if (max_r - min_r) <= 0.125 {
+        return build_continuous_rounded_rect_path(rect, r[0]);
+    }
+
+    // Allocate non-overlapping shoulder budgets along each edge proportionally to corner radii.
+    let edge_budget = |ra: f32, rb: f32, len: f32| -> (f32, f32) {
+        let sum = ra + rb;
+        if sum <= 1e-5 {
+            (0.0, 0.0)
+        } else {
+            (len * (ra / sum), len * (rb / sum))
+        }
+    };
+    let (top_l, top_r) = edge_budget(r[0], r[1], w);
+    let (right_t, right_b) = edge_budget(r[1], r[2], h);
+    let (bot_r, bot_l) = edge_budget(r[2], r[3], w);
+    let (left_b, left_t) = edge_budget(r[3], r[0], h);
+
+    let (p_tl, cub_tl) = build_single_continuous_corner(r[0], top_l.min(left_t));
+    let (p_tr, cub_tr) = build_single_continuous_corner(r[1], top_r.min(right_t));
+    let (p_br, cub_br) = build_single_continuous_corner(r[2], right_b.min(bot_r));
+    let (p_bl, cub_bl) = build_single_continuous_corner(r[3], bot_l.min(left_b));
+
+    let x0 = rect.x;
+    let y0 = rect.y;
+    let x1 = rect.x + w;
+    let y1 = rect.y + h;
+
+    let mut commands = Vec::with_capacity(4 + cub_tl.len() + cub_tr.len() + cub_br.len() + cub_bl.len());
+    let start = (x0 + p_tl, y0);
+
+    let emit_corner = |cmds: &mut Vec<PathCmd2D>, cubics: &[CubicSeg2D], map: &dyn Fn(f32, f32) -> (f32, f32)| {
+        for seg in cubics {
+            cmds.push(PathCmd2D::Cubic(CubicSeg2D {
+                c1: map(seg.c1.0, seg.c1.1),
+                c2: map(seg.c2.0, seg.c2.1),
+                end: map(seg.end.0, seg.end.1),
+            }));
+        }
+    };
+
+    // Top straight edge -> Top-Right corner
+    if w > p_tl + p_tr + 1e-4 {
+        commands.push(PathCmd2D::Line((x1 - p_tr, y0)));
+    }
+    emit_corner(&mut commands, &cub_tr, &|u, v| (x1 - u, y0 + v));
+
+    // Right straight edge -> Bottom-Right corner
+    if h > p_tr + p_br + 1e-4 {
+        commands.push(PathCmd2D::Line((x1, y1 - p_br)));
+    }
+    emit_corner(&mut commands, &cub_br, &|u, v| (x1 - v, y1 - u));
+
+    // Bottom straight edge -> Bottom-Left corner
+    if w > p_br + p_bl + 1e-4 {
+        commands.push(PathCmd2D::Line((x0 + p_bl, y1)));
+    }
+    emit_corner(&mut commands, &cub_bl, &|u, v| (x0 + u, y1 - v));
+
+    // Left straight edge -> Top-Left corner
+    if h > p_bl + p_tl + 1e-4 {
+        commands.push(PathCmd2D::Line((x0, y0 + p_tl)));
+    }
+    emit_corner(&mut commands, &cub_tl, &|u, v| (x0 + v, y0 + u));
+
+    ContinuousRectPath::Path {
+        start,
+        commands,
+        shoulder_p: p_tl.max(p_tr).max(p_br).max(p_bl),
+        effective_smoothing: APPLE_CONTINUOUS_SMOOTHING,
+        arc_radius: max_r,
+    }
+}
+
+/// Builds an `ID2D1PathGeometry` for `rect` and independent corner radii `[tl, tr, br, bl]`.
+pub(in crate::d2d_renderer) unsafe fn build_asymmetric_continuous_rounded_rect_geometry_at(
+    factory: &ID2D1Factory1,
+    rect: RectF,
+    radii: [f32; 4],
+) -> Option<ID2D1PathGeometry> {
+    if !rect.w.is_finite() || !rect.h.is_finite() || rect.w <= 0.0 || rect.h <= 0.0 {
+        return None;
+    }
+    let geom = factory.CreatePathGeometry().ok()?;
+    let sink = geom.Open().ok()?;
+    match build_asymmetric_continuous_rounded_rect_path(rect, radii) {
+        ContinuousRectPath::Rect(r) => {
+            sink.BeginFigure(pt2(r.x, r.y), D2D1_FIGURE_BEGIN_FILLED);
+            sink.AddLine(pt2(r.x + r.w, r.y));
+            sink.AddLine(pt2(r.x + r.w, r.y + r.h));
+            sink.AddLine(pt2(r.x, r.y + r.h));
+            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+        }
+        ContinuousRectPath::Circle { start, cubics } => {
+            sink.BeginFigure(pt2(start.0, start.1), D2D1_FIGURE_BEGIN_FILLED);
+            for seg in cubics {
+                sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                    point1: pt2(seg.c1.0, seg.c1.1),
+                    point2: pt2(seg.c2.0, seg.c2.1),
+                    point3: pt2(seg.end.0, seg.end.1),
+                });
+            }
+            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+        }
+        ContinuousRectPath::Path {
+            start, commands, ..
+        } => {
+            sink.BeginFigure(pt2(start.0, start.1), D2D1_FIGURE_BEGIN_FILLED);
+            for cmd in commands {
+                match cmd {
+                    PathCmd2D::Line((x, y)) => sink.AddLine(pt2(x, y)),
+                    PathCmd2D::Cubic(seg) => sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                        point1: pt2(seg.c1.0, seg.c1.1),
+                        point2: pt2(seg.c2.0, seg.c2.1),
+                        point3: pt2(seg.end.0, seg.end.1),
+                    }),
+                }
+            }
+            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+        }
+    }
+    sink.Close().ok()?;
+    Some(geom.into())
+}
+
 /// Evaluates the exact distance from the sharp corner vertex `(0, 0)` along the 45° diagonal
 /// to the continuous-curvature corner boundary for `(w, h, radius)` (for math/SDF parity tests).
 pub fn continuous_corner_diagonal_inset(w: f32, h: f32, radius: f32) -> f32 {
@@ -400,6 +669,41 @@ impl D2DRenderer {
         self.squircle_geom_cache
             .borrow_mut()
             .insert(key, geom.clone(), SQUIRCLE_GEOM_CACHE_CAP);
+        Some((geom, qw, qh))
+    }
+
+    /// Returns a cached unit-origin `(0, 0, qw, qh)` asymmetric continuous-curvature
+    /// `ID2D1PathGeometry` for `[tl, tr, br, bl]` (0 COM allocations on steady-state LRU hits!).
+    pub(in crate::d2d_renderer) fn get_or_create_unit_asymmetric_squircle_geometry(
+        &self,
+        w: f32,
+        h: f32,
+        radii: [f32; 4],
+    ) -> Option<(ID2D1PathGeometry, f32, f32)> {
+        if !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0 {
+            return None;
+        }
+        let (key, qw, qh, qrad) = quantize_asymmetric_squircle_key(w, h, radii);
+        if let Some(hit) = self
+            .asymmetric_squircle_geom_cache
+            .borrow_mut()
+            .get_touch(&key)
+            .cloned()
+        {
+            return Some((hit, qw, qh));
+        }
+        let geom = unsafe {
+            build_asymmetric_continuous_rounded_rect_geometry_at(
+                &self.d2d_factory,
+                RectF::new(0.0, 0.0, qw, qh),
+                qrad,
+            )?
+        };
+        self.squircle_geom_builds
+            .set(self.squircle_geom_builds.get().saturating_add(1));
+        self.asymmetric_squircle_geom_cache
+            .borrow_mut()
+            .insert(key, geom.clone(), ASYMMETRIC_SQUIRCLE_GEOM_CACHE_CAP);
         Some((geom, qw, qh))
     }
 

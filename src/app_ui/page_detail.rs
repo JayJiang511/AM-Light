@@ -92,7 +92,7 @@ impl AppUi {
         let drew_custom_bg = if pre_drew_custom_bg {
             true
         } else if custom_bg_cfg.is_active() {
-            r.draw_custom_background(area, &custom_bg_cfg, self.settings.reduce_motion)
+            r.draw_custom_background(win_rect, &custom_bg_cfg, self.settings.reduce_motion)
         } else {
             false
         };
@@ -1654,8 +1654,8 @@ impl AppUi {
         bars5: [f32; 5],
         show_source_badge: bool,
         reserve_upload_col: bool,
-        upload_hov: bool,
-        dots_hov: bool,
+        upload_hov_t: f32,
+        dots_hov_t: f32,
         mouse_down: bool,
         mouse_pos: (f32, f32),
         glass_off: bool,
@@ -1714,7 +1714,7 @@ impl AppUi {
         } else if is_cur {
             r.fill_rounded_rect(thumb, 6.0, Color::rgba(0, 0, 0, 0.44));
             r.draw_icon(SfIcon::Play, thumb.inset(11.0, 11.0), Theme::accent());
-        } else if hov_t > 0.02 {
+        } else if hov_t > 0.005 {
             r.fill_rounded_rect(thumb, 6.0, Color::rgba(0, 0, 0, 0.44 * hov_t));
             r.draw_icon(
                 SfIcon::Play,
@@ -1944,53 +1944,51 @@ impl AppUi {
 
         if show_quick_upload {
             let up_btn = RectF::new(x0 + w - 60.0, ry + 14.0, 28.0, 28.0);
-            if upload_hov {
-                r.draw_liquid_glass_button(
+            let up_a = upload_hov_t.clamp(0.0, 1.0);
+            if up_a > 0.005 {
+                let up_hov = up_a > 0.35 && up_btn.contains(mouse_pos.0, mouse_pos.1);
+                r.draw_liquid_glass_button_alpha(
                     up_btn,
                     14.0,
                     GlassBtnVariant::Regular,
-                    true,
-                    mouse_down,
+                    up_hov,
+                    mouse_down && up_hov,
                     mouse_pos,
                     glass_off,
+                    up_a,
                 );
             }
             let up_color = if ne_acc.play == netease_api::NePlayAccess::Unavailable
                 || ne_acc.download == netease_api::NeDownloadAccess::Restricted
             {
-                if upload_hov {
-                    Theme::signal_amber()
-                } else {
-                    Theme::text_muted().with_alpha(0.65)
-                }
-            } else if upload_hov {
-                Theme::accent()
+                Theme::text_muted()
+                    .with_alpha(0.65)
+                    .lerp(Theme::signal_amber(), up_a)
             } else {
-                Theme::text_secondary()
+                Theme::text_secondary().lerp(Theme::accent(), up_a)
             };
             r.draw_icon(SfIcon::UploadCloud, up_btn.inset(5.5, 5.5), up_color);
         }
 
         let dots = RectF::new(x0 + w - 28.0, ry + 14.0, 28.0, 28.0);
-        if dots_hov {
-            r.draw_liquid_glass_button(
+        let dots_a = dots_hov_t.clamp(0.0, 1.0);
+        if dots_a > 0.005 {
+            let d_hov = dots_a > 0.35 && dots.contains(mouse_pos.0, mouse_pos.1);
+            r.draw_liquid_glass_button_alpha(
                 dots,
                 14.0,
                 GlassBtnVariant::Regular,
-                true,
-                mouse_down,
+                d_hov,
+                mouse_down && d_hov,
                 mouse_pos,
                 glass_off,
+                dots_a,
             );
         }
         r.draw_icon(
             SfIcon::MoreDots,
             dots.inset(6.5, 6.5),
-            if dots_hov {
-                Theme::text_primary()
-            } else {
-                Theme::text_secondary()
-            },
+            Theme::text_secondary().lerp(Theme::text_primary(), dots_a),
         );
 
         r.draw_line(
@@ -2103,6 +2101,8 @@ impl AppUi {
                             allow_page_hov && dots.contains(self.mouse_pos.0, self.mouse_pos.1);
                         let hov_key = fnv1a_hover_key("tr_det", &ent.track_key);
                         let hov_t = self.eval_hover_alpha(hov_key, is_hov);
+                        let dots_hov_t =
+                            self.eval_hover_alpha(hov_key ^ 0x444F_5453_u64, dots_hov);
                         Self::render_track_row_visuals(
                             r,
                             x0,
@@ -2117,8 +2117,8 @@ impl AppUi {
                             bars5,
                             false,
                             false,
-                            false,
-                            dots_hov,
+                            0.0,
+                            dots_hov_t,
                             self.mouse_down,
                             self.mouse_pos,
                             glass_off,
@@ -2227,6 +2227,12 @@ impl AppUi {
             let up_btn = RectF::new(x0 + w - 60.0, ry + 14.0, 28.0, 28.0);
             let upload_hov =
                 is_ne_inline && allow_page_hov && up_btn.contains(self.mouse_pos.0, self.mouse_pos.1);
+            let upload_hov_t = if is_ne_inline {
+                self.eval_hover_alpha(hov_key ^ 0x5550_4C44_u64, upload_hov)
+            } else {
+                0.0
+            };
+            let dots_hov_t = self.eval_hover_alpha(hov_key ^ 0x444F_5453_u64, dots_hov);
 
             Self::render_track_row_visuals(
                 r,
@@ -2242,8 +2248,8 @@ impl AppUi {
                 bars5,
                 show_source_badge,
                 reserve_upload_col,
-                upload_hov,
-                dots_hov,
+                upload_hov_t,
+                dots_hov_t,
                 self.mouse_down,
                 self.mouse_pos,
                 glass_off,

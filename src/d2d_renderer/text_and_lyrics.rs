@@ -134,11 +134,25 @@ impl D2DRenderer {
                 let Some(active_tgt) = self.active_draw_target().cloned() else {
                     return false;
                 };
-                let need_suspend = clean.blur_dip > 0.25;
-                if need_suspend {
+                let need_blur = clean.blur_dip > 0.25;
+                if need_blur {
                     self.suspend_dirty_clip();
+                    self.custom_bg_engine.prepare_blur_if_needed(
+                        area,
+                        &clean,
+                        time_sec,
+                        reduce_motion,
+                        self.dpi_scale,
+                        &active_tgt,
+                        &self.wic,
+                        &self.d2d_factory,
+                        &self.dc,
+                        &self.solid_brush,
+                        &self.round_stroke,
+                    );
+                    self.resume_dirty_clip();
                 }
-                let drew = self.custom_bg_engine.draw_media(
+                self.custom_bg_engine.draw_media(
                     area,
                     &clean,
                     time_sec,
@@ -150,11 +164,7 @@ impl D2DRenderer {
                     &self.dc,
                     &self.solid_brush,
                     &self.round_stroke,
-                );
-                if need_suspend {
-                    self.resume_dirty_clip();
-                }
-                drew
+                )
             }
         }
     }

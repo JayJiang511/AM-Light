@@ -12881,3 +12881,559 @@ fn round2_surface_style_theme_gradient_and_hires_visual_proofs() {
     drop(renderer);
     destroy_offscreen_test_window(hwnd, com_init);
 }
+
+#[test]
+fn concentric_top_bar_and_sidebar_footer_corner_math() {
+    use crate::d2d_renderer::{
+        build_asymmetric_continuous_rounded_rect_path, clamp_asymmetric_radii, ContinuousRectPath,
+    };
+
+    // 1. Canonical concentric top-bar metrics across window radii 0, 12, 20, 28
+    for btn_h in [32.0f32, 34.0f32] {
+        let r = btn_h * 0.5;
+        let mut prev_inset = 0.0f32;
+        for win_r in [0.0f32, 12.0, 20.0, 28.0] {
+            let (inset_xy, top_y, h) = concentric_top_bar_metrics(win_r, btn_h);
+            assert!((inset_xy - top_y).abs() < 1e-5, "top and side inset must stay symmetric");
+            assert!((h - btn_h).abs() < 1e-5);
+            assert!(inset_xy >= 10.0, "must clear 6 DIP frameless resize border");
+            assert!(inset_xy >= prev_inset - 1e-5, "inset must be monotonic in window_corner_radius");
+            prev_inset = inset_xy;
+            if win_r >= r + 10.0 {
+                assert!(
+                    ((inset_xy + r) - win_r).abs() < 1e-4,
+                    "for win_r={win_r}, btn_h={btn_h}, button corner center ({}) must match win_r",
+                    inset_xy + r
+                );
+            }
+        }
+    }
+
+    // 2. Sidebar bottom-left button asymmetric corner radii across 0, 12, 20, 28
+    let mut prev_bl = 0.0f32;
+    for win_r in [0.0f32, 12.0, 20.0, 28.0] {
+        let radii = sidebar_footer_corner_radii(win_r, 8.0, 44.0);
+        assert!((radii[0] - 10.0).abs() < 1e-4, "top-left stays harmonious 10.0");
+        assert!((radii[1] - 10.0).abs() < 1e-4, "top-right stays harmonious 10.0");
+        assert!((radii[2] - 10.0).abs() < 1e-4, "bottom-right stays harmonious 10.0");
+        assert!(radii[3] > prev_bl, "bottom-left radius must strictly grow with win_r");
+        prev_bl = radii[3];
+        if win_r >= 18.0 {
+            assert!(
+                ((radii[3] + 8.0) - win_r).abs() < 1e-4,
+                "for win_r={win_r}, bottom-left radius {} + margin 8.0 must equal win_r",
+                radii[3]
+            );
+        }
+    }
+    assert!((sidebar_footer_corner_radii(0.0, 8.0, 44.0)[3] - 6.0).abs() < 1e-4);
+
+    // Maximized/fullscreen windows have flush square outer corners (effective_r = 0.0)
+    let mut ui = AppUi::new(0);
+    ui.settings.window_corner_radius = 28.0;
+    assert!((ui.effective_window_corner_radius() - 28.0).abs() < 1e-4);
+    assert!((ui.sidebar_footer_corner_radii(false)[3] - 20.0).abs() < 1e-4);
+    ui.is_window_maximized = true;
+    assert!((ui.effective_window_corner_radius() - 0.0).abs() < 1e-4);
+    assert!((ui.sidebar_footer_corner_radii(false)[3] - 6.0).abs() < 1e-4);
+
+    // 3. Asymmetric continuous-curvature path geometry safety & clamping
+    let clamped = clamp_asymmetric_radii(100.0, 40.0, [10.0, 10.0, 10.0, 40.0]);
+    assert!(clamped[0] + clamped[3] <= 40.0 + 1e-4);
+    let path = build_asymmetric_continuous_rounded_rect_path(
+        RectF::new(8.0, 768.0, 248.0, 44.0),
+        [10.0, 10.0, 10.0, 20.0],
+    );
+    match path {
+        ContinuousRectPath::Path { start, commands, .. } => {
+            assert!(start.0.is_finite() && start.1.is_finite());
+            assert!(commands.len() >= 12, "asymmetric squircle must emit continuous corner cubics");
+        }
+        other => panic!("expected asymmetric ContinuousRectPath::Path, got {other:?}"),
+    }
+}
+
+#[test]
+fn hover_alpha_smooth_enter_exit_and_mouse_leave_settle() {
+    let mut ui = AppUi::new(0);
+    ui.settings.reduce_motion = false;
+    ui.frame_dt = 1.0 / 60.0;
+    let key = fnv1a_hover_key("unit_card", "alb_1");
+
+    // 1. Snappy enter (tau_in = 0.045s) reaches 1.0 and stops settling for 0% idle CPU
+    let mut prev = 0.0f32;
+    for frame in 0..24 {
+        ui.visited_hover_keys.clear();
+        ui.has_settling_hover = false;
+        let a = ui.eval_hover_alpha(key, true);
+        if frame == 0 {
+            assert!(a > 0.25 && a < 0.45, "frame 1 enter must be snappy (~0.31), got {a}");
+        }
+        assert!(a >= prev);
+        prev = a;
+    }
+    assert_eq!(prev, 1.0);
+    assert!(!ui.has_settling_hover(), "resting hovered control must settle to 0% idle CPU");
+
+    // 2. Pointer leaves window -> on_mouse_leave clears position and requests wake frame
+    assert!(ui.on_mouse_leave());
+    assert!(ui.mouse_pos.0 <= -9000.0 && ui.mouse_pos.1 <= -9000.0);
+
+    // 3. Immediate frame-1 decay and smooth monotonic fade-out to exact 0.0
+    ui.visited_hover_keys.clear();
+    ui.has_settling_hover = false;
+    let a1 = ui.eval_hover_alpha(key, false);
+    assert!(
+        a1 < 0.90 && a1 > 0.80,
+        "frame 1 after leave must immediately decay (~0.865), got {a1}"
+    );
+    assert!(ui.has_settling_hover(), "fade-out must keep render loop active");
+
+    let mut last = a1;
+    let mut frames_to_settle = 1usize;
+    for _ in 0..60 {
+        ui.visited_hover_keys.clear();
+        ui.has_settling_hover = false;
+        let a = ui.eval_hover_alpha(key, false);
+        assert!(a <= last, "fade-out must be monotonic: {a} > {last}");
+        last = a;
+        frames_to_settle += 1;
+        if a == 0.0 {
+            break;
+        }
+    }
+    assert_eq!(last, 0.0, "hover alpha must reach exact 0.0");
+    assert!(
+        (25..=50).contains(&frames_to_settle),
+        "smooth 115ms tau fade at 60Hz should take ~35-42 frames, got {frames_to_settle}"
+    );
+    assert!(!ui.has_settling_hover(), "settled fade-out must immediately stop burning CPU");
+    assert_eq!(ui.active_hover_count(), 0, "dead hover entry must be pruned");
+
+    // 4. Moving pointer onto non-interactive space while hover_alphas is non-empty still wakes render
+    ui.hover_alphas.insert(key, 1.0);
+    ui.last_hovered_interactive = false;
+    ui.mouse_pos = (400.0, 400.0);
+    assert!(
+        ui.on_mouse_move(420.0, 400.0),
+        "moving while hover_alphas is non-empty must wake a fade-out frame"
+    );
+}
+
+#[test]
+fn layout_bg_hover_real_d2d_1280x820_proof() {
+    use windows::core::w;
+
+    let dump_dir = std::env::var_os("AM_LIGHT_LAYOUT_BG_HOVER_PROOF_DIR")
+        .map(std::path::PathBuf::from);
+    if let Some(ref dir) = dump_dir {
+        let _ = std::fs::create_dir_all(dir);
+    }
+
+    let (hwnd, com_init, mut renderer) =
+        create_offscreen_test_renderer(w!("AMLightLayoutBgHoverProof"));
+    renderer.resize(1280, 820, 1.0);
+    let prev_light = Theme::is_light();
+
+    let px_rgb = |px: &[u8], w: u32, x: u32, y: u32| -> (u8, u8, u8) {
+        let idx = ((y * w + x) * 4) as usize;
+        (px[idx + 2], px[idx + 1], px[idx])
+    };
+    let patch_avg_rgb = |px: &[u8], w: u32, h: u32, x0: u32, y0: u32, x1: u32, y1: u32| -> (f32, f32, f32) {
+        let mut sr = 0.0f64;
+        let mut sg = 0.0f64;
+        let mut sb = 0.0f64;
+        let mut n = 0.0f64;
+        for y in y0.min(h - 1)..y1.min(h) {
+            for x in x0.min(w - 1)..x1.min(w) {
+                let (r, g, b) = px_rgb(px, w, x, y);
+                sr += r as f64;
+                sg += g as f64;
+                sb += b as f64;
+                n += 1.0;
+            }
+        }
+        let d = n.max(1.0);
+        ((sr / d) as f32, (sg / d) as f32, (sb / d) as f32)
+    };
+    let luma = |rgb: (f32, f32, f32)| -> f32 { 0.2126 * rgb.0 + 0.7152 * rgb.1 + 0.0722 * rgb.2 };
+
+    // -------------------------------------------------------------------------
+    // 1. Full-Window Custom Background Invariance (Sidebar Open vs Collapsed)
+    //    & Translucent Frosted Sidebar Overlay
+    // -------------------------------------------------------------------------
+    let tmp_svg = std::env::temp_dir().join("amlight_proof_fullwin_bg.svg");
+    let svg_markup = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 820">
+      <defs>
+        <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stop-color="#1E3A8A"/>
+          <stop offset="50%" stop-color="#6D28D9"/>
+          <stop offset="100%" stop-color="#0F766E"/>
+        </linearGradient>
+      </defs>
+      <rect x="0" y="0" width="1280" height="820" fill="url(#bg)"/>
+      <rect x="0" y="0" width="320" height="410" fill="#E11D48"/>
+      <rect x="0" y="410" width="320" height="410" fill="#10B981"/>
+      <polygon points="480,0 760,0 1120,820 840,820" fill="#F59E0B" opacity="0.88"/>
+      <circle cx="980" cy="360" r="140" fill="#38BDF8" opacity="0.90"/>
+      <rect x="540" y="460" width="220" height="160" rx="18" fill="#EC4899" opacity="0.90"/>
+    </svg>"##;
+    std::fs::write(&tmp_svg, svg_markup).expect("write test full-window custom bg SVG");
+
+    let mut ui = AppUi::new(0);
+    ui.settings.theme_mode = AppThemeMode::Dark;
+    ui.settings.liquid_glass_enabled = true;
+    ui.settings.reduce_transparency = false;
+    ui.settings.reduce_motion = false;
+    ui.settings.window_corner_radius = 20.0;
+    ui.settings.custom_bg_mode = CustomBgMode::CustomMedia;
+    ui.settings.custom_bg_path = tmp_svg.to_string_lossy().into_owned();
+    ui.settings.custom_bg_dim = 0.22;
+    ui.settings.custom_bg_blur = 0.0;
+    ui.settings.sidebar_collapsed = false;
+    ui.sidebar_open_spring.snap(1.0);
+    ui.route = PageRoute::LibPlaylists;
+    ui.route_trans = 1.0;
+    ui.win_max_trans = 1.0;
+    ui.mouse_pos = (-9999.0, -9999.0);
+
+    for _ in 0..3 {
+        ui.step_and_render_ex(&mut renderer, 1.0 / 60.0, false);
+    }
+    let (w1, h1, px_open) = renderer.readback_backbuffer_bgra().expect("readback bg open");
+    assert_eq!((w1, h1), (1280, 820));
+    if let Some(ref dir) = dump_dir {
+        renderer
+            .save_backbuffer_to_png(&dir.join("01_custom_bg_sidebar_open_1280x820.png"))
+            .expect("save 01_custom_bg_sidebar_open");
+    }
+
+    // Verify translucent frosted sidebar reflects underlying crimson top-left vs emerald bottom-left!
+    let sb_top_left = patch_avg_rgb(&px_open, w1, h1, 180, 120, 240, 200);
+    let sb_bot_left = patch_avg_rgb(&px_open, w1, h1, 180, 560, 240, 640);
+    assert!(
+        sb_top_left.0 > sb_top_left.1 + 14.0,
+        "Sidebar top-left over crimson custom bg must reflect warm crimson tint, got {sb_top_left:?}"
+    );
+    assert!(
+        sb_bot_left.1 > sb_bot_left.0 + 14.0,
+        "Sidebar bottom-left over emerald custom bg must reflect emerald tint, got {sb_bot_left:?}"
+    );
+
+    // Collapse sidebar completely -> background pixels in the shared stage MUST NOT SHIFT by even 1 px!
+    ui.settings.sidebar_collapsed = true;
+    ui.sidebar_open_spring.snap(0.0);
+    for _ in 0..3 {
+        ui.step_and_render_ex(&mut renderer, 1.0 / 60.0, false);
+    }
+    let (w2, h2, px_closed) = renderer.readback_backbuffer_bgra().expect("readback bg closed");
+    assert_eq!((w2, h2), (1280, 820));
+    if let Some(ref dir) = dump_dir {
+        renderer
+            .save_backbuffer_to_png(&dir.join("02_custom_bg_sidebar_collapsed_1280x820.png"))
+            .expect("save 02_custom_bg_sidebar_collapsed");
+    }
+
+    // Probe unobstructed background pixels across geometric boundaries (circle, rounded rect,
+    // both sides of the left/right diagonal amber edges at y=60 and y=680, and far corner).
+    // Even an 8px horizontal shift flips the diagonal-edge samples by >100 RGB!
+    let probe_points = [
+        (980u32, 360u32),
+        (845u32, 360u32),
+        (650u32, 540u32),
+        (778u32, 60u32),
+        (794u32, 60u32),
+        (770u32, 680u32),
+        (786u32, 680u32),
+        (1050u32, 680u32),
+        (1066u32, 680u32),
+        (1140u32, 620u32),
+    ];
+    for (px_x, px_y) in probe_points {
+        let a = px_rgb(&px_open, w1, px_x, px_y);
+        let b = px_rgb(&px_closed, w2, px_x, px_y);
+        let diff = (a.0 as i32 - b.0 as i32)
+            .abs()
+            .max((a.1 as i32 - b.1 as i32).abs())
+            .max((a.2 as i32 - b.2 as i32).abs());
+        assert!(
+            diff <= 2,
+            "Custom background shifted at ({px_x}, {px_y}) on sidebar toggle: open={a:?}, closed={b:?}"
+        );
+    }
+
+    // -------------------------------------------------------------------------
+    // 2. Concentric Top-Bar Alignment (`齐平`) & Sidebar Bottom-Left Asymmetric Corner
+    //    Across `window_corner_radius = 0, 12, 20, 28`
+    // -------------------------------------------------------------------------
+    ui.settings.custom_bg_mode = CustomBgMode::Default;
+    ui.settings.custom_bg_path.clear();
+    ui.settings.sidebar_collapsed = false;
+    ui.sidebar_open_spring.snap(1.0);
+    ui.route = PageRoute::Settings;
+    ui.route_trans = 1.0;
+
+    let mut bl_corner_luma_r0 = 0.0f32;
+    let mut bl_corner_luma_r28 = 0.0f32;
+    for win_r in [0.0f32, 12.0, 20.0, 28.0] {
+        ui.settings.window_corner_radius = win_r;
+        ui.step_and_render_ex(&mut renderer, 1.0 / 60.0, false);
+
+        let (exp_inset, exp_y, exp_h) = concentric_top_bar_metrics(win_r, Theme::TOP_BAR_H);
+        let find_hr = |pred: &dyn Fn(&UiAction) -> bool| -> RectF {
+            ui.hit_regions
+                .iter()
+                .rev()
+                .find(|hr| pred(&hr.action))
+                .expect("expected top-bar hit region")
+                .rect
+        };
+
+        let edit_r = find_hr(&|a| matches!(a, UiAction::ToggleSidebarEdit));
+        let col_r = find_hr(&|a| matches!(a, UiAction::ToggleSidebar));
+        let min_mode_r = find_hr(&|a| matches!(a, UiAction::ToggleMinimalMode));
+        let min_r = find_hr(&|a| matches!(a, UiAction::WindowMinimize));
+        let max_r = find_hr(&|a| matches!(a, UiAction::WindowToggleMaximize));
+        let cls_r = find_hr(&|a| matches!(a, UiAction::WindowClose));
+
+        for (name, rect) in [
+            ("edit", edit_r),
+            ("collapse", col_r),
+            ("minimal_mode", min_mode_r),
+            ("minimize", min_r),
+            ("maximize", max_r),
+            ("close", cls_r),
+        ] {
+            assert!(
+                (rect.y - exp_y).abs() < 1e-3 && (rect.h - exp_h).abs() < 1e-3,
+                "win_r={win_r}: top-bar button `{name}` must be 100% level (y={exp_y}, h={exp_h}), got {rect:?}"
+            );
+        }
+        assert!(
+            (edit_r.x - exp_inset).abs() < 1e-3,
+            "win_r={win_r}: `编辑` left inset {} must equal {exp_inset}",
+            edit_r.x
+        );
+        assert!(
+            ((1280.0 - cls_r.right()) - exp_inset).abs() < 1e-3,
+            "win_r={win_r}: Close button right inset {} must equal {exp_inset}",
+            1280.0 - cls_r.right()
+        );
+        if (win_r - 28.0).abs() < 1e-3 {
+            let btn_r = exp_h * 0.5;
+            assert!(((edit_r.x + btn_r) - 28.0).abs() < 1e-3);
+            assert!(((edit_r.y + btn_r) - 28.0).abs() < 1e-3);
+            assert!((((1280.0 - cls_r.center_x()) - 28.0).abs()) < 1e-3);
+        }
+
+        let (wf, hf, pxf) = renderer.readback_backbuffer_bgra().expect("readback footer corner");
+        let corner_sample = patch_avg_rgb(&pxf, wf, hf, 10, 808, 13, 811);
+        let pill_interior = patch_avg_rgb(&pxf, wf, hf, 160, 786, 176, 796);
+        let sb_bg_sample = patch_avg_rgb(&pxf, wf, hf, 160, 754, 176, 762);
+        if win_r == 0.0 {
+            bl_corner_luma_r0 = luma(corner_sample);
+            assert!(
+                (luma(corner_sample) - luma(pill_interior)).abs()
+                    < (luma(corner_sample) - luma(sb_bg_sample)).abs() + 2.0,
+                "At win_r=0, footer bottom-left corner (10..13, 808..811) must stay crisp inside pill: corner={corner_sample:?}, pill={pill_interior:?}, bg={sb_bg_sample:?}"
+            );
+            if let Some(ref dir) = dump_dir {
+                renderer
+                    .save_backbuffer_to_png(&dir.join("03_concentric_r0_1280x820.png"))
+                    .expect("save 03_concentric_r0");
+            }
+        } else if win_r == 28.0 {
+            bl_corner_luma_r28 = luma(corner_sample);
+            assert!(
+                (luma(corner_sample) - luma(sb_bg_sample)).abs()
+                    < (luma(corner_sample) - luma(pill_interior)).abs(),
+                "At win_r=28, footer bottom-left corner (bl_r=20) must curve concentrically away from corner pixel: corner={corner_sample:?}, pill={pill_interior:?}, bg={sb_bg_sample:?}"
+            );
+            if let Some(ref dir) = dump_dir {
+                renderer
+                    .save_backbuffer_to_png(&dir.join("04_concentric_r28_1280x820.png"))
+                    .expect("save 04_concentric_r28");
+            }
+        }
+    }
+    assert!(
+        bl_corner_luma_r0 > bl_corner_luma_r28 + 1.5,
+        "Footer bottom-left corner luminance must reflect smaller radius at r=0 ({bl_corner_luma_r0:.2}) vs large concentric curve at r=28 ({bl_corner_luma_r28:.2})"
+    );
+
+    // Light mode concentric r=28 proof shot
+    ui.settings.theme_mode = AppThemeMode::Light;
+    ui.settings.window_corner_radius = 28.0;
+    ui.step_and_render_ex(&mut renderer, 1.0 / 60.0, false);
+    if let Some(ref dir) = dump_dir {
+        renderer
+            .save_backbuffer_to_png(&dir.join("05_concentric_r28_light_1280x820.png"))
+            .expect("save 05_concentric_r28_light");
+    }
+
+    // -------------------------------------------------------------------------
+    // 3. Album Card Hover Play Button Instant Smooth Fade-Out & 0% Idle CPU Settle
+    // -------------------------------------------------------------------------
+    ui.settings.theme_mode = AppThemeMode::Dark;
+    ui.settings.window_corner_radius = 16.0;
+    ui.settings.user_token = "test-sandbox-token".to_string();
+    ui.route = PageRoute::LibAlbums;
+    ui.albums_cover_flow = false;
+    ui.route_trans = 1.0;
+    ui.scroll_y = 0.0;
+    ui.scroll_target_y = 0.0;
+    ui.lib_cards.insert(
+        "albums".to_string(),
+        vec![
+            MediaCardItem {
+                id: "alb-hover-0".to_string(),
+                kind: "library-albums".to_string(),
+                title: "DAWN".to_string(),
+                subtitle: "Aimer".to_string(),
+                description: String::new(),
+                artwork_url: None,
+                badge: None,
+                track_input: None,
+            },
+            MediaCardItem {
+                id: "alb-hover-1".to_string(),
+                kind: "library-albums".to_string(),
+                title: "OK ORCHESTRA".to_string(),
+                subtitle: "AJR".to_string(),
+                description: String::new(),
+                artwork_url: None,
+                badge: None,
+                track_input: None,
+            },
+            MediaCardItem {
+                id: "alb-hover-2".to_string(),
+                kind: "library-albums".to_string(),
+                title: "Outer Wilds".to_string(),
+                subtitle: "Andrew Prahlow".to_string(),
+                description: String::new(),
+                artwork_url: None,
+                badge: None,
+                track_input: None,
+            },
+        ],
+    );
+    ui.hover_alphas.clear();
+    ui.mouse_pos = (-9999.0, -9999.0);
+    for _ in 0..4 {
+        ui.step_and_render_ex(&mut renderer, 1.0 / 60.0, false);
+    }
+
+    let card0_art = ui
+        .hit_regions
+        .iter()
+        .find_map(|hr| match &hr.action {
+            UiAction::OpenContainerFromCard { id, card_rect, .. } if id == "alb-hover-0" => {
+                Some(*card_rect)
+            }
+            _ => None,
+        })
+        .expect("album card 0 hit region must exist");
+    let play_circle = RectF::new(card0_art.right() - 40.0, card0_art.bottom() - 40.0, 32.0, 32.0);
+    let px0 = (play_circle.x + 6.0).round() as u32;
+    let py0 = (play_circle.y + 6.0).round() as u32;
+    let px1 = (play_circle.right() - 6.0).round() as u32;
+    let py1 = (play_circle.bottom() - 6.0).round() as u32;
+    let card0_hover_key = fnv1a_hover_key("card", "alb-hover-0");
+
+    let (wa, ha, px_idle) = renderer.readback_backbuffer_bgra().expect("readback album idle");
+    let lum_idle = luma(patch_avg_rgb(&px_idle, wa, ha, px0, py0, px1, py1));
+
+    // Move pointer into album card 0 and settle enter animation
+    assert!(ui.on_mouse_move(card0_art.center_x(), card0_art.center_y()));
+    for _ in 0..24 {
+        ui.step_and_render_ex(&mut renderer, 1.0 / 60.0, false);
+    }
+    let alpha_peak = ui.hover_alphas.get(&card0_hover_key).copied().unwrap_or(0.0);
+    assert!(
+        alpha_peak >= 0.99,
+        "hover enter must settle to 1.0, got {alpha_peak}"
+    );
+    let (_, _, px_peak) = renderer.readback_backbuffer_bgra().expect("readback album peak");
+    let lum_peak = luma(patch_avg_rgb(&px_peak, wa, ha, px0, py0, px1, py1));
+    assert!(
+        lum_peak > lum_idle + 18.0,
+        "Hover play button must visibly brighten play_circle: idle={lum_idle:.2}, peak={lum_peak:.2}"
+    );
+    if let Some(ref dir) = dump_dir {
+        renderer
+            .save_backbuffer_to_png(&dir.join("06_album_hover_peak_1280x820.png"))
+            .expect("save 06_album_hover_peak");
+    }
+
+    // Leave window/card -> Frame 1 MUST immediately decay!
+    assert!(ui.on_mouse_leave());
+    ui.step_and_render_ex(&mut renderer, 1.0 / 60.0, false);
+    let alpha_f1 = ui.hover_alphas.get(&card0_hover_key).copied().unwrap_or(0.0);
+    assert!(
+        alpha_f1 < alpha_peak && alpha_f1 > 0.75,
+        "Frame 1 after leave must start fading immediately: peak={alpha_peak}, f1={alpha_f1}"
+    );
+    assert!(ui.has_settling_hover(), "hover must stay settling during fade-out");
+
+    // Frame 6 (~100ms): mid-fade MUST show intermediate luminance on real GPU pixels!
+    for _ in 0..5 {
+        ui.step_and_render_ex(&mut renderer, 1.0 / 60.0, false);
+    }
+    let alpha_f6 = ui.hover_alphas.get(&card0_hover_key).copied().unwrap_or(0.0);
+    let (_, _, px_f6) = renderer.readback_backbuffer_bgra().expect("readback album mid-fade");
+    let lum_f6 = luma(patch_avg_rgb(&px_f6, wa, ha, px0, py0, px1, py1));
+    assert!(
+        alpha_f6 < alpha_f1 && alpha_f6 > 0.25,
+        "Frame 6 alpha must decay smoothly: f1={alpha_f1}, f6={alpha_f6}"
+    );
+    assert!(
+        lum_f6 < lum_peak - 3.0 && lum_f6 > lum_idle + 3.0,
+        "Frame 6 GPU pixels must show genuine partial fade (not stuck at 100% or snapped to 0%): idle={lum_idle:.2}, f6={lum_f6:.2}, peak={lum_peak:.2}"
+    );
+    if let Some(ref dir) = dump_dir {
+        renderer
+            .save_backbuffer_to_png(&dir.join("07_album_hover_mid_fade_1280x820.png"))
+            .expect("save 07_album_hover_mid_fade");
+    }
+
+    // Frame 14 (~233ms): continues monotonic fade
+    for _ in 0..8 {
+        ui.step_and_render_ex(&mut renderer, 1.0 / 60.0, false);
+    }
+    let alpha_f14 = ui.hover_alphas.get(&card0_hover_key).copied().unwrap_or(0.0);
+    let (_, _, px_f14) = renderer.readback_backbuffer_bgra().expect("readback album late-fade");
+    let lum_f14 = luma(patch_avg_rgb(&px_f14, wa, ha, px0, py0, px1, py1));
+    assert!(alpha_f14 < alpha_f6 && alpha_f14 > 0.04);
+    assert!(
+        lum_f14 < lum_f6 - 1.5,
+        "Frame 14 GPU pixels must continue fading smoothly: f6={lum_f6:.2}, f14={lum_f14:.2}"
+    );
+
+    // Complete settle -> 0.0 alpha, pruned map, 0% idle CPU, pixels match idle baseline!
+    for _ in 0..45 {
+        ui.step_and_render_ex(&mut renderer, 1.0 / 60.0, false);
+    }
+    assert_eq!(ui.hover_alphas.get(&card0_hover_key).copied(), None);
+    assert_eq!(ui.active_hover_count(), 0);
+    assert!(!ui.has_settling_hover(), "must settle to has_settling_hover == false");
+    assert!(!ui.has_active_glass_motion, "glass springs must settle to 0% idle CPU");
+    let (_, _, px_settled) = renderer.readback_backbuffer_bgra().expect("readback album settled");
+    let lum_settled = luma(patch_avg_rgb(&px_settled, wa, ha, px0, py0, px1, py1));
+    assert!(
+        (lum_settled - lum_idle).abs() < 1.5,
+        "Settled pixels must return cleanly to idle baseline: idle={lum_idle:.2}, settled={lum_settled:.2}"
+    );
+    if let Some(ref dir) = dump_dir {
+        renderer
+            .save_backbuffer_to_png(&dir.join("08_album_hover_settled_1280x820.png"))
+            .expect("save 08_album_hover_settled");
+    }
+
+    assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+
+    let _ = std::fs::remove_file(&tmp_svg);
+    Theme::set_light_mode(prev_light);
+    drop(ui);
+    drop(renderer);
+    destroy_offscreen_test_window(hwnd, com_init);
+}

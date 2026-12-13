@@ -1,6 +1,55 @@
 use super::*;
 
 impl AppUi {
+    /// Renders a circular Liquid Glass card hover action button (`Play` or `•••`) driven
+    /// continuously by `hov_t` (`opacity = hov_t`, `scale = 0.88 + 0.12 * ease_out(hov_t)`).
+    /// Renders whenever `hov_t > 0.005` (never boolean-gated on `is_hovered`) so the instant
+    /// the pointer leaves a card, opacity and scale begin gliding smoothly to `0.0`.
+    pub(in crate::app_ui) fn draw_card_hover_action_circle(
+        &self,
+        r: &D2DRenderer,
+        base_rect: RectF,
+        icon: SfIcon,
+        icon_inset: f32,
+        hov_t: f32,
+    ) {
+        let alpha = hov_t.clamp(0.0, 1.0);
+        if alpha <= 0.005 {
+            return;
+        }
+        let ease_out = 1.0 - (1.0 - alpha).powi(3);
+        let scale = if self.settings.reduce_motion {
+            1.0
+        } else {
+            0.88 + 0.12 * ease_out
+        };
+        let w = base_rect.w * scale;
+        let h = base_rect.h * scale;
+        let rect = RectF::new(
+            base_rect.center_x() - w * 0.5,
+            base_rect.center_y() - h * 0.5,
+            w,
+            h,
+        );
+        let pc_hov = alpha > 0.35 && base_rect.contains(self.mouse_pos.0, self.mouse_pos.1);
+        r.draw_liquid_glass_button_alpha(
+            rect,
+            w.min(h) * 0.5,
+            GlassBtnVariant::Regular,
+            pc_hov,
+            self.mouse_down && pc_hov,
+            self.mouse_pos,
+            self.glass_off(),
+            alpha,
+        );
+        let scaled_inset = icon_inset * scale;
+        r.draw_icon(
+            icon,
+            rect.inset(scaled_inset, scaled_inset),
+            Theme::text_primary().with_alpha(alpha),
+        );
+    }
+
     pub(in crate::app_ui) fn draw_home_sections_page(
         &mut self,
         r: &mut D2DRenderer,
@@ -376,24 +425,13 @@ impl AppUi {
                         if !it.id.is_empty() {
                             let play_circle =
                                 RectF::new(card_r.right() - 48.0, card_r.y + 14.0, 34.0, 34.0);
-                            if hov_t > 0.04 {
-                                let pc_hov =
-                                    play_circle.contains(self.mouse_pos.0, self.mouse_pos.1);
-                                r.draw_liquid_glass_button(
-                                    play_circle,
-                                    17.0,
-                                    GlassBtnVariant::Regular,
-                                    pc_hov,
-                                    self.mouse_down,
-                                    self.mouse_pos,
-                                    self.glass_off(),
-                                );
-                                r.draw_icon(
-                                    SfIcon::Play,
-                                    play_circle.inset(9.0, 9.0),
-                                    Theme::text_primary(),
-                                );
-                            }
+                            self.draw_card_hover_action_circle(
+                                r,
+                                play_circle,
+                                SfIcon::Play,
+                                9.0,
+                                hov_t,
+                            );
                             let is_direct = matches!(
                                 it.kind.as_str(),
                                 "songs"
@@ -566,24 +604,13 @@ impl AppUi {
                         if !it.id.is_empty() {
                             let play_circle =
                                 RectF::new(art_r.right() - 46.0, art_r.bottom() - 46.0, 34.0, 34.0);
-                            if hov_t > 0.04 {
-                                let pc_hov =
-                                    play_circle.contains(self.mouse_pos.0, self.mouse_pos.1);
-                                r.draw_liquid_glass_button(
-                                    play_circle,
-                                    17.0,
-                                    GlassBtnVariant::Regular,
-                                    pc_hov,
-                                    self.mouse_down,
-                                    self.mouse_pos,
-                                    self.glass_off(),
-                                );
-                                r.draw_icon(
-                                    SfIcon::Play,
-                                    play_circle.inset(9.0, 9.0),
-                                    Theme::text_primary(),
-                                );
-                            }
+                            self.draw_card_hover_action_circle(
+                                r,
+                                play_circle,
+                                SfIcon::Play,
+                                9.0,
+                                hov_t,
+                            );
                             let is_direct = matches!(
                                 it.kind.as_str(),
                                 "songs"
@@ -787,24 +814,13 @@ impl AppUi {
                                 34.0,
                                 34.0,
                             );
-                            if hov_t > 0.05 {
-                                let pc_hov =
-                                    play_circle.contains(self.mouse_pos.0, self.mouse_pos.1);
-                                r.draw_liquid_glass_button(
-                                    play_circle,
-                                    17.0,
-                                    GlassBtnVariant::Regular,
-                                    pc_hov,
-                                    self.mouse_down,
-                                    self.mouse_pos,
-                                    self.glass_off(),
-                                );
-                                r.draw_icon(
-                                    SfIcon::Play,
-                                    play_circle.inset(9.0, 9.0),
-                                    Theme::text_primary(),
-                                );
-                            }
+                            self.draw_card_hover_action_circle(
+                                r,
+                                play_circle,
+                                SfIcon::Play,
+                                9.0,
+                                hov_t,
+                            );
                             let is_direct = matches!(
                                 it.kind.as_str(),
                                 "songs"
@@ -952,7 +968,7 @@ impl AppUi {
                                 Theme::text_muted(),
                             );
                         }
-                        if hov_t > 0.04 {
+                        if hov_t > 0.005 {
                             r.fill_rounded_rect(art_r, 6.0, Color::rgba(0, 0, 0, 0.44 * hov_t));
                             r.draw_icon(
                                 SfIcon::Play,
@@ -1566,22 +1582,13 @@ impl AppUi {
                         );
                         let play_circle =
                             RectF::new(art_r.right() - 40.0, art_r.bottom() - 40.0, 32.0, 32.0);
-                        if hov_t > 0.02 && !is_artist_card {
-                            let pc_hov =
-                                play_circle.contains(self.mouse_pos.0, self.mouse_pos.1);
-                            r.draw_liquid_glass_button(
+                        if !is_artist_card {
+                            self.draw_card_hover_action_circle(
+                                r,
                                 play_circle,
-                                16.0,
-                                GlassBtnVariant::Regular,
-                                pc_hov,
-                                self.mouse_down,
-                                self.mouse_pos,
-                                self.glass_off(),
-                            );
-                            r.draw_icon(
                                 SfIcon::Play,
-                                play_circle.inset(8.0, 8.0),
-                                Theme::text_primary(),
+                                8.0,
+                                hov_t,
                             );
                         }
                         r.draw_text(
@@ -2044,7 +2051,7 @@ impl AppUi {
                     Theme::text_muted(),
                 );
             }
-            if hov_t > 0.04 {
+            if hov_t > 0.005 {
                 r.fill_rounded_rect(art_r, 6.0, Color::rgba(0, 0, 0, 0.44 * hov_t));
                 r.draw_icon(
                     SfIcon::Play,
@@ -2451,19 +2458,13 @@ impl AppUi {
                         );
                         if !it.id.is_empty() {
                             let play_circle = RectF::new(card_r.right() - 48.0, card_r.y + 14.0, 34.0, 34.0);
-                            if hov_t > 0.04 {
-                                let pc_hov = play_circle.contains(self.mouse_pos.0, self.mouse_pos.1);
-                                r.draw_liquid_glass_button(
-                                    play_circle,
-                                    17.0,
-                                    GlassBtnVariant::Regular,
-                                    pc_hov,
-                                    self.mouse_down,
-                                    self.mouse_pos,
-                                    self.glass_off(),
-                                );
-                                r.draw_icon(SfIcon::Play, play_circle.inset(9.0, 9.0), Theme::text_primary());
-                            }
+                            self.draw_card_hover_action_circle(
+                                r,
+                                play_circle,
+                                SfIcon::Play,
+                                9.0,
+                                hov_t,
+                            );
                             let is_direct = matches!(
                                 it.play_kind.as_str(),
                                 "songs"
@@ -2624,19 +2625,13 @@ impl AppUi {
                         );
                         if !it.id.is_empty() {
                             let play_circle = RectF::new(art_r.right() - 46.0, art_r.bottom() - 46.0, 34.0, 34.0);
-                            if hov_t > 0.04 {
-                                let pc_hov = play_circle.contains(self.mouse_pos.0, self.mouse_pos.1);
-                                r.draw_liquid_glass_button(
-                                    play_circle,
-                                    17.0,
-                                    GlassBtnVariant::Regular,
-                                    pc_hov,
-                                    self.mouse_down,
-                                    self.mouse_pos,
-                                    self.glass_off(),
-                                );
-                                r.draw_icon(SfIcon::Play, play_circle.inset(9.0, 9.0), Theme::text_primary());
-                            }
+                            self.draw_card_hover_action_circle(
+                                r,
+                                play_circle,
+                                SfIcon::Play,
+                                9.0,
+                                hov_t,
+                            );
                             let is_direct = matches!(
                                 it.play_kind.as_str(),
                                 "songs"
@@ -2820,19 +2815,13 @@ impl AppUi {
                         );
                         if !it.id.is_empty() {
                             let play_circle = RectF::new(card_r.right() - 48.0, card_r.bottom() - 48.0, 34.0, 34.0);
-                            if hov_t > 0.05 {
-                                let pc_hov = play_circle.contains(self.mouse_pos.0, self.mouse_pos.1);
-                                r.draw_liquid_glass_button(
-                                    play_circle,
-                                    17.0,
-                                    GlassBtnVariant::Regular,
-                                    pc_hov,
-                                    self.mouse_down,
-                                    self.mouse_pos,
-                                    self.glass_off(),
-                                );
-                                r.draw_icon(SfIcon::Play, play_circle.inset(9.0, 9.0), Theme::text_primary());
-                            }
+                            self.draw_card_hover_action_circle(
+                                r,
+                                play_circle,
+                                SfIcon::Play,
+                                9.0,
+                                hov_t,
+                            );
                             let is_direct = matches!(
                                 it.play_kind.as_str(),
                                 "songs"
@@ -2934,7 +2923,7 @@ impl AppUi {
                             r.fill_rounded_rect(art_r, 6.0, Theme::bg_elevated());
                             r.draw_icon(SfIcon::MusicNote, art_r.inset(14.0, 14.0), Theme::text_muted());
                         }
-                        if hov_t > 0.04 {
+                        if hov_t > 0.005 {
                             r.fill_rounded_rect(art_r, 6.0, Color::rgba(0, 0, 0, 0.44 * hov_t));
                             r.draw_icon(
                                 SfIcon::Play,
@@ -3127,19 +3116,13 @@ impl AppUi {
                             1.0,
                         );
                         let play_circle = RectF::new(art_r.right() - 40.0, art_r.bottom() - 40.0, 32.0, 32.0);
-                        if hov_t > 0.02 {
-                            let pc_hov = play_circle.contains(self.mouse_pos.0, self.mouse_pos.1);
-                            r.draw_liquid_glass_button(
-                                play_circle,
-                                16.0,
-                                GlassBtnVariant::Regular,
-                                pc_hov,
-                                self.mouse_down,
-                                self.mouse_pos,
-                                self.glass_off(),
-                            );
-                            r.draw_icon(SfIcon::Play, play_circle.inset(8.0, 8.0), Theme::text_primary());
-                        }
+                        self.draw_card_hover_action_circle(
+                            r,
+                            play_circle,
+                            SfIcon::Play,
+                            8.0,
+                            hov_t,
+                        );
                         r.draw_text(
                             &it.title,
                             RectF::new(cx, art_r.bottom() + 8.0, card_w, 19.0),
@@ -3584,46 +3567,17 @@ impl AppUi {
                 1.0,
             );
 
-            // Liquid Glass Play button overlay in bottom-right corner of artwork (zero per-card PushLayer!)
+            // Liquid Glass Play & Playlist-More overlays driven continuously by `hov_t`
+            // (smooth opacity + subtle scale enter/exit with zero per-card PushLayer!)
             let play_circle = RectF::new(art_r.right() - 40.0, art_r.bottom() - 40.0, 32.0, 32.0);
             let exportable_pl_card = is_exportable_playlist_kind(&item.kind);
             let card_dots_circle = RectF::new(art_r.right() - 36.0, art_r.y + 8.0, 28.0, 28.0);
             if exportable_pl_card {
                 self.maybe_record_live_playlist_ctx_anchor(&item.id, card_dots_circle);
             }
-            if hov_t > 0.08 {
-                let pc_hov = play_circle.contains(self.mouse_pos.0, self.mouse_pos.1);
-                r.draw_liquid_glass_button(
-                    play_circle,
-                    16.0,
-                    GlassBtnVariant::Regular,
-                    pc_hov,
-                    self.mouse_down,
-                    self.mouse_pos,
-                    self.glass_off(),
-                );
-                r.draw_icon(
-                    SfIcon::Play,
-                    play_circle.inset(8.0, 8.0),
-                    Theme::text_primary().with_alpha(hov_t),
-                );
-                if exportable_pl_card {
-                    let cd_hov = card_dots_circle.contains(self.mouse_pos.0, self.mouse_pos.1);
-                    r.draw_liquid_glass_button(
-                        card_dots_circle,
-                        14.0,
-                        GlassBtnVariant::Regular,
-                        cd_hov,
-                        self.mouse_down,
-                        self.mouse_pos,
-                        self.glass_off(),
-                    );
-                    r.draw_icon(
-                        SfIcon::MoreDots,
-                        card_dots_circle.inset(6.0, 6.0),
-                        Theme::text_primary().with_alpha(hov_t),
-                    );
-                }
+            self.draw_card_hover_action_circle(r, play_circle, SfIcon::Play, 8.0, hov_t);
+            if exportable_pl_card {
+                self.draw_card_hover_action_circle(r, card_dots_circle, SfIcon::MoreDots, 6.0, hov_t);
             }
 
             r.draw_text(

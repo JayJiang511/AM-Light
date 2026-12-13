@@ -4,8 +4,112 @@ use super::*;
 const MINIMAL_ROW_H: f32 = 38.0;
 /// Minimal Mode media row vertical stride (row height + 2 DIP gap).
 const MINIMAL_ROW_STRIDE: f32 = MINIMAL_ROW_H + 2.0;
+/// Outer left/bottom margin around the sidebar bottom-left account/settings button.
+pub(in crate::app_ui) const SIDEBAR_FOOTER_MARGIN: f32 = 8.0;
+/// Height of the sidebar bottom-left account/settings button.
+pub(in crate::app_ui) const SIDEBAR_FOOTER_H: f32 = 44.0;
+
+/// Controls how [`AppUi::draw_ipad_sidebar`] paints its background surface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app_ui) enum SidebarBackdropMode {
+    /// Standard frosted glass + right-content ambient reflection (or narrow floating glass card).
+    Standard,
+    /// Full-window custom background is already drawn underneath (`0..win_w × 0..win_h`):
+    /// overlay translucent frosted glass so toggling/resizing never shifts the background.
+    CustomBgOverlay { is_solid: bool },
+    /// Backdrop already drawn at Z=0 or managed externally (album expand wave / AudioLink stage).
+    SkipBackdrop,
+}
+
+/// Computes canonical concentric top-bar metrics `(inset_xy, top_y, btn_h)` shared by BOTH
+/// the sidebar top header (`编辑`, collapse toggle) and the main-panel floating top bar
+/// (`<` back, reopen sidebar, functional pills, and window controls).
+///
+/// Concentric corner rule: for window corner radius `R` (`0..=28` DIP) and circular/capsule
+/// button radius `r = H / 2`, exact concentricity holds when outer margin `m = R - r` so the
+/// corner button center `(m + r, m + r)` coincides with the window corner center `(R, R)`.
+/// When `R - r < 10.0` (smaller radii or flush maximized/fullscreen windows), `m` clamps to
+/// `10.0` so corner buttons remain symmetric (`inset_xy == top_y`), clear of the 6 DIP frameless
+/// resize border, and 100% horizontally level across the entire window.
+#[inline]
+pub fn concentric_top_bar_metrics(win_corner_radius: f32, btn_h: f32) -> (f32, f32, f32) {
+    let h = if btn_h.is_finite() {
+        btn_h.clamp(24.0, 44.0)
+    } else {
+        Theme::TOP_BAR_H
+    };
+    let r = h * 0.5;
+    let win_r = if win_corner_radius.is_finite() {
+        win_corner_radius.clamp(0.0, 40.0)
+    } else {
+        0.0
+    };
+    let m = (win_r - r).max(10.0).min(18.0);
+    (m, m, h)
+}
+
+/// Computes asymmetric continuous-corner radii `[tl, tr, br, bl]` for the sidebar's bottom-left
+/// account/settings button so ONLY its bottom-left corner adapts concentrically to the window's
+/// bottom-left corner (`bl_r + margin_bl == win_r` whenever `win_r >= margin_bl + 10.0`),
+/// tapering smoothly to a crisp subtle `6.0` corner when `win_r == 0.0` (square/maximized window),
+/// while keeping `[tl, tr, br]` harmonious at `10.0`.
+#[inline]
+pub fn sidebar_footer_corner_radii(
+    win_corner_radius: f32,
+    margin_bl: f32,
+    btn_h: f32,
+) -> [f32; 4] {
+    let base = 10.0f32.min(btn_h * 0.5).max(0.0);
+    let max_bl = (btn_h * 0.5).min(24.0).max(base);
+    let m = if margin_bl.is_finite() {
+        margin_bl.max(0.0)
+    } else {
+        SIDEBAR_FOOTER_MARGIN
+    };
+    let win_r = if win_corner_radius.is_finite() {
+        win_corner_radius.clamp(0.0, 40.0)
+    } else {
+        0.0
+    };
+    let concentric_floor_win_r = m + base;
+    let bl_r = if win_r <= 0.25 {
+        6.0f32.min(max_bl)
+    } else if win_r < concentric_floor_win_r {
+        let t = (win_r / concentric_floor_win_r.max(1.0)).clamp(0.0, 1.0);
+        (6.0 + (base - 6.0) * t).min(max_bl)
+    } else {
+        (win_r - m).clamp(base, max_bl)
+    };
+    [base, base, base, bl_r]
+}
 
 impl AppUi {
+    /// Active outer window corner radius in DIPs (`0.0` when maximized or fullscreen).
+    #[inline]
+    pub fn effective_window_corner_radius(&self) -> f32 {
+        if self.is_window_maximized || self.is_window_fullscreen {
+            0.0
+        } else {
+            self.settings.window_corner_radius.clamp(0.0, 28.0)
+        }
+    }
+
+    /// Canonical concentric top-bar metrics `(inset_xy, top_y, btn_h)` for the current window state.
+    #[inline]
+    pub fn concentric_top_bar_metrics(&self) -> (f32, f32, f32) {
+        concentric_top_bar_metrics(self.effective_window_corner_radius(), Theme::TOP_BAR_H)
+    }
+
+    /// Asymmetric corner radii `[tl, tr, br, bl]` for the sidebar bottom-left button.
+    #[inline]
+    pub fn sidebar_footer_corner_radii(&self, is_floating_drawer: bool) -> [f32; 4] {
+        let outer_r = if is_floating_drawer {
+            16.0
+        } else {
+            self.effective_window_corner_radius()
+        };
+        sidebar_footer_corner_radii(outer_r, SIDEBAR_FOOTER_MARGIN, SIDEBAR_FOOTER_H)
+    }
     #[inline]
     pub(in crate::app_ui) fn sidebar_frosted_base_tint(&self) -> Color {
         if self.settings.custom_bg_mode == CustomBgMode::SolidColor {
@@ -328,12 +432,13 @@ impl AppUi {
         r: &mut D2DRenderer,
         sb: RectF,
         allow_live_glass: bool,
-        skip_backdrop: bool,
+        backdrop_mode: SidebarBackdropMode,
     ) {
         self.last_sidebar_eq_rect = None;
         let is_floating = self.last_win_w < Theme::SIDEBAR_AUTO_COLLAPSE_WIDTH;
         let is_light = Theme::is_light();
         let live_backdrop = self.surface_style().uses_live_backdrop();
+        let skip_backdrop = matches!(backdrop_mode, SidebarBackdropMode::SkipBackdrop);
         if live_backdrop && allow_live_glass && is_floating {
             // Narrow-window floating sidebar drawer uses LiquidGlass or rebuilt FrostedGlass!
             let sb_t = self.sidebar_open_spring.value.clamp(0.0, 1.0);
@@ -349,6 +454,17 @@ impl AppUi {
                 sb_alpha,
                 sb_blur_boost,
                 false,
+            );
+        } else if let SidebarBackdropMode::CustomBgOverlay { is_solid } = backdrop_mode {
+            let sb_base = self.sidebar_frosted_base_tint();
+            r.draw_frosted_custom_bg_sidebar(
+                sb,
+                is_light,
+                sb_base,
+                !live_backdrop,
+                self.settings.visual_render_tier,
+                is_solid,
+                allow_live_glass,
             );
         } else if live_backdrop {
             if !skip_backdrop && allow_live_glass {
@@ -416,14 +532,14 @@ impl AppUi {
         });
 
         let x0 = sb.x;
-        let pad_x = 14.0;
-        let top_y = Theme::TOP_BAR_Y;
-        let btn_h = Theme::TOP_BAR_H;
-        let btn_r = Theme::TOP_BAR_RADIUS;
+        let (tb_inset, top_y, btn_h) = self.concentric_top_bar_metrics();
+        let pad_x = tb_inset;
+        let btn_r = btn_h * 0.5;
         let edit_t = self.sidebar_edit_spring.value.clamp(0.0, 1.0);
 
-        // Top Header Row: Left `编辑` pill + Right Sidebar Collapse Circle (`sb.x`-relative for smooth slide!)
-        let edit_pill = RectF::new(x0 + pad_x, top_y, 58.0, btn_h);
+        // Top Header Row: Left `编辑` pill + Right Sidebar Collapse Circle (`sb.x`-relative for smooth slide,
+        // concentrically inset & 100% horizontally level with the main-panel top bar!)
+        let edit_pill = RectF::new(x0 + tb_inset, top_y, 58.0, btn_h);
         let edit_hov = self.sidebar_header_pill_hovered(edit_pill);
         r.draw_liquid_glass_button(
             edit_pill,
@@ -457,7 +573,7 @@ impl AppUi {
             action: UiAction::ToggleSidebarEdit,
         });
 
-        let collapse_btn = RectF::new(sb.right() - pad_x - btn_h, top_y, btn_h, btn_h);
+        let collapse_btn = RectF::new(sb.right() - tb_inset - btn_h, top_y, btn_h, btn_h);
         let col_hov = self.sidebar_header_pill_hovered(collapse_btn);
         r.draw_liquid_glass_button(
             collapse_btn,
@@ -910,7 +1026,7 @@ impl AppUi {
 
                         let pl_pending = self.settings.playback_backend.is_apple_music()
                             && self.pending_sync_count_for_playlist(&pl.id) > 0;
-                        let show_sb_dots = pl_t > 0.55 && hov_t > 0.08;
+                        let show_sb_dots = pl_t > 0.55 && hov_t > 0.005;
                         let right_reserve = if show_sb_dots && pl_pending {
                             76.0
                         } else if show_sb_dots || pl_pending {
@@ -955,23 +1071,25 @@ impl AppUi {
                         }
                         let sb_dots_r = RectF::new(row.right() - 26.0, row.y + 6.0, 24.0, 24.0);
                         self.maybe_record_live_playlist_ctx_anchor(&pl.id, sb_dots_r);
+                        let d_hov = show_sb_dots
+                            && sb_dots_r.contains(self.mouse_pos.0, self.mouse_pos.1);
+                        let d_hov_t =
+                            self.eval_hover_alpha(fnv1a_hover_key("sb_pl_dots", &pl.id), d_hov);
                         if show_sb_dots {
-                            let d_hov = sb_dots_r.contains(self.mouse_pos.0, self.mouse_pos.1);
-                            if d_hov {
+                            if d_hov_t > 0.005 {
                                 r.fill_rounded_rect(
                                     sb_dots_r,
                                     12.0,
-                                    Theme::ink(0.12 * row_alpha),
+                                    Theme::ink(0.12 * d_hov_t * hov_t * row_alpha),
                                 );
                             }
+                            let dots_col = Theme::text_secondary()
+                                .lerp(Theme::text_primary(), d_hov_t)
+                                .with_alpha(hov_t * row_alpha);
                             r.draw_icon(
                                 SfIcon::MoreDots,
                                 sb_dots_r.inset(4.5, 4.5),
-                                if d_hov {
-                                    Theme::text_primary().with_alpha(row_alpha)
-                                } else {
-                                    Theme::text_secondary().with_alpha(hov_t * row_alpha)
-                                },
+                                dots_col,
                             );
                         }
                         if pl_t > 0.55 {
@@ -1041,8 +1159,14 @@ impl AppUi {
 
         r.pop_clip();
 
-        // Bottom Account / Settings Footer (`sb.x`-relative)
-        let foot = RectF::new(x0 + 8.0, sb.bottom() - 52.0, sb.w - 16.0, 44.0);
+        // Bottom Account / Settings Footer (`sb.x`-relative) with concentric bottom-left corner radius
+        let foot = RectF::new(
+            x0 + SIDEBAR_FOOTER_MARGIN,
+            sb.bottom() - SIDEBAR_FOOTER_H - SIDEBAR_FOOTER_MARGIN,
+            sb.w - SIDEBAR_FOOTER_MARGIN * 2.0,
+            SIDEBAR_FOOTER_H,
+        );
+        let foot_radii = self.sidebar_footer_corner_radii(is_floating);
         let is_set = self.route == PageRoute::Settings;
         let has_playback_err = self.playback_mismatch_unread_count > 0;
         let foot_hov = foot.contains(self.mouse_pos.0, self.mouse_pos.1);
@@ -1053,15 +1177,15 @@ impl AppUi {
             } else {
                 Theme::accent().with_alpha(0.13 + 0.08 * foot_hov_t)
             };
-            r.fill_rounded_rect(foot, 10.0, err_bg);
-            r.stroke_rounded_rect(foot, 10.0, Theme::accent().with_alpha(0.45), 1.0);
+            r.fill_asymmetric_rounded_rect(foot, foot_radii, err_bg);
+            r.stroke_asymmetric_rounded_rect(foot, foot_radii, Theme::accent().with_alpha(0.45), 1.0);
         } else if is_set {
-            r.fill_rounded_rect(foot, 10.0, Theme::sidebar_selected());
-        } else if foot_hov_t > 0.005 {
+            r.fill_asymmetric_rounded_rect(foot, foot_radii, Theme::sidebar_selected());
+        } else if foot_hov_t > 0.004 {
             let rh = Theme::row_hover();
-            r.fill_rounded_rect(
+            r.fill_asymmetric_rounded_rect(
                 foot,
-                10.0,
+                foot_radii,
                 rh.with_alpha(rh.a * foot_hov_t),
             );
         }
@@ -2940,7 +3064,7 @@ impl AppUi {
 
     // ========================================================================
     // Floating Top Immersive Bar (`<` Back + Reopen Sidebar + Functional + Window Controls)
-    // Strict pixel-level centerline alignment (`Y = 14.0, H = 34.0, R = 17.0, center_y = 31.0`)!
+    // Shared concentric corner geometry (`concentric_top_bar_metrics`), 100% level with Sidebar!
     // ========================================================================
     pub(in crate::app_ui) fn draw_top_floating_nav(
         &mut self,
@@ -2948,10 +3072,9 @@ impl AppUi {
         area: RectF,
         sb_open_t: f32,
     ) {
-        let mut lx = area.x + 18.0;
-        let ty = Theme::TOP_BAR_Y;
-        let bh = Theme::TOP_BAR_H;
-        let br = Theme::TOP_BAR_RADIUS;
+        let (tb_inset, ty, bh) = self.concentric_top_bar_metrics();
+        let br = bh * 0.5;
+        let mut lx = area.x + tb_inset;
 
         let reopen_t = if self.is_window_fullscreen {
             0.0
@@ -3034,39 +3157,43 @@ impl AppUi {
             },
         });
 
-        // Top-right Unified Liquid Glass Window Controls
-        let cls_r = RectF::new(area.right() - 18.0 - bh, ty, bh, bh);
+        // Top-right Unified Liquid Glass Window Controls (concentric right & top inset = `tb_inset`)
+        let cls_r = RectF::new(area.right() - tb_inset - bh, ty, bh, bh);
         if self.is_window_fullscreen {
             let min_r = RectF::new(cls_r.x - 8.0 - bh, ty, bh, bh);
-            for (wr, ic, is_close, act) in [
-                (min_r, SfIcon::WinMinimize, false, UiAction::WindowMinimize),
-                (cls_r, SfIcon::WinClose, true, UiAction::WindowClose),
+            for (btn_key, wr, ic, is_close, act) in [
+                ("fs_min", min_r, SfIcon::WinMinimize, false, UiAction::WindowMinimize),
+                ("fs_cls", cls_r, SfIcon::WinClose, true, UiAction::WindowClose),
             ] {
                 let hov = wr.contains(self.mouse_pos.0, self.mouse_pos.1);
+                let hov_t = self.eval_hover_alpha(fnv1a_hover_key("tb_win", btn_key), hov);
                 r.draw_liquid_glass_floating_button(
                     wr,
                     br,
-                    if is_close && hov {
-                        GlassBtnVariant::Tinted(Theme::accent())
-                    } else {
-                        GlassBtnVariant::Regular
-                    },
+                    GlassBtnVariant::Regular,
                     hov,
                     self.mouse_down,
                     self.mouse_pos,
                     self.glass_off(),
                 );
-                r.draw_icon(
-                    ic,
-                    wr.inset(9.5, 9.5),
-                    if is_close && hov {
-                        Color::rgb(255, 255, 255)
-                    } else if hov {
-                        Theme::text_primary()
-                    } else {
-                        Theme::text_secondary()
-                    },
-                );
+                if is_close && hov_t > 0.005 {
+                    r.draw_liquid_glass_button_alpha(
+                        wr,
+                        br,
+                        GlassBtnVariant::Tinted(Theme::accent()),
+                        hov,
+                        self.mouse_down,
+                        self.mouse_pos,
+                        self.glass_off(),
+                        hov_t,
+                    );
+                }
+                let ic_col = if is_close {
+                    Theme::text_secondary().lerp(Color::rgb(255, 255, 255), hov_t)
+                } else {
+                    Theme::text_secondary().lerp(Theme::text_primary(), hov_t)
+                };
+                r.draw_icon(ic, wr.inset(9.5, 9.5), ic_col);
                 self.hit_regions.push(HitRegion {
                     rect: wr,
                     action: act,
@@ -3079,6 +3206,7 @@ impl AppUi {
             let pill_w = (txt_w + 16.0 + 6.0 + 26.0).clamp(96.0, 214.0);
             let fs_pill = RectF::new(min_r.x - 14.0 - pill_w, ty, pill_w, bh);
             let fs_hov = fs_pill.contains(self.mouse_pos.0, self.mouse_pos.1);
+            let fs_hov_t = self.eval_hover_alpha(fnv1a_hover_key("tb_win", "fs_exit"), fs_hov);
             r.draw_liquid_glass_floating_button(
                 fs_pill,
                 br,
@@ -3088,11 +3216,7 @@ impl AppUi {
                 self.mouse_pos,
                 self.glass_off(),
             );
-            let fg = if fs_hov {
-                Theme::text_primary()
-            } else {
-                Theme::text_primary().with_alpha(0.90)
-            };
+            let fg = Theme::text_primary().with_alpha(0.90 + 0.10 * fs_hov_t);
             let content_w = (16.0 + 6.0 + txt_w).min(fs_pill.w - 16.0);
             let start_x = fs_pill.center_x() - content_w * 0.5;
             let ic_r = RectF::new(start_x, fs_pill.center_y() - 8.0, 16.0, 16.0);
@@ -3122,9 +3246,10 @@ impl AppUi {
         let max_r = RectF::new(cls_r.x - 8.0 - bh, ty, bh, bh);
         let min_r = RectF::new(max_r.x - 8.0 - bh, ty, bh, bh);
 
-        for (wr, ic, is_close, act) in [
-            (min_r, SfIcon::WinMinimize, false, UiAction::WindowMinimize),
+        for (btn_key, wr, ic, is_close, act) in [
+            ("min", min_r, SfIcon::WinMinimize, false, UiAction::WindowMinimize),
             (
+                "max",
                 max_r,
                 if self.is_window_maximized {
                     SfIcon::WinRestore
@@ -3134,33 +3259,37 @@ impl AppUi {
                 false,
                 UiAction::WindowToggleMaximize,
             ),
-            (cls_r, SfIcon::WinClose, true, UiAction::WindowClose),
+            ("cls", cls_r, SfIcon::WinClose, true, UiAction::WindowClose),
         ] {
             let hov = wr.contains(self.mouse_pos.0, self.mouse_pos.1);
+            let hov_t = self.eval_hover_alpha(fnv1a_hover_key("tb_win", btn_key), hov);
             r.draw_liquid_glass_floating_button(
                 wr,
                 br,
-                if is_close && hov {
-                    GlassBtnVariant::Tinted(Theme::accent())
-                } else {
-                    GlassBtnVariant::Regular
-                },
+                GlassBtnVariant::Regular,
                 hov,
                 self.mouse_down,
                 self.mouse_pos,
                 self.glass_off(),
             );
-            r.draw_icon(
-                ic,
-                wr.inset(9.5, 9.5),
-                if is_close && hov {
-                    Color::rgb(255, 255, 255)
-                } else if hov {
-                    Theme::text_primary()
-                } else {
-                    Theme::text_secondary()
-                },
-            );
+            if is_close && hov_t > 0.005 {
+                r.draw_liquid_glass_button_alpha(
+                    wr,
+                    br,
+                    GlassBtnVariant::Tinted(Theme::accent()),
+                    hov,
+                    self.mouse_down,
+                    self.mouse_pos,
+                    self.glass_off(),
+                    hov_t,
+                );
+            }
+            let ic_col = if is_close {
+                Theme::text_secondary().lerp(Color::rgb(255, 255, 255), hov_t)
+            } else {
+                Theme::text_secondary().lerp(Theme::text_primary(), hov_t)
+            };
+            r.draw_icon(ic, wr.inset(9.5, 9.5), ic_col);
             self.hit_regions.push(HitRegion {
                 rect: wr,
                 action: act,
@@ -3175,6 +3304,7 @@ impl AppUi {
             let fs_r = RectF::new(next_left_anchor - 8.0 - bh, ty, bh, bh);
             next_left_anchor = fs_r.x;
             let hov = fs_r.contains(self.mouse_pos.0, self.mouse_pos.1);
+            let hov_t = self.eval_hover_alpha(fnv1a_hover_key("tb_fn", "fs"), hov);
             r.draw_liquid_glass_floating_button(
                 fs_r,
                 br,
@@ -3187,11 +3317,7 @@ impl AppUi {
             r.draw_icon(
                 SfIcon::FullscreenEnter,
                 fs_r.inset(9.5, 9.5),
-                if hov {
-                    Theme::text_primary()
-                } else {
-                    Theme::text_secondary()
-                },
+                Theme::text_secondary().lerp(Theme::text_primary(), hov_t),
             );
             self.hit_regions.push(HitRegion {
                 rect: fs_r,
@@ -3202,6 +3328,7 @@ impl AppUi {
             let lt_r = RectF::new(next_left_anchor - 8.0 - bh, ty, bh, bh);
             self.lt_btn_anchor = lt_r;
             let lt_hov = lt_r.contains(self.mouse_pos.0, self.mouse_pos.1);
+            let lt_hov_t = self.eval_hover_alpha(fnv1a_hover_key("tb_fn", "lt"), lt_hov);
             let lt_tinted = lt_active || self.listen_together.modal_open;
             r.draw_liquid_glass_floating_button(
                 lt_r,
@@ -3221,10 +3348,8 @@ impl AppUi {
                 lt_r.inset(7.5, 7.5),
                 if lt_tinted {
                     Color::rgb(255, 255, 255)
-                } else if lt_hov {
-                    Theme::text_primary()
                 } else {
-                    Theme::text_secondary()
+                    Theme::text_secondary().lerp(Theme::text_primary(), lt_hov_t)
                 },
             );
             if lt_active {
@@ -3240,6 +3365,7 @@ impl AppUi {
         }
         {
             let hov = min_mode_r.contains(self.mouse_pos.0, self.mouse_pos.1);
+            let hov_t = self.eval_hover_alpha(fnv1a_hover_key("tb_fn", "min_mode"), hov);
             r.draw_liquid_glass_floating_button(
                 min_mode_r,
                 br,
@@ -3252,11 +3378,7 @@ impl AppUi {
             r.draw_icon(
                 SfIcon::MinimalMode,
                 min_mode_r.inset(8.5, 8.5),
-                if hov {
-                    Theme::text_primary()
-                } else {
-                    Theme::text_secondary()
-                },
+                Theme::text_secondary().lerp(Theme::text_primary(), hov_t),
             );
             self.hit_regions.push(HitRegion {
                 rect: min_mode_r,
@@ -3340,19 +3462,21 @@ impl AppUi {
         let cy = pill.center_y();
         let is_playing = self.smtc.status == "Playing";
 
-        // Left Transport Cluster (`Shuffle`, `Prev`, `Play/Pause`, `Next`, `Repeat` — Liquid Glass hover!)
+        // Left Transport Cluster (`Shuffle`, `Prev`, `Play/Pause`, `Next`, `Repeat` — smooth Liquid Glass hover!)
         let mut cx = pill.x + 26.0;
         let shuf_r = RectF::new(cx - 14.0, cy - 14.0, 28.0, 28.0);
         let shuf_hov = shuf_r.contains(self.mouse_pos.0, self.mouse_pos.1);
-        if shuf_hov {
-            r.draw_liquid_glass_button(
+        let shuf_hov_t = self.eval_hover_alpha(fnv1a_hover_key("mini_btn", "shuf"), shuf_hov);
+        if shuf_hov_t > 0.005 {
+            r.draw_liquid_glass_button_alpha(
                 shuf_r,
                 14.0,
                 GlassBtnVariant::Subtle,
-                true,
-                self.mouse_down,
+                shuf_hov,
+                self.mouse_down && shuf_hov,
                 self.mouse_pos,
                 self.glass_off(),
+                shuf_hov_t,
             );
         }
         let shuf_col = if self.shuffle_on {
@@ -3361,10 +3485,8 @@ impl AppUi {
             } else {
                 Color::rgb(255, 255, 255)
             }
-        } else if shuf_hov {
-            Theme::ink(0.86)
         } else {
-            Theme::ink(0.56)
+            Theme::ink(0.56 + 0.30 * shuf_hov_t)
         };
         r.draw_icon(SfIcon::Shuffle, shuf_r.inset(5.5, 5.5), shuf_col);
         if self.shuffle_on {
@@ -3387,15 +3509,17 @@ impl AppUi {
 
         let prev_r = RectF::new(cx - 16.0, cy - 16.0, 32.0, 32.0);
         let prev_hov = prev_r.contains(self.mouse_pos.0, self.mouse_pos.1);
-        if prev_hov {
-            r.draw_liquid_glass_button(
+        let prev_hov_t = self.eval_hover_alpha(fnv1a_hover_key("mini_btn", "prev"), prev_hov);
+        if prev_hov_t > 0.005 {
+            r.draw_liquid_glass_button_alpha(
                 prev_r,
                 16.0,
                 GlassBtnVariant::Regular,
-                true,
-                self.mouse_down,
+                prev_hov,
+                self.mouse_down && prev_hov,
                 self.mouse_pos,
                 self.glass_off(),
+                prev_hov_t,
             );
         }
         r.draw_icon(SfIcon::Prev, prev_r.inset(7.0, 7.0), Theme::text_primary());
@@ -3407,15 +3531,18 @@ impl AppUi {
 
         let play_r = RectF::new(cx - 19.0, cy - 19.0, 38.0, 38.0);
         let play_hov = play_r.contains(self.mouse_pos.0, self.mouse_pos.1);
-        if play_hov || self.playback_loading {
-            r.draw_liquid_glass_button(
+        let play_hov_t = self.eval_hover_alpha(fnv1a_hover_key("mini_btn", "play"), play_hov);
+        let play_bg_a = if self.playback_loading { 1.0 } else { play_hov_t };
+        if play_bg_a > 0.005 {
+            r.draw_liquid_glass_button_alpha(
                 play_r,
                 19.0,
                 GlassBtnVariant::Regular,
                 play_hov,
-                self.mouse_down,
+                self.mouse_down && play_hov,
                 self.mouse_pos,
                 self.glass_off(),
+                play_bg_a,
             );
         }
         if self.playback_loading {
@@ -3439,15 +3566,17 @@ impl AppUi {
 
         let next_r = RectF::new(cx - 16.0, cy - 16.0, 32.0, 32.0);
         let next_hov = next_r.contains(self.mouse_pos.0, self.mouse_pos.1);
-        if next_hov {
-            r.draw_liquid_glass_button(
+        let next_hov_t = self.eval_hover_alpha(fnv1a_hover_key("mini_btn", "next"), next_hov);
+        if next_hov_t > 0.005 {
+            r.draw_liquid_glass_button_alpha(
                 next_r,
                 16.0,
                 GlassBtnVariant::Regular,
-                true,
-                self.mouse_down,
+                next_hov,
+                self.mouse_down && next_hov,
                 self.mouse_pos,
                 self.glass_off(),
+                next_hov_t,
             );
         }
         r.draw_icon(SfIcon::Next, next_r.inset(7.0, 7.0), Theme::text_primary());
@@ -3459,16 +3588,18 @@ impl AppUi {
 
         let rep_r = RectF::new(cx - 14.0, cy - 14.0, 28.0, 28.0);
         let rep_hov = rep_r.contains(self.mouse_pos.0, self.mouse_pos.1);
+        let rep_hov_t = self.eval_hover_alpha(fnv1a_hover_key("mini_btn", "rep"), rep_hov);
         let rep_active = self.repeat_mode.is_active() || self.repeat_on;
-        if rep_hov {
-            r.draw_liquid_glass_button(
+        if rep_hov_t > 0.005 {
+            r.draw_liquid_glass_button_alpha(
                 rep_r,
                 14.0,
                 GlassBtnVariant::Subtle,
-                true,
-                self.mouse_down,
+                rep_hov,
+                self.mouse_down && rep_hov,
                 self.mouse_pos,
                 self.glass_off(),
+                rep_hov_t,
             );
         }
         let rep_col = if rep_active {
@@ -3477,10 +3608,8 @@ impl AppUi {
             } else {
                 Color::rgb(255, 255, 255)
             }
-        } else if rep_hov {
-            Theme::ink(0.86)
         } else {
-            Theme::ink(0.56)
+            Theme::ink(0.56 + 0.30 * rep_hov_t)
         };
         r.draw_icon(
             if self.repeat_mode.is_one() {
@@ -3670,11 +3799,12 @@ impl AppUi {
                 24.0,
             );
             let shov = sr.contains(self.mouse_pos.0, self.mouse_pos.1);
+            let shov_t = self.eval_hover_alpha(fnv1a_hover_key("mini_btn", "sleep"), shov);
             let acc = self.settings.playback_backend.accent_color();
             r.fill_rounded_rect(
                 sr,
                 12.0,
-                acc.with_alpha(if shov { 0.34 } else { 0.22 }),
+                acc.with_alpha(0.22 + 0.12 * shov_t),
             );
             r.stroke_rounded_rect(sr, 12.0, acc.with_alpha(0.55), 1.0);
             r.draw_mono_text(
@@ -3700,26 +3830,30 @@ impl AppUi {
         let queue_br = RectF::new(right_cluster_start + 108.0, cy - 16.0, 32.0, 32.0);
         self.queue_popover_anchor = queue_br;
 
-        for (br, ic_opt, active, act) in [
+        for (btn_key, br, ic_opt, active, act) in [
             (
+                "more",
                 more_br,
                 Some(SfIcon::MoreDots),
                 self.show_more_popover,
                 UiAction::ToggleMorePopover,
             ),
             (
+                "dl",
                 dl_br,
                 None,
                 self.settings.desktop_lyrics_enabled,
                 UiAction::ToggleDesktopLyrics,
             ),
             (
+                "lyr",
                 lyr_br,
                 Some(SfIcon::LyricsBubble),
                 self.show_lyrics_overlay,
                 UiAction::ToggleLyricsOverlay,
             ),
             (
+                "queue",
                 queue_br,
                 Some(SfIcon::QueueList),
                 self.show_queue_popover,
@@ -3727,8 +3861,10 @@ impl AppUi {
             ),
         ] {
             let bhov = br.contains(self.mouse_pos.0, self.mouse_pos.1);
-            if active || bhov {
-                r.draw_liquid_glass_button(
+            let bhov_t = self.eval_hover_alpha(fnv1a_hover_key("mini_btn", btn_key), bhov);
+            let bg_op = if active { 1.0 } else { bhov_t };
+            if bg_op > 0.005 {
+                r.draw_liquid_glass_button_alpha(
                     br,
                     16.0,
                     if active {
@@ -3737,9 +3873,10 @@ impl AppUi {
                         GlassBtnVariant::Regular
                     },
                     bhov,
-                    self.mouse_down,
+                    self.mouse_down && bhov,
                     self.mouse_pos,
                     self.glass_off(),
+                    bg_op,
                 );
             }
             let fg = if active {

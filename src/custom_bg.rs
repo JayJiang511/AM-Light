@@ -4815,6 +4815,68 @@ pub mod win_engine {
             }
         }
 
+        /// Pre-bakes the downsampled blurred offscreen target when `cfg.blur_dip > 0.25` and the
+        /// blur cache misses. Callers with an active dirty clip should suspend the clip around this
+        /// call and resume it before `draw_media`, ensuring `DrawBitmap` respects partial dirty clips.
+        #[allow(clippy::too_many_arguments)]
+        pub fn prepare_blur_if_needed(
+            &mut self,
+            area: RectF,
+            cfg: &CustomBgConfig,
+            time_sec: f64,
+            reduce_motion: bool,
+            dpi_scale: f32,
+            active_target: &ID2D1Bitmap1,
+            wic: &IWICImagingFactory,
+            d2d_factory: &ID2D1Factory1,
+            dc: &ID2D1DeviceContext,
+            solid_brush: &ID2D1SolidColorBrush,
+            round_stroke: &ID2D1StrokeStyle,
+        ) {
+            if cfg.mode != CustomBgMode::CustomMedia || area.w <= 1.0 || area.h <= 1.0 {
+                return;
+            }
+            let clean = cfg.sanitized();
+            if clean.blur_dip <= 0.25 {
+                return;
+            }
+            self.ensure_loaded(&clean.media_path, wic, dc);
+            if matches!(self.media, LoadedMedia::Empty) {
+                return;
+            }
+            let eval_t = if reduce_motion { 0.0 } else { time_sec.max(0.0) };
+            let is_static = !self.media_kind.is_animated() || reduce_motion;
+            let s = dpi_scale.max(1.0);
+            let div = blur_downsample_div(clean.blur_dip);
+            let bw = (((area.w * s) / div).ceil() as u32).clamp(16, 2048);
+            let bh = (((area.h * s) / div).ceil() as u32).clamp(16, 2048);
+            let blur_q = (clean.blur_dip * 10.0).round() as u16;
+            let dim_q = (clean.dim * 1000.0).round() as u16;
+            let cache_key = self
+                .blur_source_frame_key(eval_t, reduce_motion)
+                .map(|fk| (self.media_gen, fk, blur_q, dim_q, bw, bh));
+            let cache_hit = cache_key.is_some()
+                && self.blur_cache_key == cache_key
+                && self.blur_out_bmp.is_some();
+            if !cache_hit {
+                let baked = self.bake_blurred_media(
+                    bw,
+                    bh,
+                    clean.blur_dip * s / div,
+                    eval_t,
+                    reduce_motion,
+                    is_static,
+                    dpi_scale,
+                    active_target,
+                    d2d_factory,
+                    dc,
+                    solid_brush,
+                    round_stroke,
+                );
+                self.blur_cache_key = if baked { cache_key } else { None };
+            }
+        }
+
         /// Renders `CustomBgMode::CustomMedia` (images, animated GIF/WebP, static/animated SVG,
         /// looping video) into `area`, applying optional GPU Gaussian blur (`blur_dip`) and dark
         /// dimming scrim (`dim`). Caller handles `SolidColor` via the GPU dithered ambient pass.

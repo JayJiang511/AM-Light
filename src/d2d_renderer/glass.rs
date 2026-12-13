@@ -96,6 +96,44 @@ impl D2DRenderer {
             reduce_transparency,
             true,
             None,
+            1.0,
+        );
+    }
+
+    /// Continuous-opacity variant of [`Self::draw_liquid_glass_button`] with zero `PushLayer`
+    /// overhead — ideal for hover-revealed play buttons, MiniPlayer controls, and track-row pills
+    /// that fade in/out smoothly from `0.0..=1.0`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_liquid_glass_button_alpha(
+        &self,
+        rect: RectF,
+        radius: f32,
+        variant: GlassBtnVariant,
+        hovered: bool,
+        pressed: bool,
+        mouse_pos: (f32, f32),
+        reduce_transparency: bool,
+        opacity: f32,
+    ) {
+        let op = if opacity.is_finite() {
+            opacity.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        if op <= 0.004 {
+            return;
+        }
+        self.draw_liquid_glass_button_impl(
+            rect,
+            radius,
+            variant,
+            hovered,
+            pressed,
+            mouse_pos,
+            reduce_transparency,
+            true,
+            None,
+            op,
         );
     }
 
@@ -111,8 +149,14 @@ impl D2DRenderer {
         reduce_transparency: bool,
         draw_shadow: bool,
         pre_sampled_anim: Option<(f32, f32, f32, (f32, f32))>,
+        opacity: f32,
     ) {
-        if rect.w <= 1.0 || rect.h <= 1.0 {
+        let op = if opacity.is_finite() {
+            opacity.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        if rect.w <= 1.0 || rect.h <= 1.0 || op <= 0.004 {
             return;
         }
         let style = self.resolve_surface_style(reduce_transparency);
@@ -248,9 +292,15 @@ impl D2DRenderer {
             };
             if draw_shadow {
                 if self.light_mode {
-                    self.draw_light_ambient_shadow(r, rad, hover_t * 0.5, press_t, self.glass_shadow_scale * 0.65);
+                    self.draw_light_ambient_shadow(
+                        r,
+                        rad,
+                        hover_t * 0.5,
+                        press_t,
+                        self.glass_shadow_scale * 0.65 * op,
+                    );
                 } else {
-                    let sh_s = self.glass_shadow_scale.clamp(0.0, 1.2);
+                    let sh_s = self.glass_shadow_scale.clamp(0.0, 1.2) * op;
                     if sh_s > 0.01 {
                         self.draw_exterior_glass_shadow(
                             r,
@@ -262,27 +312,27 @@ impl D2DRenderer {
                     }
                 }
             }
-            self.fill_rounded_rect(r, rad, fill);
+            self.fill_rounded_rect(r, rad, fill.with_alpha(fill.a * op));
             // Subtle inner bevel hairline so frosted/solid surfaces stay crisp against dark/light canvases
             let ir = r.inset(1.0, 1.0);
             if ir.w > 4.0 && ir.h > 4.0 {
                 let inner_col = if self.light_mode {
-                    Color::rgba(255, 255, 255, if is_frosted { 0.52 } else { 0.44 })
+                    Color::rgba(255, 255, 255, (if is_frosted { 0.52 } else { 0.44 }) * op)
                 } else {
-                    Color::rgba(255, 255, 255, if is_frosted { 0.11 } else { 0.08 })
+                    Color::rgba(255, 255, 255, (if is_frosted { 0.11 } else { 0.08 }) * op)
                 };
                 self.stroke_rounded_rect(ir, (rad - 1.0).max(0.0), inner_col, 1.0);
             }
             // Crisp dark outer perimeter rim border (`rgba(0,0,0,0.42)` Dark / `rgba(15,23,42,0.22)` Light)
-            self.stroke_rounded_rect(r, rad, self.frosted_outer_rim_color(1.0), 1.1);
+            self.stroke_rounded_rect(r, rad, self.frosted_outer_rim_color(op), 1.1);
             // Smooth directional cursor-tracking hover border gradient highlight (0 COM allocs!)
-            self.draw_hover_border_gradient_highlight(r, rad, hover_t, press_t, caustic_pt);
+            self.draw_hover_border_gradient_highlight(r, rad, hover_t * op, press_t * op, caustic_pt);
         } else {
             // 1. Exterior-only contact + ambient shadow (hardware DrawRoundedRectangle, 0 COM allocs)
             if draw_shadow && self.light_mode {
-                self.draw_light_ambient_shadow(r, rad, hover_t, press_t, self.glass_shadow_scale);
+                self.draw_light_ambient_shadow(r, rad, hover_t, press_t, self.glass_shadow_scale * op);
             } else if draw_shadow {
-                let sh_s = self.glass_shadow_scale.clamp(0.0, 1.5);
+                let sh_s = self.glass_shadow_scale.clamp(0.0, 1.5) * op;
                 if sh_s > 0.01 {
                     let sh_close = (0.14 + hover_t * 0.08 - press_t * 0.05).clamp(0.06, 0.24) * sh_s;
                     let sh_far = (0.06 + hover_t * 0.04 - press_t * 0.02).clamp(0.02, 0.12) * sh_s;
@@ -397,14 +447,16 @@ impl D2DRenderer {
                 self.glaze_neutral_glass(variant, c_top),
                 self.glaze_neutral_glass(variant, c_bot),
             );
+            let c_top = c_top.with_alpha(c_top.a * op);
+            let c_bot = c_bot.with_alpha(c_bot.a * op);
 
             self.fill_linear_gradient_rect(r, rad, r.x, r.y, r.x, r.bottom(), c_top, c_bot);
 
             // 3. Smooth Cursor-Tracking Luminous Optical Caustic Glow (cached unit-alpha brush!)
             let near_box = r.inset(-40.0, -28.0);
             if near_box.contains(mouse_pos.0, mouse_pos.1) || hover_t > 0.02 {
-                let caustic_a = (0.055 + hover_t * 0.16 + press_t * 0.06).clamp(0.0, 0.28);
-                if caustic_a > 0.01 {
+                let caustic_a = (0.055 + hover_t * 0.16 + press_t * 0.06).clamp(0.0, 0.28) * op;
+                if caustic_a > 0.008 {
                     if let Some(ref cb) = self.glass_caustic_brush {
                         let rad_glow = r.w.max(r.h) * 1.05 + 12.0;
                         unsafe {
@@ -419,7 +471,7 @@ impl D2DRenderer {
             }
 
             // 4. Strictly VERTICAL Top & Bottom iPadOS 26 Specular Rim Highlights (cached brushes!)
-            self.draw_vertical_glass_rim(r, rad, hover_t, rim_op, dark_sep);
+            self.draw_vertical_glass_rim(r, rad, hover_t, rim_op * op, dark_sep * op);
         }
 
         if scaled_xf {
@@ -746,6 +798,7 @@ impl D2DRenderer {
             reduce_transparency,
             !used_live_backdrop,
             anim_sample,
+            1.0,
         );
     }
 
@@ -4767,6 +4820,458 @@ impl D2DRenderer {
                 1.0,
             );
         }
+    }
+
+    /// Renders a translucent frosted-glass sidebar overlay directly on top of an already-drawn
+    /// full-window custom background (`0..win_w × 0..win_h`).
+    ///
+    /// - For `CustomMedia` with Liquid Glass enabled (`!reduce_transparency && allow_live_blur`),
+    ///   samples and GPU-blurs the exact background pixels underneath `sb_rect` (reusing the
+    ///   existing downsampled sidebar GPU targets with zero new allocations) so the custom
+    ///   background flows continuously behind the sidebar with frosted vibrancy and WCAG AA contrast.
+    /// - For `SolidColor` or during mid-slide opacity layers, composites a calibrated translucent
+    ///   frost veil + crisp right-edge hairline so toggling/resizing the sidebar never shifts or
+    ///   re-crops the custom background.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_frosted_custom_bg_sidebar(
+        &mut self,
+        sb_rect: RectF,
+        is_light: bool,
+        frosted_tint: Color,
+        reduce_transparency: bool,
+        render_tier: VisualRenderTier,
+        is_solid_custom_bg: bool,
+        allow_live_blur: bool,
+    ) {
+        if !sb_rect.w.is_finite()
+            || !sb_rect.h.is_finite()
+            || sb_rect.w <= 1.0
+            || sb_rect.h <= 1.0
+            || sb_rect.right() <= 0.5
+        {
+            return;
+        }
+        let win_w = self.logical_width();
+        let win_h = self.logical_height();
+        let vx0 = sb_rect.x.clamp(0.0, win_w);
+        let vy0 = sb_rect.y.clamp(0.0, win_h);
+        let vx1 = sb_rect.right().clamp(0.0, win_w);
+        let vy1 = sb_rect.bottom().clamp(0.0, win_h);
+        if vx1 - vx0 <= 1.0 || vy1 - vy0 <= 1.0 {
+            return;
+        }
+        let vis_rect = RectF::new(vx0, vy0, vx1 - vx0, vy1 - vy0);
+        let s = self.dpi_scale.max(1.0);
+
+        let sb_l_px = (vis_rect.x * s).floor() as i32;
+        let sb_t_px = (vis_rect.y * s).floor() as i32;
+        let sb_r_px = (vis_rect.right() * s).ceil() as i32;
+        let sb_b_px = (vis_rect.bottom() * s).ceil() as i32;
+        let clipped_out = {
+            let ds = self.dirty_state.borrow();
+            ds.active_dirty_clip_pushed
+                && ds.active_dirty_clip_px.is_some_and(|c| {
+                    c.right <= sb_l_px
+                        || c.left >= sb_r_px
+                        || c.bottom <= sb_t_px
+                        || c.top >= sb_b_px
+                })
+        };
+        if clipped_out {
+            return;
+        }
+
+        let hairline_col = if is_light {
+            Color::rgba(0, 0, 0, 0.09)
+        } else {
+            Color::rgba(255, 255, 255, 0.14)
+        };
+
+        if reduce_transparency {
+            let scrim = if is_solid_custom_bg {
+                frosted_tint.with_alpha(if is_light { 0.72 } else { 0.76 })
+            } else if is_light {
+                Color::rgba(244, 246, 250, 0.84)
+            } else {
+                Color::rgba(20, 20, 26, 0.84)
+            };
+            self.fill_rect(vis_rect, scrim);
+            self.draw_line(
+                sb_rect.right() - 0.5,
+                vis_rect.y,
+                sb_rect.right() - 0.5,
+                vis_rect.bottom(),
+                hairline_col,
+                1.0,
+            );
+            return;
+        }
+
+        let mut drew_live_blur = false;
+        if !is_solid_custom_bg
+            && allow_live_blur
+            && self.glass_refraction_blend > 0.05
+            && self.sidebar_reflect_blur_effect.is_some()
+        {
+            let src_x_px = (sb_l_px.max(0) as u32).min(self.width_px);
+            let src_y_px = (sb_t_px.max(0) as u32).min(self.height_px);
+            let src_r_px = (sb_r_px.max(0) as u32).clamp(src_x_px, self.width_px);
+            let src_b_px = (sb_b_px.max(0) as u32).clamp(src_y_px, self.height_px);
+            let cap_w = src_r_px.saturating_sub(src_x_px);
+            let cap_h = src_b_px.saturating_sub(src_y_px);
+            if cap_w >= 4 && cap_h >= 4 {
+                if let Some(active_tgt) = self.active_draw_target().cloned() {
+                    let (down_div, sigma_down, blur_opt) =
+                        Self::sidebar_reflect_tier_params(render_tier, s);
+                    let down_w = ((cap_w as f32) / down_div).ceil().clamp(8.0, 256.0) as u32;
+                    let down_h = ((cap_h as f32) / down_div).ceil().clamp(16.0, 512.0) as u32;
+                    unsafe {
+                        let want_premul =
+                            self.premultiplied_swapchain || self.in_lyrics_transition_sheet;
+                        if self.sidebar_reflect_cap_bmp.is_none()
+                            || cap_w > self.sidebar_reflect_cap_w
+                            || cap_h > self.sidebar_reflect_cap_h
+                            || self.sidebar_reflect_cap_premul != want_premul
+                        {
+                            let alloc_w = ((cap_w + 31) & !31).clamp(64, self.width_px.max(64));
+                            let alloc_h = ((cap_h + 31) & !31).clamp(64, self.height_px.max(64));
+                            let props = D2D1_BITMAP_PROPERTIES1 {
+                                pixelFormat: D2D1_PIXEL_FORMAT {
+                                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                                    alphaMode: if want_premul {
+                                        D2D1_ALPHA_MODE_PREMULTIPLIED
+                                    } else {
+                                        D2D1_ALPHA_MODE_IGNORE
+                                    },
+                                },
+                                dpiX: 96.0,
+                                dpiY: 96.0,
+                                bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
+                                colorContext: std::mem::ManuallyDrop::new(None),
+                            };
+                            if let Ok(bmp) = self.dc.CreateBitmap(
+                                D2D_SIZE_U {
+                                    width: alloc_w,
+                                    height: alloc_h,
+                                },
+                                None,
+                                0,
+                                &props,
+                            ) {
+                                self.sidebar_reflect_cap_bmp = Some(bmp);
+                                self.sidebar_reflect_cap_w = alloc_w;
+                                self.sidebar_reflect_cap_h = alloc_h;
+                                self.sidebar_reflect_cap_premul = want_premul;
+                                self.gpu_staging_dirty = true;
+                            }
+                        }
+                        if self.sidebar_reflect_down_bmp.is_none()
+                            || self.sidebar_reflect_down_w != down_w
+                            || self.sidebar_reflect_down_h != down_h
+                        {
+                            if let Some(ref blur) = self.sidebar_reflect_blur_effect {
+                                blur.SetInput(0, None::<&ID2D1Image>, true);
+                            }
+                            if let Some(ref vib) = self.sidebar_reflect_vibrancy_effect {
+                                vib.SetInput(0, None::<&ID2D1Image>, true);
+                            }
+                            let down_props = D2D1_BITMAP_PROPERTIES1 {
+                                pixelFormat: D2D1_PIXEL_FORMAT {
+                                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                                },
+                                dpiX: 96.0,
+                                dpiY: 96.0,
+                                bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET,
+                                colorContext: std::mem::ManuallyDrop::new(None),
+                            };
+                            if let Ok(dbmp) = self.dc.CreateBitmap(
+                                D2D_SIZE_U {
+                                    width: down_w,
+                                    height: down_h,
+                                },
+                                None,
+                                0,
+                                &down_props,
+                            ) {
+                                self.sidebar_reflect_down_bmp = Some(dbmp);
+                                self.sidebar_reflect_down_w = down_w;
+                                self.sidebar_reflect_down_h = down_h;
+                                self.gpu_staging_dirty = true;
+                            }
+                        }
+                        if self.sidebar_reflect_baked_bmp.is_none()
+                            || self.sidebar_reflect_baked_w != down_w
+                            || self.sidebar_reflect_baked_h != down_h
+                        {
+                            let baked_props = D2D1_BITMAP_PROPERTIES1 {
+                                pixelFormat: D2D1_PIXEL_FORMAT {
+                                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                                },
+                                dpiX: 96.0,
+                                dpiY: 96.0,
+                                bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET,
+                                colorContext: std::mem::ManuallyDrop::new(None),
+                            };
+                            if let Ok(bbmp) = self.dc.CreateBitmap(
+                                D2D_SIZE_U {
+                                    width: down_w,
+                                    height: down_h,
+                                },
+                                None,
+                                0,
+                                &baked_props,
+                            ) {
+                                self.sidebar_reflect_baked_bmp = Some(bbmp);
+                                self.sidebar_reflect_baked_w = down_w;
+                                self.sidebar_reflect_baked_h = down_h;
+                                self.sidebar_reflect_baked_key = None;
+                                self.gpu_staging_dirty = true;
+                            }
+                        }
+
+                        if let (
+                            Some(cap_bmp),
+                            Some(down_bmp),
+                            Some(baked_bmp),
+                            Some(blur),
+                        ) = (
+                            self.sidebar_reflect_cap_bmp.clone(),
+                            self.sidebar_reflect_down_bmp.clone(),
+                            self.sidebar_reflect_baked_bmp.clone(),
+                            self.sidebar_reflect_blur_effect.clone(),
+                        ) {
+                            if cap_w <= self.sidebar_reflect_cap_w
+                                && cap_h <= self.sidebar_reflect_cap_h
+                            {
+                                self.flush_dc();
+                                let src_u = D2D_RECT_U {
+                                    left: src_x_px,
+                                    top: src_y_px,
+                                    right: src_r_px,
+                                    bottom: src_b_px,
+                                };
+                                let dst_pt = D2D_POINT_2U { x: 0, y: 0 };
+                                if cap_bmp
+                                    .CopyFromBitmap(Some(&dst_pt), &active_tgt, Some(&src_u))
+                                    .is_ok()
+                                {
+                                    blur.SetInput(0, None::<&ID2D1Image>, true);
+                                    if let Some(ref vib) = self.sidebar_reflect_vibrancy_effect {
+                                        vib.SetInput(0, None::<&ID2D1Image>, true);
+                                    }
+                                    let mut saved_xf = Matrix3x2::identity();
+                                    self.dc.GetTransform(&mut saved_xf);
+                                    self.suspend_dirty_clip();
+
+                                    self.dc.SetTarget(&down_bmp);
+                                    self.dc.SetDpi(96.0, 96.0);
+                                    self.dc.SetTransform(&Matrix3x2::identity());
+                                    let down_rc = D2D_RECT_F {
+                                        left: 0.0,
+                                        top: 0.0,
+                                        right: down_w as f32,
+                                        bottom: down_h as f32,
+                                    };
+                                    let cap_src_rc = D2D_RECT_F {
+                                        left: 0.0,
+                                        top: 0.0,
+                                        right: cap_w as f32,
+                                        bottom: cap_h as f32,
+                                    };
+                                    self.dc.DrawBitmap(
+                                        &cap_bmp,
+                                        Some(&down_rc),
+                                        1.0,
+                                        D2D1_INTERPOLATION_MODE_LINEAR,
+                                        Some(&cap_src_rc),
+                                        None,
+                                    );
+                                    self.flush_dc();
+
+                                    blur.SetInput(0, &down_bmp, true);
+                                    let frost_sigma = (sigma_down * 0.72).clamp(3.0, 14.0);
+                                    let border_mode = D2D1_BORDER_MODE_HARD.0 as u32;
+                                    let _ = blur.SetValue(
+                                        D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32,
+                                        D2D1_PROPERTY_TYPE_FLOAT,
+                                        &frost_sigma.to_le_bytes(),
+                                    );
+                                    let _ = blur.SetValue(
+                                        D2D1_GAUSSIANBLUR_PROP_OPTIMIZATION.0 as u32,
+                                        D2D1_PROPERTY_TYPE_UINT32,
+                                        &blur_opt.to_le_bytes(),
+                                    );
+                                    let _ = blur.SetValue(
+                                        D2D1_GAUSSIANBLUR_PROP_BORDER_MODE.0 as u32,
+                                        D2D1_PROPERTY_TYPE_UINT32,
+                                        &border_mode.to_le_bytes(),
+                                    );
+                                    let frost_img: Option<ID2D1Image> =
+                                        if let Ok(blur_out) = blur.GetOutput() {
+                                            if let Some(ref vib) =
+                                                self.sidebar_reflect_vibrancy_effect
+                                            {
+                                                let (sat, contrast) = if is_light {
+                                                    (1.14, 1.00)
+                                                } else {
+                                                    (1.20, 1.03)
+                                                };
+                                                let vmat = mat5x4_bytes(
+                                                    Self::build_glass_vibrancy_matrix(
+                                                        sat, contrast, 0.0,
+                                                    ),
+                                                );
+                                                vib.SetInput(0, &blur_out, true);
+                                                let _ = vib.SetValue(
+                                                    D2D1_COLORMATRIX_PROP_COLOR_MATRIX.0 as u32,
+                                                    D2D1_PROPERTY_TYPE_BLOB,
+                                                    &vmat,
+                                                );
+                                                vib.GetOutput().ok().or(Some(blur_out))
+                                            } else {
+                                                Some(blur_out)
+                                            }
+                                        } else {
+                                            None
+                                        };
+
+                                    if let Some(frost_img) = frost_img {
+                                        self.dc.SetTarget(&baked_bmp);
+                                        self.dc.SetDpi(96.0, 96.0);
+                                        self.dc.SetTransform(&Matrix3x2::identity());
+                                        let clear_zero = D2D1_COLOR_F {
+                                            r: 0.0,
+                                            g: 0.0,
+                                            b: 0.0,
+                                            a: 0.0,
+                                        };
+                                        self.dc.Clear(Some(&clear_zero));
+                                        self.dc.DrawImage(
+                                            &frost_img,
+                                            Some(&pt2(0.0, 0.0)),
+                                            Some(&down_rc),
+                                            D2D1_INTERPOLATION_MODE_LINEAR,
+                                            D2D1_COMPOSITE_MODE_SOURCE_OVER,
+                                        );
+                                        self.flush_dc();
+                                        self.sidebar_reflect_baked_key = None;
+                                        drew_live_blur = true;
+                                    }
+
+                                    self.dc.SetTarget(&active_tgt);
+                                    let main_dpi = 96.0 * s;
+                                    self.dc.SetDpi(main_dpi, main_dpi);
+                                    self.dc.SetTransform(&saved_xf);
+                                    self.resume_dirty_clip();
+
+                                    if drew_live_blur {
+                                        let dst_rc = to_d2d_rect(vis_rect);
+                                        self.dc.DrawBitmap(
+                                            &baked_bmp,
+                                            Some(&dst_rc),
+                                            1.0,
+                                            D2D1_INTERPOLATION_MODE_LINEAR,
+                                            None,
+                                            None,
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Translucent frosted glass diffusion veil preserving WCAG AA contrast while letting
+        // the full-window custom background flow seamlessly underneath the sidebar.
+        let (veil_top, veil_bot) = if is_solid_custom_bg {
+            if is_light {
+                (
+                    Color::rgba(255, 255, 255, 0.42),
+                    Color::rgba(238, 242, 248, 0.50),
+                )
+            } else {
+                (
+                    Color::rgba(16, 17, 23, 0.34),
+                    Color::rgba(9, 10, 14, 0.44),
+                )
+            }
+        } else if drew_live_blur {
+            if is_light {
+                (
+                    Color::rgba(248, 250, 253, 0.58),
+                    Color::rgba(238, 242, 248, 0.66),
+                )
+            } else {
+                (
+                    Color::rgba(16, 17, 23, 0.52),
+                    Color::rgba(11, 12, 17, 0.60),
+                )
+            }
+        } else if is_light {
+            (
+                Color::rgba(246, 248, 252, 0.64),
+                Color::rgba(238, 242, 248, 0.70),
+            )
+        } else {
+            (
+                Color::rgba(16, 17, 23, 0.58),
+                Color::rgba(11, 12, 17, 0.66),
+            )
+        };
+        let veil_top = match self.glass_tuning.user_tint {
+            Some(t) => t.glaze_color(veil_top),
+            None => veil_top,
+        };
+        let veil_bot = match self.glass_tuning.user_tint {
+            Some(t) => t.glaze_color(veil_bot),
+            None => veil_bot,
+        };
+        self.fill_linear_gradient_rect(
+            vis_rect,
+            0.0,
+            vis_rect.x,
+            vis_rect.y,
+            vis_rect.x,
+            vis_rect.bottom(),
+            veil_top,
+            veil_bot,
+        );
+        // Whisper-soft top glass sheen + crisp right-edge separator
+        let sheen_h = 88.0f32.min(vis_rect.h);
+        if sheen_h > 4.0 {
+            self.fill_linear_gradient_rect(
+                RectF::new(vis_rect.x, vis_rect.y, vis_rect.w, sheen_h),
+                0.0,
+                vis_rect.x,
+                vis_rect.y,
+                vis_rect.x,
+                vis_rect.y + sheen_h,
+                Color::rgba(255, 255, 255, if is_light { 0.14 } else { 0.045 }),
+                Color::rgba(255, 255, 255, 0.0),
+            );
+        }
+        if is_light {
+            self.draw_line(
+                sb_rect.right() - 1.5,
+                vis_rect.y,
+                sb_rect.right() - 1.5,
+                vis_rect.bottom(),
+                Color::rgba(255, 255, 255, 0.40),
+                1.0,
+            );
+        }
+        self.draw_line(
+            sb_rect.right() - 0.5,
+            vis_rect.y,
+            sb_rect.right() - 0.5,
+            vis_rect.bottom(),
+            hairline_col,
+            1.0,
+        );
     }
 
     /// Derives WCAG-AAA velvet album-detail backdrop colors `(velvet_top, velvet_bot, luminous_glow, sidebar_tint)`

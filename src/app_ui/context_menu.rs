@@ -542,23 +542,25 @@ impl AppUi {
                 26.0,
             );
             let phov = pr.contains(self.mouse_pos.0, self.mouse_pos.1);
+            let phov_t = self.eval_hover_alpha(
+                fnv1a_hover_key("more_sleep", lbl) ^ (code as u64),
+                !active && phov,
+            );
             let bg = if active {
                 if code == 0 {
                     Theme::control_fill_hover()
                 } else {
                     sleep_accent.with_alpha(0.90)
                 }
-            } else if phov {
-                Theme::control_fill_hover()
             } else {
-                Theme::control_fill()
+                Theme::control_fill().lerp(Theme::control_fill_hover(), phov_t)
             };
             r.fill_rounded_rect(pr, 8.0, bg);
             r.draw_text(
                 lbl,
                 pr.inset(2.0, 0.0),
                 10.8,
-                if active || phov { 600 } else { 500 },
+                if active || phov_t > 0.5 { 600 } else { 500 },
                 if active && code != 0 {
                     Theme::on_accent(sleep_accent)
                 } else {
@@ -610,14 +612,16 @@ impl AppUi {
             for (lbl, act) in items {
                 let row = RectF::new(pop.x + 10.0, iy, pop.w - 20.0, 30.0);
                 let hov = row.contains(self.mouse_pos.0, self.mouse_pos.1);
-                if hov {
-                    r.fill_rounded_rect(row, 8.0, Theme::control_fill());
+                let hov_t = self.eval_hover_alpha(fnv1a_hover_key("more_row", &lbl), hov);
+                if hov_t > 0.005 {
+                    let cf = Theme::control_fill();
+                    r.fill_rounded_rect(row, 8.0, cf.with_alpha(cf.a * hov_t));
                 }
                 r.draw_text(
                     &lbl,
                     row.inset(10.0, 0.0),
                     12.6,
-                    if hov { 600 } else { 500 },
+                    if hov_t > 0.5 { 600 } else { 500 },
                     Theme::text_primary(),
                     TextAlign::Left,
                     true,
@@ -809,10 +813,15 @@ impl AppUi {
         );
         if follow_row.bottom() >= list_rect.y && follow_row.y <= list_rect.bottom() {
             let hov = follow_hit.h > 1.0 && follow_hit.contains(self.mouse_pos.0, self.mouse_pos.1);
+            let hov_t = self.eval_hover_alpha(
+                fnv1a_hover_key("out_dev", "follow_sys"),
+                !follow_active && hov,
+            );
             if follow_active {
                 r.fill_rounded_rect(follow_row, 10.0, ios_blue.with_alpha(0.16));
-            } else if hov {
-                r.fill_rounded_rect(follow_row, 10.0, Theme::row_hover());
+            } else if hov_t > 0.005 {
+                let rh = Theme::row_hover();
+                r.fill_rounded_rect(follow_row, 10.0, rh.with_alpha(rh.a * hov_t));
             }
             r.draw_text(
                 "跟随系统默认",
@@ -903,10 +912,15 @@ impl AppUi {
                 let is_selected = !follow_active
                     && (pref_id == dev_id || (pref_id.is_empty() && dev_is_default));
                 let hov = hit_r.h > 1.0 && hit_r.contains(self.mouse_pos.0, self.mouse_pos.1);
+                let hov_t = self.eval_hover_alpha(
+                    fnv1a_hover_key("out_dev", &dev_id) ^ (idx as u64),
+                    !is_selected && hov,
+                );
                 if is_selected {
                     r.fill_rounded_rect(row, 10.0, ios_blue.with_alpha(0.16));
-                } else if hov {
-                    r.fill_rounded_rect(row, 10.0, Theme::row_hover());
+                } else if hov_t > 0.005 {
+                    let rh = Theme::row_hover();
+                    r.fill_rounded_rect(row, 10.0, rh.with_alpha(rh.a * hov_t));
                 }
                 r.draw_text(
                     &dev_name,
@@ -2021,8 +2035,10 @@ impl AppUi {
                     );
                     let rr_hit = clip_hit(rr);
                     let hov = rr_hit.is_some_and(|hr| hr.contains(self.mouse_pos.0, self.mouse_pos.1));
-                    if hov {
-                        r.fill_rounded_rect(rr, 9.0, Theme::control_fill());
+                    let hov_t = self.eval_hover_alpha(fnv1a_hover_key("ctx_row", &lbl), hov);
+                    if hov_t > 0.005 {
+                        let cf = Theme::control_fill();
+                        r.fill_rounded_rect(rr, 9.0, cf.with_alpha(cf.a * hov_t));
                     }
                     let text_r = if toggle_state.is_some() {
                         RectF::new(rr.x + 12.0, rr.y, (rr.w - 58.0).max(60.0), rr.h)
@@ -2033,7 +2049,7 @@ impl AppUi {
                         &lbl,
                         text_r,
                         13.0,
-                        if hov || accent { 600 } else { 500 },
+                        if hov_t > 0.5 || accent { 600 } else { 500 },
                         if accent {
                             if Theme::is_light() {
                                 Color::rgb(215, 0, 21)
@@ -2110,21 +2126,27 @@ impl AppUi {
                                     let pr_hit = clip_hit(pr);
                                     let phov = pr_hit
                                         .is_some_and(|hr| hr.contains(self.mouse_pos.0, self.mouse_pos.1));
-                                    if phov {
+                                    let phov_t = self.eval_hover_alpha(
+                                        fnv1a_hover_key("ctx_pl", &pl.id),
+                                        phov,
+                                    );
+                                    if phov_t > 0.005 {
                                         r.fill_rounded_rect(
                                             pr,
                                             7.0,
-                                            Theme::accent().with_alpha(if Theme::is_light() { 0.14 } else { 0.26 }),
+                                            Theme::accent().with_alpha(
+                                                (if Theme::is_light() { 0.14 } else { 0.26 }) * phov_t,
+                                            ),
                                         );
                                     }
                                     r.draw_text(
                                         &format!("+ {}", pl.title),
                                         pr.inset(8.0, 0.0),
                                         12.0,
-                                        if phov { 600 } else { 400 },
+                                        if phov_t > 0.5 { 600 } else { 400 },
                                         Theme::text_secondary().lerp(
                                             Theme::text_primary(),
-                                            if phov { 1.0 } else { 0.45 },
+                                            0.45 + 0.55 * phov_t,
                                         ),
                                         TextAlign::Left,
                                         true,
@@ -2158,21 +2180,27 @@ impl AppUi {
                             let pr_hit = clip_hit(pr);
                             let phov = pr_hit
                                 .is_some_and(|hr| hr.contains(self.mouse_pos.0, self.mouse_pos.1));
-                            if phov {
+                            let phov_t = self.eval_hover_alpha(
+                                fnv1a_hover_key("ctx_art", name) ^ (idx as u64),
+                                phov,
+                            );
+                            if phov_t > 0.005 {
                                 r.fill_rounded_rect(
                                     pr,
                                     7.0,
-                                    Theme::accent().with_alpha(if Theme::is_light() { 0.14 } else { 0.26 }),
+                                    Theme::accent().with_alpha(
+                                        (if Theme::is_light() { 0.14 } else { 0.26 }) * phov_t,
+                                    ),
                                 );
                             }
                             r.draw_text(
                                 &format!("{}. {}", idx + 1, name),
                                 pr.inset(8.0, 0.0),
                                 12.0,
-                                if phov { 600 } else { 400 },
+                                if phov_t > 0.5 { 600 } else { 400 },
                                 Theme::text_secondary().lerp(
                                     Theme::text_primary(),
-                                    if phov { 1.0 } else { 0.45 },
+                                    0.45 + 0.55 * phov_t,
                                 ),
                                 TextAlign::Left,
                                 true,

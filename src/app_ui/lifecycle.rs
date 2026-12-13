@@ -2087,52 +2087,124 @@ impl AppUi {
         }
     }
 
+    /// Snappy hover enter time constant (`45ms`).
+    pub(in crate::app_ui) const HOVER_TAU_IN_SEC: f32 = 0.045;
+    /// Silky ease-out hover fade time constant (`115ms`).
+    pub(in crate::app_ui) const HOVER_TAU_OUT_SEC: f32 = 0.115;
+    /// Clean zero snap threshold so settled hover entries prune immediately for 0% idle CPU.
+    pub(in crate::app_ui) const HOVER_EPS_ZERO: f32 = 0.004;
+
     pub(in crate::app_ui) fn eval_hover_alpha(&mut self, key_id: u64, is_hovered: bool) -> f32 {
         if self.settings.reduce_motion {
-            return if is_hovered { 1.0 } else { 0.0 };
+            if is_hovered {
+                self.visited_hover_keys.insert(key_id);
+                self.hover_alphas.insert(key_id, 1.0);
+                return 1.0;
+            } else {
+                self.hover_alphas.remove(&key_id);
+                return 0.0;
+            }
         }
         self.visited_hover_keys.insert(key_id);
         let cur = self.hover_alphas.get(&key_id).copied().unwrap_or(0.0);
         let dt = self.frame_dt.clamp(0.001, 0.05);
-        let next = if is_hovered {
-            cur + (1.0 - cur) * (1.0 - (-24.0 * dt).exp())
-        } else {
-            cur * (-5.8 * dt).exp()
-        };
-        if next <= 0.008 && !is_hovered {
-            self.hover_alphas.remove(&key_id);
-            self.hover_backdrop_bands.remove(&key_id);
-            if cur > 0.008 {
+        if is_hovered {
+            let bands = if self.drawing_sidebar {
+                0u8
+            } else {
+                let (mx, my) = self.mouse_pos;
+                let win_h = self.last_win_h.max(320.0);
+                let mut b = 0u8;
+                if my < 78.0 + 220.0 {
+                    b |= HOVER_BAND_TOP;
+                }
+                if my > (win_h - 106.0 - 220.0).max(0.0) {
+                    b |= HOVER_BAND_BOTTOM;
+                }
+                if mx < self.last_sb_right_x + 260.0 {
+                    b |= HOVER_BAND_SIDEBAR_REFL;
+                }
+                b
+            };
+            self.hover_backdrop_bands.insert(key_id, bands);
+            let next = cur + (1.0 - cur) * (1.0 - (-dt / Self::HOVER_TAU_IN_SEC).exp());
+            if next >= 0.996 {
+                self.hover_alphas.insert(key_id, 1.0);
+                1.0
+            } else {
                 self.has_settling_hover = true;
+                self.hover_alphas.insert(key_id, next);
+                next
             }
-            0.0
         } else {
-            if is_hovered {
-                let bands = if self.drawing_sidebar {
-                    0u8
-                } else {
-                    let (mx, my) = self.mouse_pos;
-                    let win_h = self.last_win_h.max(320.0);
-                    let mut b = 0u8;
-                    if my < 78.0 + 220.0 {
-                        b |= HOVER_BAND_TOP;
-                    }
-                    if my > (win_h - 106.0 - 220.0).max(0.0) {
-                        b |= HOVER_BAND_BOTTOM;
-                    }
-                    if mx < self.last_sb_right_x + 260.0 {
-                        b |= HOVER_BAND_SIDEBAR_REFL;
-                    }
-                    b
-                };
-                self.hover_backdrop_bands.insert(key_id, bands);
+            if cur <= Self::HOVER_EPS_ZERO {
+                self.hover_alphas.remove(&key_id);
+                self.hover_backdrop_bands.remove(&key_id);
+                return 0.0;
             }
-            if (next - cur).abs() > 0.002 || (is_hovered && next < 0.996) {
+            let next = cur * (-dt / Self::HOVER_TAU_OUT_SEC).exp();
+            if next < Self::HOVER_EPS_ZERO {
+                self.hover_alphas.remove(&key_id);
+                self.hover_backdrop_bands.remove(&key_id);
+                0.0
+            } else {
                 self.has_settling_hover = true;
+                self.hover_alphas.insert(key_id, next);
+                next
             }
-            self.hover_alphas.insert(key_id, next);
-            next
         }
+    }
+
+    /// Decays any hover entries that were not visited this frame (scrolled offscreen, hidden by
+    /// route change, or occluded) using the exact same `HOVER_TAU_OUT_SEC` curve and prunes entries
+    /// once they drop below `HOVER_EPS_ZERO` so idle CPU drops immediately to 0%.
+    pub(in crate::app_ui) fn decay_unvisited_hover_alphas(&mut self, dt: f32) {
+        if self.hover_alphas.is_empty() {
+            return;
+        }
+        if self.settings.reduce_motion {
+            let visited = &self.visited_hover_keys;
+            let bands = &mut self.hover_backdrop_bands;
+            self.hover_alphas.retain(|k, _| {
+                let keep = visited.contains(k);
+                if !keep {
+                    bands.remove(k);
+                }
+                keep
+            });
+            return;
+        }
+        let decay = (-dt.clamp(0.001, 0.05) / Self::HOVER_TAU_OUT_SEC).exp();
+        let visited = &self.visited_hover_keys;
+        let bands = &mut self.hover_backdrop_bands;
+        let mut offscreen_settling = false;
+        self.hover_alphas.retain(|k, v| {
+            if !visited.contains(k) {
+                *v *= decay;
+                if *v >= Self::HOVER_EPS_ZERO {
+                    offscreen_settling = true;
+                    true
+                } else {
+                    bands.remove(k);
+                    false
+                }
+            } else {
+                true
+            }
+        });
+        if offscreen_settling {
+            self.has_settling_hover = true;
+        }
+    }
+
+    #[inline]
+    pub fn has_settling_hover(&self) -> bool {
+        self.has_settling_hover
+    }
+
+    #[inline]
+    pub fn active_hover_count(&self) -> usize {
+        self.hover_alphas.len()
     }
 
     #[inline]

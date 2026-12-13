@@ -178,14 +178,16 @@ impl AppUi {
         let hov = action.is_some()
             && self.mouse_pos.1 >= self.settings_top_guard_y()
             && rect.contains(self.mouse_pos.0, self.mouse_pos.1);
+        let pill_key = fnv1a_hover_key("ipad_pill", label)
+            ^ (((rect.x.round() as i32 as u64) & 0xFFFF) << 16)
+            ^ (((rect.y + self.scroll_y).round() as i32 as u64) & 0xFFFF);
+        let hov_t = self.eval_hover_alpha(pill_key, hov);
         let pressed = hov && self.mouse_down;
         let (bg, fg, weight) = if let Some(acc) = accent_opt {
             let a = if pressed {
                 0.76
-            } else if hov {
-                0.98
             } else {
-                0.86
+                0.86 + 0.12 * hov_t
             };
             // WCAG 2.1 AA luminance-aware foreground (>= 4.5:1 on bright accents like Teal #14B8A6 / Green #1ED760)
             let fg_col = if acc.relative_luminance() > 0.34 {
@@ -197,10 +199,8 @@ impl AppUi {
         } else if destructive {
             let a = if pressed {
                 0.26
-            } else if hov {
-                0.20
             } else {
-                0.12
+                0.12 + 0.08 * hov_t
             };
             if Theme::is_light() {
                 (Color::rgba(255, 59, 48, a), Color::rgb(215, 0, 21), 500)
@@ -211,18 +211,14 @@ impl AppUi {
             let bg_col = if Theme::is_light() {
                 if pressed {
                     Color::rgba(118, 118, 128, 0.24)
-                } else if hov {
-                    Theme::control_fill_hover()
                 } else {
-                    Theme::control_fill()
+                    Theme::control_fill().lerp(Theme::control_fill_hover(), hov_t)
                 }
             } else {
                 let a = if pressed {
                     0.20
-                } else if hov {
-                    0.15
                 } else {
-                    0.09
+                    0.09 + 0.06 * hov_t
                 };
                 Color::rgba(255, 255, 255, a)
             };
@@ -233,7 +229,7 @@ impl AppUi {
                 } else {
                     Theme::text_muted()
                 },
-                if hov { 600 } else { 500 },
+                if hov_t > 0.5 { 600 } else { 500 },
             )
         };
         r.fill_rounded_rect(rect, 8.5, bg);
@@ -305,6 +301,10 @@ impl AppUi {
             );
             let hov = self.mouse_pos.1 >= self.settings_top_guard_y()
                 && sr.contains(self.mouse_pos.0, self.mouse_pos.1);
+            let seg_key = fnv1a_hover_key("ipad_seg", lbl)
+                ^ (((rect.y + self.scroll_y).round() as i32 as u64) << 16)
+                ^ (i as u64);
+            let hov_t = self.eval_hover_alpha(seg_key, !sel && hov);
             if sel {
                 if is_light {
                     r.fill_rounded_rect(
@@ -318,15 +318,18 @@ impl AppUi {
                     r.fill_rounded_rect(sr, 7.2, Color::rgb(64, 64, 70));
                     r.stroke_rounded_rect(sr, 7.2, Color::rgba(255, 255, 255, 0.09), 1.0);
                 }
-            } else if hov {
-                r.fill_rounded_rect(sr, 7.2, Theme::ink(0.06));
+            } else if hov_t > 0.005 {
+                r.fill_rounded_rect(sr, 7.2, Theme::ink(0.06 * hov_t));
             }
-            let fg = if sel || hov {
+            let fg = if sel {
                 Theme::text_primary()
-            } else if is_light {
-                Theme::text_secondary()
             } else {
-                Color::rgba(255, 255, 255, 0.72)
+                let base_fg = if is_light {
+                    Theme::text_secondary()
+                } else {
+                    Color::rgba(255, 255, 255, 0.72)
+                };
+                base_fg.lerp(Theme::text_primary(), hov_t)
             };
             if mono {
                 r.draw_mono_text(
@@ -391,6 +394,10 @@ impl AppUi {
         let hov = is_dragging
             || (self.mouse_pos.1 >= self.settings_top_guard_y()
                 && hit.contains(self.mouse_pos.0, self.mouse_pos.1));
+        let sld_key = fnv1a_hover_key("ipad_sld", "knob")
+            ^ (((bar.x.round() as i32 as u64) & 0xFFFF) << 16)
+            ^ (((bar.y + self.scroll_y).round() as i32 as u64) & 0xFFFF);
+        let hov_t = self.eval_hover_alpha(sld_key, hov);
         let is_light = Theme::is_light();
         r.fill_rounded_rect(
             bar,
@@ -410,7 +417,7 @@ impl AppUi {
         }
         let cx = bar.x + bar.w * n;
         let cy = bar.center_y();
-        let rad = if hov { 9.2 } else { 8.0 };
+        let rad = 8.0 + 1.2 * hov_t;
         r.fill_circle(
             cx,
             cy + 1.2,

@@ -743,7 +743,8 @@ impl AppUi {
 
     pub fn on_mouse_move(&mut self, x: f32, y: f32) -> bool {
         let prev = self.mouse_pos;
-        if (x - prev.0).abs() > 0.5 || (y - prev.1).abs() > 0.5 {
+        let moved = (x - prev.0).abs() > 0.5 || (y - prev.1).abs() > 0.5;
+        if moved {
             let now = Instant::now();
             self.last_mouse_move_at = now;
             if x >= 0.0 && y >= 0.0 {
@@ -805,10 +806,26 @@ impl AppUi {
             || changed_over
             || tb_changed
             || near_glass_overlay
+            || (moved && !self.hover_alphas.is_empty())
             || !self.top_bar_guard_spring.is_settled_norm()
             || self.has_settling_hover
             || self.has_settling_toggle
             || self.has_active_glass_motion
+    }
+
+    /// Immediately clears pointer position to `(-9999.0, -9999.0)` when the cursor exits the
+    /// window (`WM_MOUSELEAVE` / `WM_NCMOUSELEAVE`), waking the render loop so every active hover
+    /// control starts its smooth ease-out fade on the very next frame.
+    pub fn on_mouse_leave(&mut self) -> bool {
+        let was_inside = self.mouse_pos.0 > -9000.0 || self.mouse_pos.1 > -9000.0;
+        let has_active_hover = !self.hover_alphas.is_empty()
+            || self.has_settling_hover
+            || self.has_active_glass_motion
+            || self.last_hovered_interactive
+            || self.top_bar_guard_spring.value > 0.004;
+        self.mouse_pos = (-9999.0, -9999.0);
+        self.last_hovered_interactive = false;
+        was_inside || has_active_hover
     }
 
     pub fn on_mouse_down(&mut self, x: f32, y: f32) -> bool {

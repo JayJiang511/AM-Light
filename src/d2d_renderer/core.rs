@@ -1256,6 +1256,9 @@ impl D2DRenderer {
                 squircle_geom_cache: std::cell::RefCell::new(IndexLru::with_capacity(
                     squircle::SQUIRCLE_GEOM_CACHE_CAP,
                 )),
+                asymmetric_squircle_geom_cache: std::cell::RefCell::new(IndexLru::with_capacity(
+                    squircle::ASYMMETRIC_SQUIRCLE_GEOM_CACHE_CAP,
+                )),
                 squircle_geom_builds: Cell::new(0),
                 icon_geom_cache: std::cell::RefCell::new(HashMap::with_capacity(24)),
                 corner_cutout_key: (0, 0, 0),
@@ -3427,6 +3430,86 @@ impl D2DRenderer {
         }
     }
 
+    /// Fills a continuous-curvature rounded rectangle with independent corner radii `[tl, tr, br, bl]`.
+    pub fn fill_asymmetric_rounded_rect(&self, r: RectF, radii: [f32; 4], color: Color) {
+        if !r.w.is_finite() || !r.h.is_finite() || r.w <= 0.0 || r.h <= 0.0 || color.a <= 0.001 {
+            return;
+        }
+        let rad = squircle::clamp_asymmetric_radii(r.w, r.h, radii);
+        let max_r = rad[0].max(rad[1]).max(rad[2]).max(rad[3]);
+        let min_r = rad[0].min(rad[1]).min(rad[2]).min(rad[3]);
+        if max_r <= 0.25 {
+            self.fill_rect(r, color);
+            return;
+        }
+        if (max_r - min_r) <= 0.125 {
+            self.fill_rounded_rect(r, rad[0], color);
+            return;
+        }
+        let Some((unit_geom, qw, qh)) =
+            self.get_or_create_unit_asymmetric_squircle_geometry(r.w, r.h, rad)
+        else {
+            return;
+        };
+        unsafe {
+            let mut saved_xf = Matrix3x2::identity();
+            self.dc.GetTransform(&mut saved_xf);
+            let local_xf = squircle::unit_squircle_to_rect_matrix(r, qw, qh);
+            let composed = mat3x2_mul(&local_xf, &saved_xf);
+            self.dc.SetTransform(&composed);
+            self.dc.FillGeometry(&unit_geom, self.brush(color), None);
+            self.dc.SetTransform(&saved_xf);
+        }
+    }
+
+    /// Strokes a continuous-curvature rounded rectangle with independent corner radii `[tl, tr, br, bl]`.
+    pub fn stroke_asymmetric_rounded_rect(
+        &self,
+        r: RectF,
+        radii: [f32; 4],
+        color: Color,
+        width: f32,
+    ) {
+        if !r.w.is_finite()
+            || !r.h.is_finite()
+            || r.w <= 0.0
+            || r.h <= 0.0
+            || color.a <= 0.001
+            || width <= 0.0
+        {
+            return;
+        }
+        let rad = squircle::clamp_asymmetric_radii(r.w, r.h, radii);
+        let max_r = rad[0].max(rad[1]).max(rad[2]).max(rad[3]);
+        let min_r = rad[0].min(rad[1]).min(rad[2]).min(rad[3]);
+        if max_r <= 0.25 {
+            unsafe {
+                self.dc
+                    .DrawRectangle(&to_d2d_rect(r), self.brush(color), width, &self.round_stroke);
+            }
+            return;
+        }
+        if (max_r - min_r) <= 0.125 {
+            self.stroke_rounded_rect(r, rad[0], color, width);
+            return;
+        }
+        let Some((unit_geom, qw, qh)) =
+            self.get_or_create_unit_asymmetric_squircle_geometry(r.w, r.h, rad)
+        else {
+            return;
+        };
+        unsafe {
+            let mut saved_xf = Matrix3x2::identity();
+            self.dc.GetTransform(&mut saved_xf);
+            let local_xf = squircle::unit_squircle_to_rect_matrix(r, qw, qh);
+            let composed = mat3x2_mul(&local_xf, &saved_xf);
+            self.dc.SetTransform(&composed);
+            self.dc
+                .DrawGeometry(&unit_geom, self.brush(color), width, &self.round_stroke);
+            self.dc.SetTransform(&saved_xf);
+        }
+    }
+
     pub fn fill_circle(&self, cx: f32, cy: f32, radius: f32, color: Color) {
         if radius <= 0.0 || color.a <= 0.001 {
             return;
@@ -4029,7 +4112,7 @@ impl D2DRenderer {
         map.retain(|_, st| cur_frame.saturating_sub(st.last_frame) <= 180);
         for st in map.values_mut() {
             // If a button wasn't drawn in recent frames, relax smoothly back to idle
-            if cur_frame.saturating_sub(st.last_frame) > 2 {
+            if cur_frame.saturating_sub(st.last_frame) > 1 {
                 st.hover_target = 0.0;
                 st.press_target = 0.0;
                 st.scale_target = 1.0;
@@ -4135,24 +4218,27 @@ impl D2DRenderer {
         let ht = hover_t.clamp(0.0, 1.0);
         if self.light_mode {
             // Light Mode: subtle cool slate outer hairline + crisp 1px specular white inner rim
-            let sep_a = (dark_sep_alpha.clamp(0.06, 0.085) * op.min(1.0) + ht * 0.03).clamp(0.0, 0.14);
+            let sep_a = ((dark_sep_alpha.clamp(0.06, 0.085) + ht * 0.03) * op.min(1.0)).clamp(0.0, 0.14);
             if sep_a > 0.005 {
                 self.stroke_rounded_rect(r, rad, Theme::LIGHT_HAIRLINE_INK.with_alpha(sep_a), 1.0);
             }
             let ir = r.inset(1.0, 1.0);
             if ir.w > 6.0 && ir.h > 6.0 {
                 let irad = (rad - 1.0).max(0.0);
-                self.stroke_rounded_rect(
-                    ir,
-                    irad,
-                    Color::rgba(255, 255, 255, ((0.84 + ht * 0.12) * op.min(1.0)).clamp(0.0, 0.96)),
-                    1.0,
-                );
+                let inner_a = ((0.84 + ht * 0.12) * op.min(1.0)).clamp(0.0, 0.96);
+                if inner_a > 0.005 {
+                    self.stroke_rounded_rect(
+                        ir,
+                        irad,
+                        Color::rgba(255, 255, 255, inner_a),
+                        1.0,
+                    );
+                }
             }
             return;
         }
         // Subtle outer hairline dark separation keeps crystal capsules distinct over white covers
-        if dark_sep_alpha > 0.01 {
+        if dark_sep_alpha > 0.005 {
             self.stroke_rounded_rect(
                 r.inset(-0.45, -0.45),
                 (rad + 0.45).min(r.h * 0.5 + 0.45),

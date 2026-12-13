@@ -660,7 +660,8 @@ mod win_app {
         IsWindowVisible, IsZoomed, KillTimer, LoadCursorW, LoadIconW,
         MsgWaitForMultipleObjectsEx, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassExW,
         RegisterWindowMessageW, SetCursor, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
-        SetWindowPos, ShowWindow, TrackPopupMenu, TranslateMessage, GWL_EXSTYLE, GWL_STYLE, HICON,
+        SetWindowPos, ShowWindow, TrackPopupMenu, TranslateMessage, WindowFromPoint, GWL_EXSTYLE,
+        GWL_STYLE, HICON,
         HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP,
         HTTOPLEFT, HTTOPRIGHT, HWND_TOP, IDC_ARROW, IDC_HAND, IDC_IBEAM, IDI_APPLICATION,
         MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MINMAXINFO, MSG, MWMO_INPUTAVAILABLE,
@@ -1814,22 +1815,24 @@ mod win_app {
             }
 
             WM_MOUSELEAVE_MSG | WM_NCMOUSELEAVE => {
-                let mut pt = POINT::default();
+                let mut screen_pt = POINT::default();
                 let mut rc = RECT::default();
-                let still_inside = GetCursorPos(&mut pt).is_ok()
-                    && ScreenToClient(hwnd, &mut pt).as_bool()
-                    && GetClientRect(hwnd, &mut rc).is_ok()
-                    && pt.x >= rc.left
-                    && pt.x < rc.right
-                    && pt.y >= rc.top
-                    && pt.y < rc.bottom;
+                let still_inside = GetCursorPos(&mut screen_pt).is_ok()
+                    && WindowFromPoint(screen_pt) == hwnd
+                    && {
+                        let mut client_pt = screen_pt;
+                        ScreenToClient(hwnd, &mut client_pt).as_bool()
+                            && GetClientRect(hwnd, &mut rc).is_ok()
+                            && client_pt.x >= rc.left
+                            && client_pt.x < rc.right
+                            && client_pt.y >= rc.top
+                            && client_pt.y < rc.bottom
+                    };
                 if !still_inside {
                     WIN_CTX.with(|cell| {
                         if let Ok(mut borrow) = cell.try_borrow_mut() {
                             if let Some(ctx) = borrow.as_mut() {
-                                if ctx.ui.mouse_pos.0 >= 0.0
-                                    && ctx.ui.on_mouse_move(-1000.0, -1000.0)
-                                {
+                                if ctx.ui.on_mouse_leave() {
                                     ctx.dirty = true;
                                 }
                             }

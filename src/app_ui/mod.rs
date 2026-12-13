@@ -100,6 +100,8 @@ pub use page_local::{
     group_local_tracks_by_artist, group_local_tracks_by_folder, natural_cmp_ci,
     sort_local_tracks_in_place,
 };
+pub use sidebar::{concentric_top_bar_metrics, sidebar_footer_corner_radii};
+pub(in crate::app_ui) use sidebar::SidebarBackdropMode;
 
 /// 3-tier visual rendering optimization profile persisted in `AppSettings::visual_render_tier`.
 pub use crate::d2d_renderer::VisualRenderTier;

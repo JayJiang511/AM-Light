@@ -291,7 +291,8 @@ pub use crate::window_transition::{
     WindowTransitionState,
 };
 pub use squircle::{
-    build_continuous_rounded_rect_path, clamp_continuous_radius, continuous_corner_diagonal_inset,
+    build_asymmetric_continuous_rounded_rect_path, build_continuous_rounded_rect_path,
+    clamp_asymmetric_radii, clamp_continuous_radius, continuous_corner_diagonal_inset,
     is_exact_circle_rect, quantize_squircle_key, ContinuousRectPath, CubicSeg2D, PathCmd2D,
     APPLE_CONTINUOUS_ARC_FULLNESS, APPLE_CONTINUOUS_SHOULDER_MULT, APPLE_CONTINUOUS_SMOOTHING,
 };
@@ -389,6 +390,8 @@ pub struct D2DRenderer {
     linear_grad_cache: std::cell::RefCell<IndexLru<(u8, u64), ID2D1LinearGradientBrush>>,
     radial_glow_cache: std::cell::RefCell<IndexLru<u64, ID2D1RadialGradientBrush>>,
     squircle_geom_cache: std::cell::RefCell<IndexLru<(u16, u16, u16), ID2D1PathGeometry>>,
+    asymmetric_squircle_geom_cache:
+        std::cell::RefCell<IndexLru<(u16, u16, u16, u16, u16, u16), ID2D1PathGeometry>>,
     squircle_geom_builds: std::cell::Cell<u64>,
     icon_geom_cache: std::cell::RefCell<HashMap<IconGeomKind, ID2D1PathGeometry>>,
 
@@ -770,12 +773,16 @@ pub(crate) fn step_glass_spring_state(st: &mut GlassAnimState, dt: f32) {
     }
 
     let dt_total = dt.clamp(0.001, 0.05);
-    let a_h = 1.0 - (-18.0 * dt_total).exp();
+    let a_h = if st.hover_target > st.hover_t {
+        1.0 - (-dt_total / 0.045).exp()
+    } else {
+        1.0 - (-dt_total / 0.115).exp()
+    };
     let a_p = 1.0 - (-26.0 * dt_total).exp();
     let a_c = 1.0 - (-22.0 * dt_total).exp();
 
     st.hover_t += (st.hover_target - st.hover_t) * a_h;
-    if (st.hover_target - st.hover_t).abs() < 0.001 {
+    if (st.hover_target - st.hover_t).abs() < 0.004 {
         st.hover_t = st.hover_target;
     }
     st.press_t += (st.press_target - st.press_t) * a_p;
@@ -835,6 +842,7 @@ impl Drop for D2DRenderer {
         self.linear_grad_cache.borrow_mut().clear();
         self.radial_glow_cache.borrow_mut().clear();
         self.squircle_geom_cache.borrow_mut().clear();
+        self.asymmetric_squircle_geom_cache.borrow_mut().clear();
         self.icon_geom_cache.borrow_mut().clear();
         #[cfg(feature = "full-app")]
         self.custom_bg_engine.release_all();

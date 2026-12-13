@@ -2023,19 +2023,18 @@ impl AppUi {
             if has_q {
                 let clr_r = RectF::new(search_r.right() - 29.0, search_r.y + 4.0, 26.0, 26.0);
                 let clr_hov = allow_hov && clr_r.contains(self.mouse_pos.0, self.mouse_pos.1);
-                if clr_hov {
-                    r.fill_rounded_rect(clr_r, 13.0, Theme::row_hover());
+                let clr_hov_t =
+                    self.eval_hover_alpha(fnv1a_hover_key("loc_btn", "clr_filter"), clr_hov);
+                if clr_hov_t > 0.005 {
+                    let rh = Theme::row_hover();
+                    r.fill_rounded_rect(clr_r, 13.0, rh.with_alpha(rh.a * clr_hov_t));
                 }
                 r.draw_text(
                     "×",
                     clr_r,
                     14.0,
                     600,
-                    if clr_hov {
-                        Theme::text_primary()
-                    } else {
-                        Theme::text_secondary()
-                    },
+                    Theme::text_secondary().lerp(Theme::text_primary(), clr_hov_t),
                     TextAlign::Center,
                     true,
                     false,
@@ -2109,8 +2108,13 @@ impl AppUi {
                 let seg_r = seg_rects[i];
                 let is_sel = i == active_seg_idx;
                 let seg_hov = allow_hov && seg_r.contains(self.mouse_pos.0, self.mouse_pos.1);
-                if !is_sel && seg_hov {
-                    r.fill_rounded_rect(seg_r, seg_r.h * 0.5, Theme::row_hover());
+                let seg_hov_t = self.eval_hover_alpha(
+                    fnv1a_hover_key("loc_seg", lbl) ^ (i as u64),
+                    !is_sel && seg_hov,
+                );
+                if !is_sel && seg_hov_t > 0.005 {
+                    let rh = Theme::row_hover();
+                    r.fill_rounded_rect(seg_r, seg_r.h * 0.5, rh.with_alpha(rh.a * seg_hov_t));
                 }
                 r.draw_text(
                     lbl,
@@ -2119,10 +2123,8 @@ impl AppUi {
                     if is_sel { 600 } else { 500 },
                     if is_sel {
                         Theme::accent()
-                    } else if seg_hov {
-                        Theme::text_primary()
                     } else {
-                        Theme::text_secondary()
+                        Theme::text_secondary().lerp(Theme::text_primary(), seg_hov_t)
                     },
                     TextAlign::Center,
                     true,
@@ -2235,6 +2237,10 @@ impl AppUi {
                     let is_hov = allow_hov
                         && master_clip.contains(self.mouse_pos.0, self.mouse_pos.1)
                         && item_r.contains(self.mouse_pos.0, self.mouse_pos.1);
+                    let item_hov_t = self.eval_hover_alpha(
+                        fnv1a_hover_key("loc_mst", &grp.key) ^ (idx as u64),
+                        !is_sel && is_hov,
+                    );
 
                     if is_sel {
                         r.fill_rounded_rect(item_r, 10.0, Theme::row_active());
@@ -2244,8 +2250,9 @@ impl AppUi {
                             Theme::accent().with_alpha(0.32),
                             1.0,
                         );
-                    } else if is_hov {
-                        r.fill_rounded_rect(item_r, 10.0, Theme::row_hover());
+                    } else if item_hov_t > 0.005 {
+                        let rh = Theme::row_hover();
+                        r.fill_rounded_rect(item_r, 10.0, rh.with_alpha(rh.a * item_hov_t));
                     }
 
                     let text_x = match active_tab {
@@ -2832,23 +2839,28 @@ impl AppUi {
                     15.0,
                 );
                 r.draw_live_equalizer_bars(eq_r, Theme::accent(), &bars5, is_playing_now);
-            } else if is_hov && !dots_hov {
-                r.draw_icon(
-                    SfIcon::Play,
-                    RectF::new(num_r.center_x() - 6.0, num_r.center_y() - 6.5, 13.0, 13.0),
-                    Theme::accent(),
-                );
             } else {
-                let idx_str = format!("{:02}", idx + 1);
-                r.draw_mono_text(
-                    &idx_str,
-                    num_r,
-                    12.4,
-                    500,
-                    Theme::text_muted(),
-                    TextAlign::Center,
-                    true,
-                );
+                let play_t = if dots_hov { 0.0 } else { hov_t };
+                if play_t < 0.995 {
+                    let idx_str = format!("{:02}", idx + 1);
+                    let num_col = Theme::text_muted();
+                    r.draw_mono_text(
+                        &idx_str,
+                        num_r,
+                        12.4,
+                        500,
+                        num_col.with_alpha(num_col.a * (1.0 - play_t)),
+                        TextAlign::Center,
+                        true,
+                    );
+                }
+                if play_t > 0.005 {
+                    r.draw_icon(
+                        SfIcon::Play,
+                        RectF::new(num_r.center_x() - 6.0, num_r.center_y() - 6.5, 13.0, 13.0),
+                        Theme::accent().with_alpha(play_t),
+                    );
+                }
             }
 
             // Column 2: `标题` (40x40 squircle cover + Title line + Lossless/Hi-Res badge & Artist line)
@@ -2980,26 +2992,28 @@ impl AppUi {
 
             // Row overflow `•••` context menu button (hidden in batch mode)
             if !in_batch {
-                if dots_hov {
-                    r.draw_liquid_glass_button(
+                let dots_hov_t =
+                    self.eval_hover_alpha(hov_key ^ 0x444F_5453_u64, dots_hov);
+                if dots_hov_t > 0.005 {
+                    r.draw_liquid_glass_button_alpha(
                         dots,
                         14.0,
                         GlassBtnVariant::Subtle,
-                        true,
-                        self.mouse_down,
+                        dots_hov,
+                        self.mouse_down && dots_hov,
                         self.mouse_pos,
                         self.glass_off(),
+                        dots_hov_t,
                     );
                 }
-                if is_hov || dots_hov || is_cur {
+                let icon_a = if is_cur { 1.0 } else { hov_t.max(dots_hov_t) };
+                if icon_a > 0.005 {
                     r.draw_icon(
                         SfIcon::MoreDots,
                         dots.inset(6.5, 6.5),
-                        if dots_hov {
-                            Theme::text_primary()
-                        } else {
-                            Theme::text_muted()
-                        },
+                        Theme::text_muted()
+                            .lerp(Theme::text_primary(), dots_hov_t)
+                            .with_alpha(icon_a),
                     );
                 }
             }
@@ -3148,17 +3162,15 @@ impl AppUi {
         for (icon, lbl, act) in primary_items {
             let ir = RectF::new(menu_r.x + pad, iy, menu_r.w - pad * 2.0, item_h);
             let hov = !is_closing && ir.contains(self.mouse_pos.0, self.mouse_pos.1);
-            if hov {
-                r.fill_rounded_rect(ir, 8.5, Theme::row_hover());
+            let hov_t = self.eval_hover_alpha(fnv1a_hover_key("loc_more_p", lbl), hov);
+            if hov_t > 0.005 {
+                let rh = Theme::row_hover();
+                r.fill_rounded_rect(ir, 8.5, rh.with_alpha(rh.a * hov_t));
             }
             r.draw_icon(
                 icon,
                 RectF::new(ir.x + 10.0, ir.center_y() - 7.5, 15.0, 15.0),
-                if hov {
-                    Theme::accent()
-                } else {
-                    Theme::text_secondary()
-                },
+                Theme::text_secondary().lerp(Theme::accent(), hov_t),
             );
             r.draw_text(
                 lbl,
@@ -3193,17 +3205,15 @@ impl AppUi {
         for (icon, lbl, act) in secondary_items {
             let ir = RectF::new(menu_r.x + pad, iy, menu_r.w - pad * 2.0, item_h);
             let hov = !is_closing && ir.contains(self.mouse_pos.0, self.mouse_pos.1);
-            if hov {
-                r.fill_rounded_rect(ir, 8.5, Theme::row_hover());
+            let hov_t = self.eval_hover_alpha(fnv1a_hover_key("loc_more_s", lbl), hov);
+            if hov_t > 0.005 {
+                let rh = Theme::row_hover();
+                r.fill_rounded_rect(ir, 8.5, rh.with_alpha(rh.a * hov_t));
             }
             r.draw_icon(
                 icon,
                 RectF::new(ir.x + 10.0, ir.center_y() - 7.5, 15.0, 15.0),
-                if hov {
-                    Theme::accent()
-                } else {
-                    Theme::text_secondary()
-                },
+                Theme::text_secondary().lerp(Theme::accent(), hov_t),
             );
             r.draw_text(
                 lbl,

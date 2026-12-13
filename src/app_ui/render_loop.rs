@@ -1360,27 +1360,7 @@ impl AppUi {
             if self.close_prompt_open || self.close_prompt_open_spring.value > 0.012 {
                 self.draw_close_prompt_modal(r, win_rect);
             }
-            if !self.hover_alphas.is_empty() {
-                let decay = (-5.8 * dt).exp();
-                let visited = &self.visited_hover_keys;
-                let mut offscreen_settling = false;
-                let hover_alphas_ref = &mut self.hover_alphas;
-                let hover_bands_ref = &mut self.hover_backdrop_bands;
-                hover_alphas_ref.retain(|k, v| {
-                    if !visited.contains(k) {
-                        *v *= decay;
-                        offscreen_settling = true;
-                    }
-                    let keep = *v > 0.008;
-                    if !keep {
-                        hover_bands_ref.remove(k);
-                    }
-                    keep
-                });
-                if offscreen_settling {
-                    self.has_settling_hover = true;
-                }
-            }
+            self.decay_unvisited_hover_alphas(dt);
             self.has_active_glass_motion = r.has_active_glass_motion();
             self.sync_window_transition_to_renderer(r);
             let sync_int = if live_resize_no_vsync {
@@ -1661,8 +1641,8 @@ impl AppUi {
                                 [0.0; 5],
                                 false,
                                 false,
-                                false,
-                                false,
+                                0.0,
+                                0.0,
                                 false,
                                 (0.0, 0.0),
                                 true,
@@ -1732,11 +1712,21 @@ impl AppUi {
             self.immersive_viz_hud_alpha = 1.0;
         }
 
+        // Render full-window custom background ONCE at Z=0 (`0..win_w × 0..win_h`) BEFORE main
+        // content and sidebar so toggling or animating the sidebar NEVER shifts or re-crops the
+        // background (matching AudioLink's full-window stage!).
+        let mut pre_drew_custom_bg = false;
+        if !on_visualizer_page && custom_bg_cfg.is_active() {
+            pre_drew_custom_bg =
+                r.draw_custom_background(win_rect, &custom_bg_cfg, self.settings.reduce_motion);
+        }
+
         // Pre-compute docked sidebar geometry & whether its base backdrop sits at Z=0.
-        // Only pre-fill at Z=0 during `album_bg_expand` so the full-window expanding/retracting
-        // album-color sheet sweeps uninterrupted across `0..win_w`. In normal docked views, skip
-        // the Z=0 pre-fill so `draw_ipad_sidebar` renders frosted glass + live right-content
-        // ambient reflection AFTER `draw_main_content_layer`!
+        // Only pre-fill at Z=0 during `album_bg_expand` (when no custom background is active) so
+        // the full-window expanding/retracting album-color sheet sweeps uninterrupted across
+        // `0..win_w`. In normal docked views, skip the Z=0 pre-fill so `draw_ipad_sidebar` renders
+        // frosted glass + live right-content ambient reflection (or translucent custom-bg frost)
+        // AFTER `draw_main_content_layer`!
         let docked_sb_visible = !is_narrow && !viz_fullscreen && sb_open_t > 0.003;
         self.last_sb_right_x = if docked_sb_visible {
             sb_layout_w
@@ -1748,6 +1738,7 @@ impl AppUi {
         let docked_sb_alpha = (sb_open_t * 1.28).clamp(0.0, 1.0);
         let docked_sb_backdrop_at_z0 = docked_sb_visible
             && !immersive_viz_active
+            && !pre_drew_custom_bg
             && self.album_bg_expand.is_some()
             && !(docked_sb_alpha < 0.995 && r.width_px < 1920);
 
@@ -1757,20 +1748,12 @@ impl AppUi {
 
         // Full-window Open / Settled Album-Color Velvet Backdrop (spans ENTIRE `win_rect` 0..win_w,
         // flowing uninterrupted behind the sidebar icons & items!)
-        let mut pre_drew_custom_bg = false;
         let album_open_active = self
             .album_bg_expand
             .as_ref()
             .is_some_and(|ab| !ab.is_closing)
             && matches!(self.route, PageRoute::ContainerDetail { .. });
         if album_open_active {
-            let custom_bg_cfg = self.custom_bg_config();
-            if custom_bg_cfg.is_active() {
-                r.push_clip(content_area);
-                pre_drew_custom_bg =
-                    r.draw_custom_background(content_area, &custom_bg_cfg, self.settings.reduce_motion);
-                r.pop_clip();
-            }
             if let Some(ref ab) = self.album_bg_expand {
                 let expand_t = self.album_bg_expand_spring.value.clamp(0.0, 1.0);
                 let backdrop_alpha = if pre_drew_custom_bg { 0.88 } else { 1.0 };
@@ -1892,7 +1875,13 @@ impl AppUi {
                 sep.with_alpha(sep.a * tb_guard_a),
                 1.0,
             );
-            let grip = RectF::new(content_area.center_x() - 28.0, 26.0, 56.0, 4.0);
+            let (_, tb_top_y, tb_btn_h) = self.concentric_top_bar_metrics();
+            let grip = RectF::new(
+                content_area.center_x() - 28.0,
+                tb_top_y + (tb_btn_h - 4.0) * 0.5,
+                56.0,
+                4.0,
+            );
             r.fill_rounded_rect(grip, 2.0, Theme::ink(0.28 * tb_guard_a));
         }
 
@@ -1910,7 +1899,12 @@ impl AppUi {
                         false
                     };
                     self.drawing_sidebar = true;
-                    self.draw_ipad_sidebar(r, docked_sb_rect, false, true);
+                    self.draw_ipad_sidebar(
+                        r,
+                        docked_sb_rect,
+                        false,
+                        SidebarBackdropMode::SkipBackdrop,
+                    );
                     self.drawing_sidebar = false;
                     if pushed_sb {
                         r.pop_layer();
@@ -1925,8 +1919,19 @@ impl AppUi {
                 } else {
                     false
                 };
+                let sb_backdrop_mode = if docked_sb_backdrop_at_z0
+                    || (pre_drew_custom_bg && self.album_bg_expand.is_some())
+                {
+                    SidebarBackdropMode::SkipBackdrop
+                } else if pre_drew_custom_bg {
+                    SidebarBackdropMode::CustomBgOverlay {
+                        is_solid: custom_bg_cfg.mode == CustomBgMode::SolidColor,
+                    }
+                } else {
+                    SidebarBackdropMode::Standard
+                };
                 self.drawing_sidebar = true;
-                self.draw_ipad_sidebar(r, docked_sb_rect, !pushed_sb, docked_sb_backdrop_at_z0);
+                self.draw_ipad_sidebar(r, docked_sb_rect, !pushed_sb, sb_backdrop_mode);
                 self.drawing_sidebar = false;
                 if pushed_sb {
                     r.pop_layer();
@@ -1997,6 +2002,7 @@ impl AppUi {
                 } else {
                     (1.0 - ease) * 18.0 * self.route_trans_dir
                 };
+                let (tb_inset, tb_top_y, tb_btn_h) = self.concentric_top_bar_metrics();
                 let grip_overlaps_btn = if tb_guard_a > 0.006 {
                     let reopen_t = if is_narrow {
                         1.0
@@ -2004,21 +2010,21 @@ impl AppUi {
                         (1.0 - sb_open_t).clamp(0.0, 1.0)
                     };
                     let back_btn_right = content_area.x
-                        + 18.0
-                        + Theme::TOP_BAR_H
+                        + tb_inset
+                        + tb_btn_h
                         + if reopen_t > 0.01 {
-                            (Theme::TOP_BAR_H + 8.0) * reopen_t
+                            (tb_btn_h + 8.0) * reopen_t
                         } else {
                             0.0
                         };
                     let more_x = content_area.right()
-                        - 18.0
-                        - Theme::TOP_BAR_H
-                        - (8.0 + Theme::TOP_BAR_H) * 2.0
-                        - (14.0 + Theme::TOP_BAR_H);
-                    let min_mode_x = more_x - 8.0 - Theme::TOP_BAR_H;
+                        - tb_inset
+                        - tb_btn_h
+                        - (8.0 + tb_btn_h) * 2.0
+                        - (14.0 + tb_btn_h);
+                    let min_mode_x = more_x - 8.0 - tb_btn_h;
                     let leftmost_right_x = if self.build_listen_together_pill_info().is_some() {
-                        min_mode_x - 8.0 - Theme::TOP_BAR_H
+                        min_mode_x - 8.0 - tb_btn_h
                     } else {
                         min_mode_x
                     };
@@ -2072,14 +2078,26 @@ impl AppUi {
                     let pill_x = content_area.center_x() - pill_w * 0.5;
                     let (top_spans, top_span_count) = if settings_dock_visible {
                         (
-                            [(content_area.x + 14.0, content_area.right() - 14.0), (0.0, 0.0)],
+                            [
+                                (
+                                    content_area.x + (tb_inset - 4.0).max(0.0),
+                                    content_area.right() - (tb_inset - 4.0).max(0.0),
+                                ),
+                                (0.0, 0.0),
+                            ],
                             1u8,
                         )
                     } else {
                         (
                             [
-                                (content_area.x + 14.0, content_area.x + 98.0),
-                                (content_area.right() - 372.0, content_area.right() - 14.0),
+                                (
+                                    content_area.x + (tb_inset - 4.0).max(0.0),
+                                    content_area.x + tb_inset + tb_btn_h * 2.0 + 18.0,
+                                ),
+                                (
+                                    content_area.right() - 372.0,
+                                    content_area.right() - (tb_inset - 4.0).max(0.0),
+                                ),
                             ],
                             2u8,
                         )
@@ -2090,7 +2108,11 @@ impl AppUi {
                         Some((pill_x - 4.0, pill_x + pill_w + 4.0)),
                     );
                 }
-                let top_strip_dip = if settings_dock_visible { 104.0 } else { 54.0 };
+                let top_strip_dip = if settings_dock_visible {
+                    104.0
+                } else {
+                    (tb_top_y + tb_btn_h + 10.0).max(54.0)
+                };
                 r.begin_glass_backdrop_snapshot_strips_ex(
                     false,
                     top_strip_dip,
@@ -2136,7 +2158,7 @@ impl AppUi {
             let sb_x = -(1.0 - sb_open_t) * Theme::SIDEBAR_WIDTH;
             let sb_rect = RectF::new(sb_x, 0.0, Theme::SIDEBAR_WIDTH, win_h);
             self.drawing_sidebar = true;
-            self.draw_ipad_sidebar(r, sb_rect, true, false);
+            self.draw_ipad_sidebar(r, sb_rect, true, SidebarBackdropMode::Standard);
             self.drawing_sidebar = false;
         }
 
@@ -2209,27 +2231,7 @@ impl AppUi {
         }
 
         // Decay any hover entries whose items scrolled offscreen so `hover_alphas` reaches empty!
-        if !self.hover_alphas.is_empty() {
-            let decay = (-5.8 * dt).exp();
-            let visited = &self.visited_hover_keys;
-            let mut offscreen_settling = false;
-            let hover_alphas_ref = &mut self.hover_alphas;
-            let hover_bands_ref = &mut self.hover_backdrop_bands;
-            hover_alphas_ref.retain(|k, v| {
-                if !visited.contains(k) {
-                    *v *= decay;
-                    offscreen_settling = true;
-                }
-                let keep = *v > 0.008;
-                if !keep {
-                    hover_bands_ref.remove(k);
-                }
-                keep
-            });
-            if offscreen_settling {
-                self.has_settling_hover = true;
-            }
-        }
+        self.decay_unvisited_hover_alphas(dt);
 
         // Smooth dual-blur + unified opacity fade Lyrics sheet expand / collapse (`0.004 < lyr_open_t < 0.996`)!
         // Background UI smoothly blurs into frosted bokeh while the entire Lyrics sheet fades & de-blurs as one surface!
