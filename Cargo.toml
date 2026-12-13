@@ -32,7 +32,7 @@ required-features = ["full-app"]
 
 [features]
 default = ["full-app"]
-full-app = ["dep:reqwest", "dep:tokio", "dep:regex", "dep:percent-encoding", "dep:url", "dep:qrcode"]
+full-app = ["dep:reqwest", "dep:tokio", "dep:regex", "dep:percent-encoding", "dep:url", "dep:qrcode", "dep:rquickjs"]
 viz-studio = []
 
 [build-dependencies]
@@ -49,6 +49,7 @@ percent-encoding = { version = "2.3", optional = true }
 url = { version = "2", optional = true }
 once_cell = "1"
 qrcode = { version = "0.14", default-features = false, optional = true }
+rquickjs = { version = "0.15", features = ["loader", "classes"], optional = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-numerics = "0.3"

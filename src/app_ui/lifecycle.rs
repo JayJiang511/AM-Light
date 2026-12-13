@@ -671,6 +671,14 @@ impl AppUi {
             netease_personal_fm_refilling: false,
             netease_personal_fm_gen: 0,
             netease_personal_fm_last_err_at: None,
+            custom_source_ui: page_custom_sources::CustomSourceUiState {
+                registry: if wake_hwnd != 0 {
+                    crate::custom_sources::load_registry()
+                } else {
+                    crate::custom_sources::CustomSourceRegistry::default()
+                },
+                ..Default::default()
+            },
         };
 
         if wake_hwnd != 0 {
@@ -1662,6 +1670,7 @@ impl AppUi {
             PlaybackBackend::AppleMusicNative | PlaybackBackend::AppleMusicWeb => {
                 !settings.user_token.trim().is_empty()
             }
+            PlaybackBackend::CustomSource => false,
             PlaybackBackend::ExternalSmtc => false,
         }
     }
@@ -1829,6 +1838,9 @@ impl AppUi {
             }
             PlaybackBackend::Spotify => {
                 self.fetch_sidebar_playlists();
+            }
+            PlaybackBackend::CustomSource => {
+                self.reload_custom_source_registry();
             }
             PlaybackBackend::ExternalSmtc => {}
         }
@@ -4261,7 +4273,7 @@ impl AppUi {
                     }
                     Self::post_ui_wake(hwnd);
                 }
-                PlaybackBackend::ExternalSmtc => {}
+                PlaybackBackend::CustomSource | PlaybackBackend::ExternalSmtc => {}
             }
         });
     }

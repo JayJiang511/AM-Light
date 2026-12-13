@@ -955,6 +955,12 @@ pub struct AppSettings {
     /// Allow dragging onto the Windows taskbar and keep desktop lyrics layered above it (default `false`).
     #[serde(default)]
     pub desktop_lyrics_above_taskbar: bool,
+    /// User-configured track download directory (empty = default `%USERPROFILE%\Music\AM-Light Downloads`).
+    #[serde(default)]
+    pub download_dir: String,
+    /// Preferred audio quality for Custom Audio Sources (`128k` / `320k` / `flac` / `flac24bit`).
+    #[serde(default)]
+    pub custom_source_quality: crate::custom_sources::CustomSourceQuality,
 }
 
 impl serde::Serialize for AppSettings {
@@ -1149,6 +1155,8 @@ impl Default for AppSettings {
             desktop_lyrics_unsung_color: None,
             desktop_lyrics_outline_enabled: true,
             desktop_lyrics_above_taskbar: false,
+            download_dir: String::new(),
+            custom_source_quality: crate::custom_sources::CustomSourceQuality::K320,
         }
     }
 }

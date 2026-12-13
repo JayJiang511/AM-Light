@@ -347,19 +347,39 @@ impl AppUi {
         let tx = self.tx.clone();
         let hwnd = self.wake_hwnd;
         self.rt.spawn(async move {
-            let res = lyrics::fetch_lyrics_with_pref_ex(
-                pref,
-                adam_id,
-                title,
-                artist,
-                album,
-                duration_sec,
-                sf,
-                utok,
-                bypass_cache,
-                use_agent_lyrics,
-            )
-            .await;
+            let mut cs_lyrics: Option<ParsedLyrics> = None;
+            if let Some(ref aid) = adam_id {
+                if aid.starts_with(crate::custom_sources::CUSTOM_TRACK_ID_PREFIX) {
+                    let probe = AgentTrackInput {
+                        id: aid.clone(),
+                        name: title.clone(),
+                        artist_name: artist.clone(),
+                        album_name: album.clone(),
+                        duration_sec,
+                        ..Default::default()
+                    };
+                    if let Ok(Some(raw_lrc)) = crate::custom_sources::resolve_track_lyric(&probe).await {
+                        cs_lyrics = lyrics::parse_lrc_lyrics(&raw_lrc, None, "自定义音源");
+                    }
+                }
+            }
+            let res = if cs_lyrics.is_some() {
+                cs_lyrics
+            } else {
+                lyrics::fetch_lyrics_with_pref_ex(
+                    pref,
+                    adam_id,
+                    title,
+                    artist,
+                    album,
+                    duration_sec,
+                    sf,
+                    utok,
+                    bypass_cache,
+                    use_agent_lyrics,
+                )
+                .await
+            };
             let _ = tx.send(AsyncMsg::LyricsFetched {
                 key: cache_key,
                 seq: req_seq,
@@ -794,6 +814,7 @@ impl AppUi {
             PlaybackBackend::Local => (5u8, native_player::state_seq()),
             PlaybackBackend::Bilibili => (6u8, native_player::state_seq()),
             PlaybackBackend::Spotify => (7u8, spotify_player::state_seq()),
+            PlaybackBackend::CustomSource => (8u8, native_player::state_seq()),
         };
         (
             be_tag,
@@ -820,7 +841,8 @@ impl AppUi {
                 PlaybackBackend::NetEase
                 | PlaybackBackend::QQMusic
                 | PlaybackBackend::Local
-                | PlaybackBackend::Bilibili => native_player::get_queue_tracks(),
+                | PlaybackBackend::Bilibili
+                | PlaybackBackend::CustomSource => native_player::get_queue_tracks(),
                 PlaybackBackend::AppleMusicWeb => web_am_player::get_queue_tracks(),
                 PlaybackBackend::Spotify => spotify_player::get_queue_tracks(),
                 PlaybackBackend::AppleMusicNative => am_agent::get_queue_tracks(),
@@ -2068,6 +2090,7 @@ impl AppUi {
                 });
                 return;
             }
+            PlaybackBackend::CustomSource => return,
             _ => {}
         }
 
@@ -2282,6 +2305,7 @@ impl AppUi {
                 });
                 return;
             }
+            PlaybackBackend::CustomSource => return,
             _ => {}
         }
 
@@ -2566,7 +2590,8 @@ impl AppUi {
             | PlaybackBackend::QQMusic
             | PlaybackBackend::Local
             | PlaybackBackend::Bilibili
-            | PlaybackBackend::Spotify => {
+            | PlaybackBackend::Spotify
+            | PlaybackBackend::CustomSource => {
                 let ctx = match backend {
                     PlaybackBackend::NetEase => backends::BackendFetchContext {
                         cookie_or_token: non_empty_opt(&self.settings.netease_cookie),
@@ -2588,6 +2613,7 @@ impl AppUi {
                         cookie_or_token: non_empty_opt(&self.settings.spotify_token),
                         ..backends::BackendFetchContext::default()
                     },
+                    PlaybackBackend::CustomSource => backends::BackendFetchContext::default(),
                     _ => unreachable!(),
                 };
                 let adapter = backends::backend_for(backend);
@@ -2883,7 +2909,7 @@ impl AppUi {
                 });
                 return;
             }
-            PlaybackBackend::ExternalSmtc => return,
+            PlaybackBackend::CustomSource | PlaybackBackend::ExternalSmtc => return,
             PlaybackBackend::AppleMusicNative | PlaybackBackend::AppleMusicWeb => {}
         }
 

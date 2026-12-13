@@ -463,6 +463,12 @@ pub enum AsyncMsg {
     },
     PeriodicPlaylistSyncDue,
     DownloadsLoaded(Result<DownloadsOverview, String>),
+    CustomSourceImported(Result<crate::custom_sources::CustomSourceRecord, String>),
+    CustomSourceRefreshed {
+        id: String,
+        res: Result<crate::custom_sources::CustomSourceRecord, String>,
+    },
+    CustomSourceDownloadDirPicked(PathBuf),
     PlaybackUpdated(SmtcState),
     AgentStatusUpdated(AgentStatus),
     AudioPrefsLoaded(AudioPrefs),
@@ -1062,6 +1068,22 @@ pub enum UiAction {
     TogglePauseDownloads(bool),
     RevealDownload(String),
     DeleteDownload(String),
+    // Custom Audio Sources & Track Download Manager actions
+    FocusCustomSourceUrlInput,
+    CustomSourceImportUrl,
+    CustomSourceImportLocalFile,
+    CustomSourceSetActive(String),
+    CustomSourceToggleEnabled(String, bool),
+    CustomSourceRefreshOnline(String),
+    CustomSourceDelete(String),
+    SetCustomSourceQuality(crate::custom_sources::CustomSourceQuality),
+    DownloadTrack(AgentTrackInput),
+    CancelDownloadTask(u64),
+    RetryDownloadTask(u64),
+    ClearFinishedDownloads,
+    PickDownloadDir,
+    OpenTrackDownloadDir,
+    RevealDownloadedFile(String),
     // Settings actions
     SettingsJumpSection(settings_nav::SettingsSectionId),
     SettingsExpandOverview,
@@ -2262,6 +2284,7 @@ pub fn is_sidebar_playlist_kind_for_backend(kind: &str, backend: PlaybackBackend
                 || kind.starts_with("webdav-")
                 || kind.starts_with("subsonic-")
         }
+        PlaybackBackend::CustomSource => kind.starts_with("cs-"),
         PlaybackBackend::ExternalSmtc => false,
     }
 }
@@ -2293,6 +2316,7 @@ impl PlaylistDiskCache {
             PlaybackBackend::Local => Some("local"),
             PlaybackBackend::Bilibili => Some("bilibili"),
             PlaybackBackend::Spotify => Some("spotify"),
+            PlaybackBackend::CustomSource => None,
             PlaybackBackend::ExternalSmtc => None,
         }
     }

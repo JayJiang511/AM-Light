@@ -108,14 +108,15 @@ impl AppUi {
                     false,
                 );
 
-                // Row 2: Local & NAS / Bilibili Audio / Spotify (Experimental) / External SMTC
-                let be_row2: [PlaybackBackend; 4] = [
+                // Row 2: Local & NAS / Bilibili Audio / Spotify / Custom Source / External SMTC
+                let be_row2: [PlaybackBackend; 5] = [
                     PlaybackBackend::Local,
                     PlaybackBackend::Bilibili,
                     PlaybackBackend::Spotify,
+                    PlaybackBackend::CustomSource,
                     PlaybackBackend::ExternalSmtc,
                 ];
-                let row2_items: [(&str, bool, UiAction); 4] = std::array::from_fn(|i| {
+                let row2_items: [(&str, bool, UiAction); 5] = std::array::from_fn(|i| {
                     let be = be_row2[i];
                     (
                         be.short_label(),
@@ -127,7 +128,7 @@ impl AppUi {
                     r,
                     RectF::new(cx + 18.0, cy + 48.0, cw - 36.0, 32.0),
                     row2_items,
-                    12.2,
+                    11.8,
                     false,
                 );
 
@@ -1226,6 +1227,9 @@ impl AppUi {
                     );
                 }
                 y += sec_h;
+            }
+            PlaybackBackend::CustomSource => {
+                y = self.draw_custom_sources_section(r, cx, y, cw, view_h);
             }
             PlaybackBackend::ExternalSmtc => {
                 let card_h = 52.0f32;

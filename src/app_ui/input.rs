@@ -480,6 +480,25 @@ impl AppUi {
 
     pub fn on_char_input(&mut self, ch: char) -> bool {
         self.note_user_interaction();
+        if self.custom_source_ui.url_focused {
+            if ch == '\u{1b}' {
+                self.custom_source_ui.url_focused = false;
+                return true;
+            }
+            if ch == '\r' || ch == '\n' {
+                self.execute_action(UiAction::CustomSourceImportUrl);
+                return true;
+            }
+            if ch == '\u{08}' {
+                self.custom_source_ui.url_input.pop();
+                return true;
+            }
+            if !ch.is_control() && self.custom_source_ui.url_input.len() < 1024 {
+                self.custom_source_ui.url_input.push(ch);
+                return true;
+            }
+            return false;
+        }
         if self.has_nas_editor_focus() {
             if ch == '\u{1b}' {
                 self.nas_editor.focused_field = None;
@@ -676,6 +695,13 @@ impl AppUi {
             if !trimmed.is_empty() && self.local_filter_query.len() + trimmed.len() <= 256 {
                 self.local_filter_query.push_str(trimmed);
                 self.local_lib_rev = self.local_lib_rev.wrapping_add(1);
+            }
+            return true;
+        }
+        if self.custom_source_ui.url_focused {
+            let trimmed = clean.trim();
+            if !trimmed.is_empty() && self.custom_source_ui.url_input.len() + trimmed.len() <= 1024 {
+                self.custom_source_ui.url_input.push_str(trimmed);
             }
             return true;
         }
@@ -1052,6 +1078,7 @@ impl AppUi {
         let was_tok = self.token_box_focused;
         let was_nas = self.nas_editor.focused_field;
         let was_local_filter = self.local_filter_focused;
+        let was_cs_url = self.custom_source_ui.url_focused;
         let in_search = self.search_box_rect.contains(x, y);
         let in_search_clear = in_search
             && !self.search_query.is_empty()
@@ -1061,6 +1088,8 @@ impl AppUi {
             self.route == PageRoute::Settings && self.token_box_rect.contains(x, y);
         self.local_filter_focused =
             self.route == PageRoute::LocalMusic && self.local_filter_rect.contains(x, y);
+        self.custom_source_ui.url_focused = self.custom_source_ui.url_box_rect.w > 10.0
+            && self.custom_source_ui.url_box_rect.contains(x, y);
         if self.route == PageRoute::Settings && self.nas_editor.open {
             self.nas_editor.focused_field = self
                 .nas_editor
@@ -1095,6 +1124,7 @@ impl AppUi {
             || was_tok != self.token_box_focused
             || was_nas != self.nas_editor.focused_field
             || was_local_filter != self.local_filter_focused
+            || was_cs_url != self.custom_source_ui.url_focused
     }
 
     pub fn on_mouse_up(&mut self, x: f32, y: f32) -> bool {

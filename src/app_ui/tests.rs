@@ -890,10 +890,12 @@ fn netease_personal_fm_refill_threshold_dedup_and_heartbeat_clear() {
 
 #[test]
 fn spotify_backend_roundtrip_token_capture_and_state_routing() {
-    // 1. Round-trip backend_to_u8 / backend_from_u8 across all 8 backends including Spotify => 7
-    assert_eq!(PlaybackBackend::ALL.len(), 8);
+    // 1. Round-trip backend_to_u8 / backend_from_u8 across all 9 backends including Spotify (7) & CustomSource (8)
+    assert_eq!(PlaybackBackend::ALL.len(), 9);
     assert_eq!(backend_to_u8(PlaybackBackend::Spotify), 7);
     assert_eq!(backend_from_u8(7), PlaybackBackend::Spotify);
+    assert_eq!(backend_to_u8(PlaybackBackend::CustomSource), 8);
+    assert_eq!(backend_from_u8(8), PlaybackBackend::CustomSource);
     for &be in &PlaybackBackend::ALL {
         assert_eq!(backend_from_u8(backend_to_u8(be)), be);
     }

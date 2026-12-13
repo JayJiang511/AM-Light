@@ -24,6 +24,8 @@ pub mod comments;
 #[cfg(feature = "full-app")]
 pub mod custom_bg;
 #[cfg(feature = "full-app")]
+pub mod custom_sources;
+#[cfg(feature = "full-app")]
 pub mod downloads;
 #[cfg(feature = "full-app")]
 pub mod drm_fix;

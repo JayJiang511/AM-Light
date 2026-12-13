@@ -1201,6 +1201,7 @@ impl AppUi {
             PlaybackBackend::Local => Color::rgb(20, 184, 166),
             PlaybackBackend::Bilibili => Color::rgb(251, 114, 153),
             PlaybackBackend::Spotify => Color::rgb(29, 185, 84),
+            PlaybackBackend::CustomSource => Color::rgb(124, 58, 237),
             PlaybackBackend::ExternalSmtc => Color::rgb(36, 138, 198),
         };
         r.fill_circle(av_cx, av_cy, 14.0, av_bg);
@@ -1214,6 +1215,7 @@ impl AppUi {
             PlaybackBackend::Bilibili => "B".to_string(),
             PlaybackBackend::Spotify => "S".to_string(),
             PlaybackBackend::AppleMusicWeb => "W".to_string(),
+            PlaybackBackend::CustomSource => "源".to_string(),
             PlaybackBackend::ExternalSmtc => "S".to_string(),
             PlaybackBackend::AppleMusicNative => {
                 if let Some(ref name) = self.official_account.display_name {
@@ -1280,6 +1282,13 @@ impl AppUi {
             }
             PlaybackBackend::AppleMusicWeb => {
                 format!("AM 网页端 · {}", self.settings.storefront.to_uppercase())
+            }
+            PlaybackBackend::CustomSource => {
+                if let Some(act) = self.custom_source_ui.registry.active_source() {
+                    format!("自定义音源 · {}", act.meta.name)
+                } else {
+                    "自定义音源 · 导入脚本".to_string()
+                }
             }
             PlaybackBackend::ExternalSmtc => "外置 SMTC · 设置".to_string(),
             PlaybackBackend::AppleMusicNative => {

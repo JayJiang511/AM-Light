@@ -451,7 +451,8 @@ impl AppUi {
                         PlaybackBackend::NetEase
                         | PlaybackBackend::QQMusic
                         | PlaybackBackend::Local
-                        | PlaybackBackend::Bilibili => {
+                        | PlaybackBackend::Bilibili
+                        | PlaybackBackend::CustomSource => {
                             tokio::task::spawn_blocking(move || native_player::control("volume", Some(v)))
                                 .await
                                 .map_err(|e| e.to_string())
@@ -682,6 +683,217 @@ impl AppUi {
                     .await;
                     if let Ok(Err(e)) = res {
                         let _ = tx.send(AsyncMsg::BannerError(e));
+                    }
+                });
+            }
+            UiAction::FocusCustomSourceUrlInput => {
+                self.search_focused = false;
+                self.token_box_focused = false;
+                self.custom_source_ui.url_focused = true;
+            }
+            UiAction::CustomSourceImportUrl => {
+                let url = self.custom_source_ui.url_input.trim().to_string();
+                if url.is_empty() {
+                    let msg = "请先输入在线 .js 音源脚本链接 (http:// 或 https://)".to_string();
+                    self.custom_source_ui.status_msg = Some((msg.clone(), true));
+                    self.set_banner(msg, true);
+                } else if !self.custom_source_ui.importing {
+                    self.custom_source_ui.importing = true;
+                    self.custom_source_ui.status_msg = None;
+                    let tx = self.tx.clone();
+                    let hwnd = self.wake_hwnd;
+                    self.rt.spawn(async move {
+                        let res = crate::custom_sources::import_from_url(&url).await;
+                        let _ = tx.send(AsyncMsg::CustomSourceImported(res));
+                        Self::post_ui_wake(hwnd);
+                    });
+                }
+            }
+            UiAction::CustomSourceImportLocalFile => {
+                if !self.custom_source_ui.importing
+                    && FILE_DIALOG_OPEN
+                        .compare_exchange(
+                            false,
+                            true,
+                            std::sync::atomic::Ordering::AcqRel,
+                            std::sync::atomic::Ordering::Acquire,
+                        )
+                        .is_ok()
+                {
+                    let tx = self.tx.clone();
+                    let hwnd = self.wake_hwnd;
+                    self.rt.spawn(async move {
+                        let picked = tokio::task::spawn_blocking(
+                            page_custom_sources::pick_custom_source_js_file_dialog,
+                        )
+                        .await
+                        .ok()
+                        .flatten();
+                        FILE_DIALOG_OPEN.store(false, std::sync::atomic::Ordering::Release);
+                        if let Some(path) = picked {
+                            let res = tokio::task::spawn_blocking(move || {
+                                crate::custom_sources::import_from_local_file(&path)
+                            })
+                            .await
+                            .map_err(|e| format!("导入线程失败: {e}"))
+                            .and_then(|r| r);
+                            let _ = tx.send(AsyncMsg::CustomSourceImported(res));
+                            Self::post_ui_wake(hwnd);
+                        }
+                    });
+                }
+            }
+            UiAction::CustomSourceSetActive(id) => {
+                match crate::custom_sources::set_active_source(&id) {
+                    Ok(reg) => {
+                        self.custom_source_ui.registry = reg;
+                        if let Some(act) = self.custom_source_ui.registry.active_source() {
+                            let msg = format!("已切换当前音源为「{}」", act.meta.name);
+                            self.custom_source_ui.status_msg = Some((msg.clone(), false));
+                            self.set_banner(msg, false);
+                        }
+                    }
+                    Err(e) => {
+                        self.custom_source_ui.status_msg = Some((e.clone(), true));
+                        self.set_banner(e, true);
+                    }
+                }
+            }
+            UiAction::CustomSourceToggleEnabled(id, enabled) => {
+                match crate::custom_sources::set_source_enabled(&id, enabled) {
+                    Ok(reg) => {
+                        self.custom_source_ui.registry = reg;
+                        let msg = if enabled {
+                            "已启用自定义音源".to_string()
+                        } else {
+                            "已停用自定义音源".to_string()
+                        };
+                        self.custom_source_ui.status_msg = Some((msg.clone(), false));
+                        self.set_banner(msg, false);
+                    }
+                    Err(e) => {
+                        self.custom_source_ui.status_msg = Some((e.clone(), true));
+                        self.set_banner(e, true);
+                    }
+                }
+            }
+            UiAction::CustomSourceRefreshOnline(id) => {
+                if self.custom_source_ui.refreshing_id.is_none() {
+                    self.custom_source_ui.refreshing_id = Some(id.clone());
+                    let tx = self.tx.clone();
+                    let hwnd = self.wake_hwnd;
+                    self.rt.spawn(async move {
+                        let res = crate::custom_sources::refresh_online_source(&id).await;
+                        let _ = tx.send(AsyncMsg::CustomSourceRefreshed { id, res });
+                        Self::post_ui_wake(hwnd);
+                    });
+                }
+            }
+            UiAction::CustomSourceDelete(id) => {
+                match crate::custom_sources::delete_source(&id) {
+                    Ok(reg) => {
+                        self.custom_source_ui.registry = reg;
+                        let msg = "已移除自定义音源".to_string();
+                        self.custom_source_ui.status_msg = Some((msg.clone(), false));
+                        self.set_banner(msg, false);
+                    }
+                    Err(e) => {
+                        self.custom_source_ui.status_msg = Some((e.clone(), true));
+                        self.set_banner(e, true);
+                    }
+                }
+            }
+            UiAction::SetCustomSourceQuality(q) => {
+                self.settings.custom_source_quality = q;
+                sync_backend_runtime_globals(&self.settings);
+                self.save_settings();
+                self.set_banner(format!("自定义音源音质已设为：{}", q.label()), false);
+            }
+            UiAction::DownloadTrack(tr) => {
+                self.context_menu = None;
+                self.enqueue_track_download(tr);
+            }
+            UiAction::CancelDownloadTask(task_id) => {
+                if crate::custom_sources::downloader::cancel_download_task(task_id) {
+                    self.sync_custom_download_tasks();
+                    self.set_banner("已取消该下载任务".to_string(), false);
+                }
+            }
+            UiAction::RetryDownloadTask(task_id) => {
+                let hwnd = self.wake_hwnd;
+                if crate::custom_sources::downloader::retry_download_task(
+                    self.rt.handle(),
+                    task_id,
+                    move || Self::post_ui_wake(hwnd),
+                )
+                .is_some()
+                {
+                    self.sync_custom_download_tasks();
+                    self.set_banner("已重新加入下载队列".to_string(), false);
+                }
+            }
+            UiAction::ClearFinishedDownloads => {
+                let removed = crate::custom_sources::downloader::clear_finished_downloads();
+                self.sync_custom_download_tasks();
+                if removed > 0 {
+                    self.set_banner(format!("已清理 {removed} 条已完成下载记录"), false);
+                }
+            }
+            UiAction::PickDownloadDir => {
+                if FILE_DIALOG_OPEN
+                    .compare_exchange(
+                        false,
+                        true,
+                        std::sync::atomic::Ordering::AcqRel,
+                        std::sync::atomic::Ordering::Acquire,
+                    )
+                    .is_ok()
+                {
+                    let tx = self.tx.clone();
+                    let hwnd = self.wake_hwnd;
+                    self.rt.spawn(async move {
+                        let picked = tokio::task::spawn_blocking(pick_local_folder_dialog)
+                            .await
+                            .ok()
+                            .flatten();
+                        FILE_DIALOG_OPEN.store(false, std::sync::atomic::Ordering::Release);
+                        if let Some(dir) = picked {
+                            let _ = tx.send(AsyncMsg::CustomSourceDownloadDirPicked(dir));
+                            Self::post_ui_wake(hwnd);
+                        }
+                    });
+                }
+            }
+            UiAction::OpenTrackDownloadDir => {
+                let dir_cfg = self.settings.download_dir.clone();
+                let tx = self.tx.clone();
+                let hwnd = self.wake_hwnd;
+                self.rt.spawn(async move {
+                    let res = tokio::task::spawn_blocking(move || {
+                        crate::custom_sources::downloader::open_download_directory(&dir_cfg)
+                    })
+                    .await
+                    .map_err(|e| e.to_string())
+                    .and_then(|r| r);
+                    if let Err(e) = res {
+                        let _ = tx.send(AsyncMsg::BannerError(e));
+                        Self::post_ui_wake(hwnd);
+                    }
+                });
+            }
+            UiAction::RevealDownloadedFile(path) => {
+                let tx = self.tx.clone();
+                let hwnd = self.wake_hwnd;
+                self.rt.spawn(async move {
+                    let res = tokio::task::spawn_blocking(move || {
+                        downloads::reveal_in_explorer(&path)
+                    })
+                    .await
+                    .map_err(|e| e.to_string())
+                    .and_then(|r| r);
+                    if let Err(e) = res {
+                        let _ = tx.send(AsyncMsg::BannerError(e));
+                        Self::post_ui_wake(hwnd);
                     }
                 });
             }
