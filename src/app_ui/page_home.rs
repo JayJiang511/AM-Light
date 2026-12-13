@@ -3835,6 +3835,24 @@ impl AppUi {
             {
                 return self.draw_spotify_empty_prompt(r, x0, y, w);
             }
+            if requires_token
+                && matches!(
+                    self.settings.playback_backend,
+                    PlaybackBackend::NetEase
+                        | PlaybackBackend::QQMusic
+                        | PlaybackBackend::Bilibili
+                )
+            {
+                let logged_in = match self.settings.playback_backend {
+                    PlaybackBackend::NetEase => self.netease_account.logged_in,
+                    PlaybackBackend::QQMusic => self.qq_account.logged_in,
+                    PlaybackBackend::Bilibili => self.bili_account.logged_in,
+                    _ => true,
+                };
+                if !logged_in {
+                    return self.draw_backend_login_empty_prompt(r, x0, y, w);
+                }
+            }
             r.draw_text(
                 "暂无内容",
                 RectF::new(x0, y + 20.0, w, 28.0),

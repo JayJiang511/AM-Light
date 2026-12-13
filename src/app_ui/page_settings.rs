@@ -2,10 +2,94 @@ use super::settings_widgets::SettingsToggleId;
 use super::*;
 
 impl AppUi {
-    pub(in crate::app_ui) fn draw_settings_page(&mut self, r: &mut D2DRenderer, x0: f32, mut y: f32, w: f32) -> f32 {
+    pub(in crate::app_ui) fn draw_settings_page(
+        &mut self,
+        r: &mut D2DRenderer,
+        x0: f32,
+        y: f32,
+        w: f32,
+    ) -> f32 {
         let cw = w.min(700.0);
-        let cx = x0 + ((w - cw) * 0.5).max(0.0);
+        let trans_t = self.settings_nav.subpage_trans_spring.value.clamp(0.0, 1.0);
+        let slide_dx = if trans_t >= 0.998 || self.settings.reduce_motion {
+            0.0
+        } else {
+            (1.0 - trans_t) * 20.0 * self.settings_nav.subpage_trans_dir
+        };
+        let cx = x0 + ((w - cw) * 0.5).max(0.0) + slide_dx;
         let view_h = r.logical_height();
+        self.token_box_rect = RectF::default();
+        self.nas_editor.field_rects = [RectF::default(); 3];
+
+        if let Some(subpage) = self.settings_nav.active_subpage {
+            self.draw_settings_subpage(r, subpage, cx, y, cw, view_h)
+        } else {
+            self.draw_settings_home(r, cx, y, cw, view_h)
+        }
+    }
+
+    fn draw_settings_home(
+        &mut self,
+        r: &mut D2DRenderer,
+        cx: f32,
+        mut y: f32,
+        cw: f32,
+        view_h: f32,
+    ) -> f32 {
+        if y + 40.0 >= -40.0 && y <= view_h + 40.0 {
+            r.draw_text(
+                "设置",
+                RectF::new(cx + 4.0, y, cw - 8.0, 36.0),
+                24.0,
+                700,
+                Theme::text_primary(),
+                TextAlign::Left,
+                true,
+                false,
+            );
+        }
+        y += 42.0;
+        y = self.draw_settings_home_backend_card(r, cx, y, cw, view_h);
+        y = self.draw_settings_home_category_grid(r, cx, y, cw, view_h);
+        y + 12.0
+    }
+
+    fn draw_settings_subpage(
+        &mut self,
+        r: &mut D2DRenderer,
+        subpage: settings_nav::SettingsSectionId,
+        cx: f32,
+        mut y: f32,
+        cw: f32,
+        view_h: f32,
+    ) -> f32 {
+        use settings_nav::SettingsSectionId;
+        y = self.draw_settings_subpage_header(r, subpage, cx, y, cw, view_h);
+        match subpage {
+            SettingsSectionId::Sources => self.draw_settings_subpage_sources(r, cx, y, cw, view_h),
+            SettingsSectionId::Appearance => {
+                self.draw_settings_subpage_appearance(r, cx, y, cw, view_h)
+            }
+            SettingsSectionId::Audio => self.draw_settings_subpage_audio(r, cx, y, cw, view_h),
+            SettingsSectionId::Lyrics => self.draw_settings_subpage_lyrics(r, cx, y, cw, view_h),
+            SettingsSectionId::Visualizer => {
+                self.draw_settings_subpage_visualizer(r, cx, y, cw, view_h)
+            }
+            SettingsSectionId::Performance => {
+                self.draw_settings_subpage_performance(r, cx, y, cw, view_h)
+            }
+            SettingsSectionId::About => self.draw_settings_subpage_about(r, cx, y, cw, view_h),
+        }
+    }
+
+    fn draw_settings_subpage_sources(
+        &mut self,
+        r: &mut D2DRenderer,
+        cx: f32,
+        mut y: f32,
+        cw: f32,
+        view_h: f32,
+    ) -> f32 {
         let is_light = Theme::is_light();
         let ios_blue = if is_light {
             Color::rgb(0, 113, 227)
@@ -34,150 +118,12 @@ impl AppUi {
         };
         let active_be = self.settings.playback_backend;
         let be_accent = active_be.accent_color();
-        self.token_box_rect = RectF::default();
-        self.nas_editor.field_rects = [RectF::default(); 3];
-
-        let settle_dy = self.settings_nav.content_settle_spring.value;
-        if self.settings_nav.mode == settings_nav::SettingsDockMode::Overview {
-            let title_alpha = (1.0 - self.settings_nav.dock_alpha_spring.value.clamp(0.0, 1.0))
-                .clamp(0.0, 1.0);
-            if title_alpha > 0.01 && y + 36.0 >= -40.0 && y <= view_h + 40.0 {
-                let title_col = Theme::text_primary();
-                r.draw_text(
-                    "设置",
-                    RectF::new(cx, y, cw, 34.0),
-                    22.0,
-                    700,
-                    title_col.with_alpha(title_col.a * title_alpha),
-                    TextAlign::Center,
-                    true,
-                    false,
-                );
-            }
-            y += settings_nav::SETTINGS_HEADER_SPACER_H;
-            let (hero_rects, hero_h) = settings_nav::SettingsNavState::compute_hero_layout(cx, y, cw);
-            self.settings_nav.sync_hero_layout(hero_rects, hero_h);
-            if self.settings_nav.flight.is_none() {
-                self.draw_settings_bento_hero(r, &hero_rects, view_h);
-            }
-            y += hero_h + settings_nav::HERO_BOTTOM_GAP + settle_dy;
-        } else {
-            self.settings_nav.sync_resting_hero_layout(cx, cw);
-            y += settings_nav::SETTINGS_HEADER_SPACER_H + settle_dy;
-        }
         let sec1_base_y = y;
 
-        // --------------------------------------------------------------------
-        // Section 1: 播放后端与音乐源 (2-row crisp iPadOS grid) + 界面语言
-        // --------------------------------------------------------------------
-        self.settings_nav
-            .record_section_offset(settings_nav::SettingsSectionId::Sources, y - sec1_base_y);
-        {
-            let card_h = 144.0f32;
-            let foot_h = if matches!(active_be, PlaybackBackend::AppleMusicWeb | PlaybackBackend::Spotify) {
-                46.0f32
-            } else {
-                34.0f32
-            };
-            let sec_h = 27.0 + card_h + 6.0 + foot_h + 14.0;
-            if y + sec_h >= -60.0 && y <= view_h + 60.0 {
-                let cy = Self::draw_ipad_section_header(r, cx, y, cw, "播放后端与音乐源");
-                let card = RectF::new(cx, cy, cw, card_h);
-                Self::draw_ipad_card_box(r, card, false);
+        // Unified 3-step visual onboarding & login guidance card for the active backend
+        y = self.draw_backend_onboarding_guide_card(r, cx, y, cw, view_h);
 
-                // Row 1: Streaming Platforms (Apple Music 原生 / 网页 / 网易云 / QQ 音乐)
-                let be_row1: [PlaybackBackend; 4] = [
-                    PlaybackBackend::AppleMusicNative,
-                    PlaybackBackend::AppleMusicWeb,
-                    PlaybackBackend::NetEase,
-                    PlaybackBackend::QQMusic,
-                ];
-                let row1_items: [(&str, bool, UiAction); 4] = std::array::from_fn(|i| {
-                    let be = be_row1[i];
-                    (
-                        be.short_label(),
-                        active_be == be,
-                        UiAction::SetPlaybackBackend(be),
-                    )
-                });
-                self.draw_ipad_segmented(
-                    r,
-                    RectF::new(cx + 18.0, cy + 10.0, cw - 36.0, 32.0),
-                    row1_items,
-                    12.2,
-                    false,
-                );
-
-                // Row 2: Local & NAS / Bilibili Audio / Spotify (Experimental) / External SMTC
-                let be_row2: [PlaybackBackend; 4] = [
-                    PlaybackBackend::Local,
-                    PlaybackBackend::Bilibili,
-                    PlaybackBackend::Spotify,
-                    PlaybackBackend::ExternalSmtc,
-                ];
-                let row2_items: [(&str, bool, UiAction); 4] = std::array::from_fn(|i| {
-                    let be = be_row2[i];
-                    (
-                        be.short_label(),
-                        active_be == be,
-                        UiAction::SetPlaybackBackend(be),
-                    )
-                });
-                self.draw_ipad_segmented(
-                    r,
-                    RectF::new(cx + 18.0, cy + 48.0, cw - 36.0, 32.0),
-                    row2_items,
-                    12.2,
-                    false,
-                );
-
-                Self::draw_ipad_divider(r, cx, cw, cy + 90.0);
-
-                // Row 3: 界面语言 + 6-segment control
-                let lbl_w = 104.0f32;
-                r.draw_text(
-                    "界面语言",
-                    RectF::new(cx + 18.0, cy + 92.0, lbl_w, 52.0),
-                    14.5,
-                    400,
-                    Theme::text_primary(),
-                    TextAlign::Left,
-                    true,
-                    false,
-                );
-                let lang_items: [(&str, bool, UiAction); 6] = std::array::from_fn(|i| {
-                    let lang = AppLanguage::ALL[i];
-                    (
-                        lang.autonym(),
-                        self.settings.language == lang,
-                        UiAction::SetAppLanguage(lang),
-                    )
-                });
-                let seg_x = cx + 18.0 + lbl_w + 8.0;
-                let seg_w = (cx + cw - 18.0 - seg_x).max(260.0);
-                self.draw_ipad_segmented(
-                    r,
-                    RectF::new(seg_x, cy + 102.0, seg_w, 32.0),
-                    lang_items,
-                    11.8,
-                    false,
-                );
-
-                Self::draw_ipad_section_footer(
-                    r,
-                    cx,
-                    cy + card_h,
-                    cw,
-                    active_be.description(),
-                    foot_h,
-                );
-            }
-            y += sec_h;
-        }
-
-        // --------------------------------------------------------------------
-        // Section 2: Backend-Adaptive Account & Engine Card
-        // --------------------------------------------------------------------
+        // Backend-Adaptive Account & Engine Card
         match active_be {
             PlaybackBackend::AppleMusicWeb => {
                 let card_h = 98.0f32;
@@ -1281,9 +1227,7 @@ impl AppUi {
                 }
                 y += sec_h;
             }
-            PlaybackBackend::AppleMusicNative => {
-                y = self.draw_am_native_guide_card(r, cx, y, cw, view_h);
-            }
+            PlaybackBackend::AppleMusicNative => {}
         }
 
         // Apple Music Account & Storefront Card (Native + Web)
@@ -1516,7 +1460,7 @@ impl AppUi {
                     true,
                 );
                 self.settings_nav
-                    .dock_instant(settings_nav::SettingsSectionId::Sources);
+                    .open_subpage_instant(settings_nav::SettingsSectionId::Sources);
                 let diag_rel_y = (y - sec1_base_y - 10.0).max(0.0);
                 self.scroll_target_y = diag_rel_y;
                 if self.settings.reduce_motion {
@@ -2123,15 +2067,35 @@ impl AppUi {
             }
         }
 
+        // Dedicated hook for Custom Audio Sources (slotted cleanly during swarm merge)
+        y = self.draw_settings_custom_sources_hook(r, cx, y, cw, view_h);
+
         if active_be != PlaybackBackend::Local {
             y = self.draw_local_nas_and_lyrics_settings_section(r, cx, y, sec1_base_y, cw, view_h);
         }
 
+        y
+    }
+
+    fn draw_settings_subpage_audio(
+        &mut self,
+        r: &mut D2DRenderer,
+        cx: f32,
+        mut y: f32,
+        cw: f32,
+        view_h: f32,
+    ) -> f32 {
+        let is_light = Theme::is_light();
+        let muted_46 = if is_light {
+            Theme::text_muted()
+        } else {
+            Color::rgba(255, 255, 255, 0.46)
+        };
+        let active_be = self.settings.playback_backend;
+
         // --------------------------------------------------------------------
         // Section 3: 音频 (Authentic iPadOS Settings -> Music Audio Group)
         // --------------------------------------------------------------------
-        self.settings_nav
-            .record_section_offset(settings_nav::SettingsSectionId::Audio, y - sec1_base_y);
         {
             let show_am_exclusive = active_be == PlaybackBackend::AppleMusicNative;
             let exclusive_rows_h = if show_am_exclusive {
@@ -2265,17 +2229,19 @@ impl AppUi {
                         Some(UiAction::DisconnectBuiltinService),
                     );
                 }
-                let mode_w = 248.0f32.min(cw - 220.0).max(196.0);
-                self.draw_ipad_segmented(
+                let mode_w = 264.0f32.min(cw - 210.0).max(204.0);
+                self.draw_ipad_segmented_icons(
                     r,
-                    RectF::new(cx + cw - 18.0 - mode_w, ry + 11.0, mode_w, 32.0),
+                    RectF::new(cx + cw - 18.0 - mode_w, ry + 10.0, mode_w, 34.0),
                     [
                         (
+                            Some(SfIcon::Speaker),
                             "内置播放服务",
                             self.settings.use_builtin_service,
                             UiAction::SetUseBuiltinService(true),
                         ),
                         (
+                            Some(SfIcon::MusicNote),
                             "Apple Music 应用",
                             !self.settings.use_builtin_service,
                             UiAction::SetUseBuiltinService(false),
@@ -2574,23 +2540,51 @@ impl AppUi {
             y += sec_h;
         }
 
+        // Spatial Audio & Binaural HRTF progressive disclosure belongs inside Audio sub-page
+        y = self.draw_settings_spatial_audio_disclosure(r, cx, y, cw, view_h);
+        y
+    }
+
+    fn draw_settings_subpage_appearance(
+        &mut self,
+        r: &mut D2DRenderer,
+        cx: f32,
+        mut y: f32,
+        cw: f32,
+        view_h: f32,
+    ) -> f32 {
+        let is_light = Theme::is_light();
+        let ios_blue = if is_light {
+            Color::rgb(0, 113, 227)
+        } else {
+            Color::rgb(10, 132, 255)
+        };
+        let muted_56 = if is_light {
+            Theme::text_secondary()
+        } else {
+            Color::rgba(255, 255, 255, 0.56)
+        };
+        let muted_50 = if is_light {
+            Theme::text_secondary()
+        } else {
+            Color::rgba(255, 255, 255, 0.50)
+        };
+        let muted_62 = if is_light {
+            Theme::text_secondary()
+        } else {
+            Color::rgba(255, 255, 255, 0.62)
+        };
+
         // --------------------------------------------------------------------
-        // Section 4: 外观与显示 (Surface Style, 4-Slot Custom Theme, Custom Gradient/Media Bg, Close Action + 高级显示与动效)
+        // Section 4: 外观与显示 (Theme Mode, Language, Surface Style, 4-Slot Custom Theme, Custom Gradient/Media Bg, Close Action + 高级显示与动效)
         // --------------------------------------------------------------------
-        self.settings_nav
-            .record_section_offset(settings_nav::SettingsSectionId::Appearance, y - sec1_base_y);
         {
             let adv_open = self
                 .settings_nav
                 .is_disclosure_open(settings_nav::SettingsDisclosureSection::AppearanceAdvanced);
             let surface_style = self.surface_style();
             let show_glass_tuning = surface_style == UiSurfaceStyle::LiquidGlass;
-            let show_frosted_opacity = surface_style == UiSurfaceStyle::FrostedGlass;
-            let frosted_opacity_h = if show_frosted_opacity {
-                Self::FROSTED_GLASS_OPACITY_ROW_H
-            } else {
-                0.0
-            };
+            let frosted_opacity_h = Self::settings_frosted_opacity_hook_height(surface_style);
             let custom_theme_h =
                 74.0 + 48.0 + Self::theme_color_block_height(false, self.accent_rgb_expanded);
             let show_glass_tint_alpha =
@@ -2622,9 +2616,10 @@ impl AppUi {
             } else {
                 0.0
             };
-            let card_h = 52.0
+            let card_h = 56.0
+                + 54.0
                 + custom_theme_h
-                + 52.0
+                + 56.0
                 + frosted_opacity_h
                 + glass_tint_h
                 + custom_bg_h
@@ -2640,10 +2635,10 @@ impl AppUi {
                 let mut py = cy;
                 let top_guard = self.settings_top_guard_y();
 
-                // Row 0: Appearance Mode (`外观模式`: 深色 / 浅色 / 跟随系统)
+                // Row 0: Appearance Mode (`外观模式`: 浅色 / 跟随系统 / 深色) with Reference Image 1 pill icons
                 r.draw_text(
                     "外观模式",
-                    RectF::new(cx + 18.0, py, 148.0, 52.0),
+                    RectF::new(cx + 18.0, py, 148.0, 56.0),
                     14.2,
                     400,
                     Theme::text_primary(),
@@ -2651,31 +2646,66 @@ impl AppUi {
                     true,
                     false,
                 );
-                let theme_seg_w = (cw - 184.0).clamp(220.0, 326.0);
-                self.draw_ipad_segmented(
+                let theme_seg_w = (cw - 178.0).clamp(248.0, 356.0);
+                self.draw_ipad_segmented_icons(
                     r,
-                    RectF::new(cx + cw - 18.0 - theme_seg_w, py + 10.0, theme_seg_w, 32.0),
+                    RectF::new(cx + cw - 18.0 - theme_seg_w, py + 10.0, theme_seg_w, 36.0),
                     [
                         (
-                            "深色",
-                            self.settings.theme_mode == AppThemeMode::Dark,
-                            UiAction::SetThemeMode(AppThemeMode::Dark),
-                        ),
-                        (
+                            Some(SfIcon::Sun),
                             "浅色",
                             self.settings.theme_mode == AppThemeMode::Light,
                             UiAction::SetThemeMode(AppThemeMode::Light),
                         ),
                         (
+                            Some(SfIcon::Monitor),
                             "跟随系统",
                             self.settings.theme_mode == AppThemeMode::System,
                             UiAction::SetThemeMode(AppThemeMode::System),
                         ),
+                        (
+                            Some(SfIcon::Moon),
+                            "深色",
+                            self.settings.theme_mode == AppThemeMode::Dark,
+                            UiAction::SetThemeMode(AppThemeMode::Dark),
+                        ),
                     ],
-                    12.0,
+                    12.2,
                     false,
                 );
-                py += 52.0;
+                py += 56.0;
+                Self::draw_ipad_divider(r, cx, cw, py);
+
+                // Row 0b: Interface Language (`界面语言` 6-segment pill bar)
+                let lbl_w = 104.0f32;
+                r.draw_text(
+                    "界面语言",
+                    RectF::new(cx + 18.0, py, lbl_w, 54.0),
+                    14.2,
+                    400,
+                    Theme::text_primary(),
+                    TextAlign::Left,
+                    true,
+                    false,
+                );
+                let lang_items: [(&str, bool, UiAction); 6] = std::array::from_fn(|i| {
+                    let lang = AppLanguage::ALL[i];
+                    (
+                        lang.autonym(),
+                        self.settings.language == lang,
+                        UiAction::SetAppLanguage(lang),
+                    )
+                });
+                let lang_seg_x = cx + 18.0 + lbl_w + 8.0;
+                let lang_seg_w = (cx + cw - 18.0 - lang_seg_x).max(260.0);
+                self.draw_ipad_segmented(
+                    r,
+                    RectF::new(lang_seg_x, py + 10.0, lang_seg_w, 34.0),
+                    lang_items,
+                    11.8,
+                    false,
+                );
+                py += 54.0;
                 Self::draw_ipad_divider(r, cx, cw, py);
 
                 // Row 1a: Curated 1-Click Theme Presets (`主题预设`: 6 presets + 1-click Reset) — 74px
@@ -2868,10 +2898,10 @@ impl AppUi {
                 );
                 Self::draw_ipad_divider(r, cx, cw, py);
 
-                // Row 2: Unified 3-Way Surface Style (`表面材质`: 液态玻璃 | 毛玻璃 | Solid) — 52px
+                // Row 2: Unified 3-Way Surface Style (`表面材质`: 液态玻璃 | 毛玻璃 | Solid) — 56px with Reference Image 1 pill icons
                 r.draw_text(
                     "表面材质",
-                    RectF::new(cx + 18.0, py, 148.0, 52.0),
+                    RectF::new(cx + 18.0, py, 148.0, 56.0),
                     14.2,
                     400,
                     Theme::text_primary(),
@@ -2879,37 +2909,38 @@ impl AppUi {
                     true,
                     false,
                 );
-                let surf_seg_w = (cw - 184.0).clamp(236.0, 340.0);
-                self.draw_ipad_segmented(
+                let surf_seg_w = (cw - 178.0).clamp(256.0, 368.0);
+                self.draw_ipad_segmented_icons(
                     r,
-                    RectF::new(cx + cw - 18.0 - surf_seg_w, py + 10.0, surf_seg_w, 32.0),
+                    RectF::new(cx + cw - 18.0 - surf_seg_w, py + 10.0, surf_seg_w, 36.0),
                     [
                         (
+                            Some(SfIcon::SparklesOutline),
                             UiSurfaceStyle::LiquidGlass.label(),
                             surface_style == UiSurfaceStyle::LiquidGlass,
                             UiAction::SetUiSurfaceStyle(UiSurfaceStyle::LiquidGlass),
                         ),
                         (
+                            Some(SfIcon::Layers),
                             UiSurfaceStyle::FrostedGlass.label(),
                             surface_style == UiSurfaceStyle::FrostedGlass,
                             UiAction::SetUiSurfaceStyle(UiSurfaceStyle::FrostedGlass),
                         ),
                         (
+                            Some(SfIcon::SquareBox),
                             UiSurfaceStyle::Solid.label(),
                             surface_style == UiSurfaceStyle::Solid,
                             UiAction::SetUiSurfaceStyle(UiSurfaceStyle::Solid),
                         ),
                     ],
-                    12.0,
+                    12.2,
                     false,
                 );
-                py += 52.0;
+                py += 56.0;
                 Self::draw_ipad_divider(r, cx, cw, py);
 
-                if show_frosted_opacity {
-                    py = self.draw_frosted_glass_opacity_slider_row(r, cx, py, cw);
-                    Self::draw_ipad_divider(r, cx, cw, py);
-                }
+                // Dedicated merge hook for FrostedGlass Opacity slider (`glass-motion`)
+                py = self.draw_settings_frosted_opacity_hook(r, cx, py, cw, surface_style);
 
                 if show_glass_tuning {
                     // Row 3: Custom Liquid Glass Base Tint (`液态玻璃底色`: Auto/presets + alpha + RGB + Reset)
@@ -3834,12 +3865,32 @@ impl AppUi {
             }
             y += sec_h;
         }
+        y
+    }
+
+    fn draw_settings_subpage_performance(
+        &mut self,
+        r: &mut D2DRenderer,
+        cx: f32,
+        mut y: f32,
+        cw: f32,
+        view_h: f32,
+    ) -> f32 {
+        let is_light = Theme::is_light();
+        let ios_blue = if is_light {
+            Color::rgb(0, 113, 227)
+        } else {
+            Color::rgb(10, 132, 255)
+        };
+        let muted_56 = if is_light {
+            Theme::text_secondary()
+        } else {
+            Color::rgba(255, 255, 255, 0.56)
+        };
 
         // --------------------------------------------------------------------
         // Section 5: 性能与缓存 (SWR Page Cache, Memory Release, Collapsible 性能策略, Refresh, Clear)
         // --------------------------------------------------------------------
-        self.settings_nav
-            .record_section_offset(settings_nav::SettingsSectionId::Performance, y - sec1_base_y);
         {
             let perf_expanded_h = if self.perf_policy_expanded {
                 72.0 + 318.0 + 274.0 + 44.0
@@ -3893,13 +3944,18 @@ impl AppUi {
                     true,
                     false,
                 );
-                self.draw_ipad_segmented(
+                self.draw_ipad_segmented_icons(
                     r,
-                    RectF::new(cx + 18.0, py + 38.0, cw - 36.0, 32.0),
+                    RectF::new(cx + 18.0, py + 36.0, cw - 36.0, 36.0),
                     VisualRenderTier::all().map(|t| {
-                        (t.label_zh(), tier == t, UiAction::SetVisualRenderTier(t))
+                        let ic = match t {
+                            VisualRenderTier::Lossless => SfIcon::SparklesOutline,
+                            VisualRenderTier::Balanced => SfIcon::Heartbeat,
+                            VisualRenderTier::Eco => SfIcon::Clock,
+                        };
+                        (Some(ic), t.label_zh(), tier == t, UiAction::SetVisualRenderTier(t))
                     }),
-                    11.8,
+                    12.0,
                     false,
                 );
                 r.draw_text(
@@ -4398,18 +4454,45 @@ impl AppUi {
             }
             y += sec_h;
         }
+        y
+    }
 
+    fn draw_settings_subpage_lyrics(
+        &mut self,
+        r: &mut D2DRenderer,
+        cx: f32,
+        mut y: f32,
+        cw: f32,
+        view_h: f32,
+    ) -> f32 {
+        let is_light = Theme::is_light();
+        let ios_blue = if is_light {
+            Color::rgb(0, 113, 227)
+        } else {
+            Color::rgb(10, 132, 255)
+        };
+        let muted_50 = if is_light {
+            Theme::text_secondary()
+        } else {
+            Color::rgba(255, 255, 255, 0.50)
+        };
+        let muted_62 = if is_light {
+            Theme::text_secondary()
+        } else {
+            Color::rgba(255, 255, 255, 0.62)
+        };
+        let muted_46 = if is_light {
+            Theme::text_muted()
+        } else {
+            Color::rgba(255, 255, 255, 0.46)
+        };
         let mon_hz = self.current_monitor_hz.clamp(30, 500);
         let lyr_custom_open = self.settings.lyrics_fps_cap == FpsCap::Custom;
-        let viz_custom_open = self.settings.viz_fps_cap == FpsCap::Custom;
         let lyr_extra = if lyr_custom_open { 40.0f32 } else { 0.0f32 };
-        let viz_extra = if viz_custom_open { 40.0f32 } else { 0.0f32 };
 
         // --------------------------------------------------------------------
         // Section 6: 歌词显示与动效 (Core controls + Collapsible 排版与字体 & 动效与刷新率)
         // --------------------------------------------------------------------
-        self.settings_nav
-            .record_section_offset(settings_nav::SettingsSectionId::Lyrics, y - sec1_base_y);
         {
             let dl_style_open = self
                 .settings_nav
@@ -4731,18 +4814,29 @@ impl AppUi {
                         true,
                         false,
                     );
-                    let dl_align_w = (cw - 184.0).clamp(220.0, 300.0);
-                    let align_items: [(&str, bool, UiAction); 3] = std::array::from_fn(|i| {
-                        let al = crate::desktop_lyrics::DesktopLyricsAlign::ALL[i];
-                        (
-                            al.label_zh(),
-                            self.settings.desktop_lyrics_align == al,
-                            UiAction::SetDesktopLyricsAlign(al),
-                        )
-                    });
-                    self.draw_ipad_segmented(
+                    let dl_align_w = (cw - 184.0).clamp(240.0, 326.0);
+                    let align_items: [(Option<SfIcon>, &str, bool, UiAction); 3] =
+                        std::array::from_fn(|i| {
+                            let al = crate::desktop_lyrics::DesktopLyricsAlign::ALL[i];
+                            let ic = match al {
+                                crate::desktop_lyrics::DesktopLyricsAlign::Left => SfIcon::AlignLeft,
+                                crate::desktop_lyrics::DesktopLyricsAlign::Center => {
+                                    SfIcon::AlignCenter
+                                }
+                                crate::desktop_lyrics::DesktopLyricsAlign::Right => {
+                                    SfIcon::AlignRight
+                                }
+                            };
+                            (
+                                Some(ic),
+                                al.label_zh(),
+                                self.settings.desktop_lyrics_align == al,
+                                UiAction::SetDesktopLyricsAlign(al),
+                            )
+                        });
+                    self.draw_ipad_segmented_icons(
                         r,
-                        RectF::new(cx + cw - 18.0 - dl_align_w, ry + 10.0, dl_align_w, 32.0),
+                        RectF::new(cx + cw - 18.0 - dl_align_w, ry + 9.0, dl_align_w, 34.0),
                         align_items,
                         11.8,
                         false,
@@ -5570,12 +5664,35 @@ impl AppUi {
             }
             y += sec_h;
         }
+        y
+    }
+
+    fn draw_settings_subpage_visualizer(
+        &mut self,
+        r: &mut D2DRenderer,
+        cx: f32,
+        mut y: f32,
+        cw: f32,
+        view_h: f32,
+    ) -> f32 {
+        let is_light = Theme::is_light();
+        let muted_62 = if is_light {
+            Theme::text_secondary()
+        } else {
+            Color::rgba(255, 255, 255, 0.62)
+        };
+        let muted_46 = if is_light {
+            Theme::text_muted()
+        } else {
+            Color::rgba(255, 255, 255, 0.46)
+        };
+        let mon_hz = self.current_monitor_hz.clamp(30, 500);
+        let viz_custom_open = self.settings.viz_fps_cap == FpsCap::Custom;
+        let viz_extra = if viz_custom_open { 40.0f32 } else { 0.0f32 };
 
         // --------------------------------------------------------------------
         // Section 7: 可视化与动态封面
         // --------------------------------------------------------------------
-        self.settings_nav
-            .record_section_offset(settings_nav::SettingsSectionId::Visualizer, y - sec1_base_y);
         {
             let card_h = 82.0 + viz_extra + 48.0 * 2.0 + 98.0;
             let foot_h = 32.0f32;
@@ -5745,6 +5862,28 @@ impl AppUi {
             }
             y += sec_h;
         }
+        y
+    }
+
+    fn draw_settings_spatial_audio_disclosure(
+        &mut self,
+        r: &mut D2DRenderer,
+        cx: f32,
+        mut y: f32,
+        cw: f32,
+        view_h: f32,
+    ) -> f32 {
+        let is_light = Theme::is_light();
+        let muted_56 = if is_light {
+            Theme::text_secondary()
+        } else {
+            Color::rgba(255, 255, 255, 0.56)
+        };
+        let muted_46 = if is_light {
+            Theme::text_muted()
+        } else {
+            Color::rgba(255, 255, 255, 0.46)
+        };
 
         // --------------------------------------------------------------------
         // Section 8: Hidden-by-Default Spatial Audio & Flavor Disclosure
@@ -5938,12 +6077,27 @@ impl AppUi {
             }
             y += sec_h;
         }
+        y
+    }
+
+    fn draw_settings_subpage_about(
+        &mut self,
+        r: &mut D2DRenderer,
+        cx: f32,
+        mut y: f32,
+        cw: f32,
+        view_h: f32,
+    ) -> f32 {
+        let is_light = Theme::is_light();
+        let ios_blue = if is_light {
+            Color::rgb(0, 113, 227)
+        } else {
+            Color::rgb(10, 132, 255)
+        };
 
         // --------------------------------------------------------------------
         // Section 9: 关于与更新
         // --------------------------------------------------------------------
-        self.settings_nav
-            .record_section_offset(settings_nav::SettingsSectionId::About, y - sec1_base_y);
         {
             let has_dl = self.latest_release_info.is_some() || self.update_latest_url.is_some();
             let row_count = 7 + usize::from(has_dl);
@@ -6105,862 +6259,9 @@ impl AppUi {
             y += sec_h;
         }
 
-        self.settings_nav.finish_section_offsets();
-        self.settings_nav.resolve_pending_jump(
-            &mut self.scroll_y,
-            &mut self.scroll_target_y,
-            &mut self.scroll_vel_y,
-            self.settings.reduce_motion,
-        );
-
-        y - settle_dy
+        y
     }
 
-    /// Collapsible Apple-HIG 4-step walkthrough card for the Apple Music Native backend.
-    fn draw_am_native_guide_card(
-        &mut self,
-        r: &mut D2DRenderer,
-        cx: f32,
-        y: f32,
-        cw: f32,
-        view_h: f32,
-    ) -> f32 {
-        const HEADER_H: f32 = 48.0;
-        const STEP_H: f32 = 72.0;
-
-        let step1_done = self.amp_compat.as_ref().is_some_and(|rep| rep.installed)
-            || self.official_account.signed_in
-            || self.agent_status.connected;
-        let step2_done = self.official_account.signed_in;
-        let step3_done = !self.settings.user_token.trim().is_empty();
-        let step4_healthy = self.drm_diag.checked
-            && self.drm_diag.healthy
-            && self.drm_diag.hklm_redirections.is_empty();
-        let done_count =
-            usize::from(step1_done) + usize::from(step2_done) + usize::from(step3_done);
-
-        let card_h = if self.am_native_guide_expanded {
-            HEADER_H + STEP_H * 4.0
-        } else {
-            HEADER_H
-        };
-        let sec_h = card_h + 16.0;
-
-        if y + sec_h >= -60.0 && y <= view_h + 60.0 {
-            let is_light = Theme::is_light();
-            let sub_col = if is_light {
-                Theme::text_secondary()
-            } else {
-                Color::rgba(255, 255, 255, 0.62)
-            };
-            let card = RectF::new(cx, y, cw, card_h);
-            Self::draw_ipad_card_box(r, card, !self.am_native_guide_expanded);
-
-            // Header row (click anywhere on header to expand / collapse)
-            let hdr_rect = RectF::new(cx, y, cw, HEADER_H);
-            let hdr_hov = self.mouse_pos.1 >= self.settings_top_guard_y()
-                && hdr_rect.contains(self.mouse_pos.0, self.mouse_pos.1);
-            if hdr_hov {
-                r.fill_rounded_rect(
-                    RectF::new(
-                        hdr_rect.x + 6.0,
-                        hdr_rect.y + 3.0,
-                        hdr_rect.w - 12.0,
-                        hdr_rect.h - 6.0,
-                    ),
-                    10.0,
-                    Theme::row_hover(),
-                );
-            }
-            let dot_col = if done_count == 3 {
-                Theme::signal_green()
-            } else {
-                Theme::signal_amber()
-            };
-            r.fill_circle(cx + 22.0, y + HEADER_H * 0.5, 4.0, dot_col);
-            let title_w = 216.0f32.min(cw * 0.42);
-            r.draw_text(
-                "原装后端配置引导",
-                RectF::new(cx + 34.0, y, title_w, HEADER_H),
-                14.5,
-                500,
-                Theme::text_primary(),
-                TextAlign::Left,
-                true,
-                false,
-            );
-            let summary_txt = match done_count {
-                3 => "配置已完成 · 查看教程",
-                2 => "已完成 2/3 步 · 点击展开配置教程",
-                1 => "已完成 1/3 步 · 点击展开配置教程",
-                _ => "已完成 0/3 步 · 点击展开配置教程",
-            };
-            let val_x = cx + 34.0 + title_w + 8.0;
-            let val_w = (cx + cw - 36.0 - val_x).max(80.0);
-            r.draw_text(
-                summary_txt,
-                RectF::new(val_x, y, val_w, HEADER_H),
-                12.6,
-                400,
-                if done_count == 3 {
-                    Theme::signal_green()
-                } else {
-                    sub_col
-                },
-                TextAlign::Right,
-                true,
-                false,
-            );
-            r.draw_icon(
-                if self.am_native_guide_expanded {
-                    SfIcon::ChevronDown
-                } else {
-                    SfIcon::ChevronRight
-                },
-                RectF::new(cx + cw - 28.0, y + HEADER_H * 0.5 - 6.5, 13.0, 13.0),
-                if hdr_hov {
-                    Theme::ink(0.65)
-                } else {
-                    Theme::ink(0.34)
-                },
-            );
-            self.hit_regions.push(HitRegion {
-                rect: hdr_rect,
-                action: UiAction::ToggleAmNativeGuideExpanded,
-            });
-
-            if self.am_native_guide_expanded {
-                let mut sy = y + HEADER_H;
-
-                // Step 1: Install & sign in to official Apple Music desktop client
-                Self::draw_ipad_divider(r, cx, cw, sy);
-                r.fill_circle(
-                    cx + 22.0,
-                    sy + 18.0,
-                    3.8,
-                    if step1_done {
-                        Theme::signal_green()
-                    } else {
-                        Theme::signal_amber()
-                    },
-                );
-                let store_btn_w = 84.0f32;
-                let store_btn_x = cx + cw - 18.0 - store_btn_w;
-                self.draw_ipad_pill_btn(
-                    r,
-                    RectF::new(store_btn_x, sy + 7.0, store_btn_w, 25.0),
-                    "打开商店",
-                    None,
-                    false,
-                    Some(UiAction::OpenAppleMusicStore),
-                );
-                r.draw_text(
-                    "1. 安装并登录原装客户端",
-                    RectF::new(
-                        cx + 34.0,
-                        sy + 7.0,
-                        (store_btn_x - (cx + 34.0) - 10.0).max(120.0),
-                        22.0,
-                    ),
-                    13.4,
-                    600,
-                    Theme::text_primary(),
-                    TextAlign::Left,
-                    true,
-                    false,
-                );
-                r.draw_text(
-                    "从 Microsoft Store 安装 Apple Music（推荐 >= 1.1792），登录已订阅账号并任选曲目播放 1 秒激活本机权限。",
-                    RectF::new(cx + 34.0, sy + 32.0, (cw - 52.0).max(160.0), 34.0),
-                    11.5,
-                    400,
-                    sub_col,
-                    TextAlign::Left,
-                    false,
-                    true,
-                );
-                sy += STEP_H;
-
-                // Step 2: Sync official client account & storefront
-                Self::draw_ipad_divider(r, cx, cw, sy);
-                r.fill_circle(
-                    cx + 22.0,
-                    sy + 18.0,
-                    3.8,
-                    if step2_done {
-                        Theme::signal_green()
-                    } else {
-                        Theme::signal_amber()
-                    },
-                );
-                let sync_btn_w = 94.0f32;
-                let sync_btn_x = cx + cw - 18.0 - sync_btn_w;
-                self.draw_ipad_pill_btn(
-                    r,
-                    RectF::new(sync_btn_x, sy + 7.0, sync_btn_w, 25.0),
-                    "同步原装端",
-                    None,
-                    false,
-                    Some(UiAction::SyncOfficialClientAccount),
-                );
-                r.draw_text(
-                    "2. 同步原装端账号与地区",
-                    RectF::new(
-                        cx + 34.0,
-                        sy + 7.0,
-                        (sync_btn_x - (cx + 34.0) - 10.0).max(120.0),
-                        22.0,
-                    ),
-                    13.4,
-                    600,
-                    Theme::text_primary(),
-                    TextAlign::Left,
-                    true,
-                    false,
-                );
-                r.draw_text(
-                    "点击右侧「同步原装端」自动读取订阅状态与内容地区。",
-                    RectF::new(cx + 34.0, sy + 32.0, (cw - 52.0).max(160.0), 34.0),
-                    11.5,
-                    400,
-                    sub_col,
-                    TextAlign::Left,
-                    false,
-                    true,
-                );
-                sy += STEP_H;
-
-                // Step 3: Configure personal library Media-User-Token
-                Self::draw_ipad_divider(r, cx, cw, sy);
-                r.fill_circle(
-                    cx + 22.0,
-                    sy + 18.0,
-                    3.8,
-                    if step3_done {
-                        Theme::signal_green()
-                    } else {
-                        Theme::signal_amber()
-                    },
-                );
-                let paste_btn_w = 78.0f32;
-                let web_btn_w = 86.0f32;
-                let paste_btn_x = cx + cw - 18.0 - paste_btn_w;
-                let web_btn_x = paste_btn_x - 6.0 - web_btn_w;
-                self.draw_ipad_pill_btn(
-                    r,
-                    RectF::new(web_btn_x, sy + 7.0, web_btn_w, 25.0),
-                    "打开网页端",
-                    None,
-                    false,
-                    Some(UiAction::OpenWebAppleMusic),
-                );
-                self.draw_ipad_pill_btn(
-                    r,
-                    RectF::new(paste_btn_x, sy + 7.0, paste_btn_w, 25.0),
-                    "粘贴保存",
-                    Some(Theme::accent()),
-                    false,
-                    Some(UiAction::PasteUserToken),
-                );
-                r.draw_text(
-                    "3. 配置个人资料库 Token",
-                    RectF::new(
-                        cx + 34.0,
-                        sy + 7.0,
-                        (web_btn_x - (cx + 34.0) - 10.0).max(120.0),
-                        22.0,
-                    ),
-                    13.4,
-                    600,
-                    Theme::text_primary(),
-                    TextAlign::Left,
-                    true,
-                    false,
-                );
-                r.draw_text(
-                    "点击「打开网页端」登录 music.apple.com，按 F12 → Application → Cookies 复制 media-user-token 并点「粘贴保存」。",
-                    RectF::new(cx + 34.0, sy + 32.0, (cw - 52.0).max(160.0), 34.0),
-                    11.5,
-                    400,
-                    sub_col,
-                    TextAlign::Left,
-                    false,
-                    true,
-                );
-                sy += STEP_H;
-
-                // Step 4: Playback / DRM health check & repair
-                Self::draw_ipad_divider(r, cx, cw, sy);
-                r.fill_circle(
-                    cx + 22.0,
-                    sy + 18.0,
-                    3.8,
-                    if step4_healthy {
-                        Theme::signal_green()
-                    } else {
-                        Theme::signal_amber()
-                    },
-                );
-                let chk_btn_w = 84.0f32;
-                let chk_btn_x = cx + cw - 18.0 - chk_btn_w;
-                self.draw_ipad_pill_btn(
-                    r,
-                    RectF::new(chk_btn_x, sy + 7.0, chk_btn_w, 25.0),
-                    "重新检测",
-                    None,
-                    false,
-                    Some(UiAction::CheckDrmHealth),
-                );
-                r.draw_text(
-                    "4. 播放异常 / 点歌秒切修复",
-                    RectF::new(
-                        cx + 34.0,
-                        sy + 7.0,
-                        (chk_btn_x - (cx + 34.0) - 10.0).max(120.0),
-                        22.0,
-                    ),
-                    13.4,
-                    600,
-                    Theme::text_primary(),
-                    TextAlign::Left,
-                    true,
-                    false,
-                );
-                r.draw_text(
-                    "若出现无声或秒切，点击「重新检测」或下方「一键修复」处理 Anisette / DRM 权限。",
-                    RectF::new(cx + 34.0, sy + 32.0, (cw - 52.0).max(160.0), 34.0),
-                    11.5,
-                    400,
-                    sub_col,
-                    TextAlign::Left,
-                    false,
-                    true,
-                );
-            }
-        }
-
-        y + sec_h
-    }
-
-    fn settings_section_summary(&self, sec: settings_nav::SettingsSectionId) -> String {
-        use settings_nav::SettingsSectionId;
-        match sec {
-            SettingsSectionId::Sources => self.settings.playback_backend.short_label().to_string(),
-            SettingsSectionId::Audio => {
-                if self.settings.follow_system_default_output {
-                    "系统默认".to_string()
-                } else {
-                    let pref_id = self.settings.preferred_output_device_id.trim();
-                    let found = if !pref_id.is_empty() {
-                        self.devices.iter().find(|d| d.id == pref_id)
-                    } else {
-                        None
-                    };
-                    if let Some(dev) = found {
-                        let name = dev.name.trim();
-                        if name.chars().count() > 18 {
-                            let short: String = name.chars().take(17).collect();
-                            format!("{short}…")
-                        } else if !name.is_empty() {
-                            name.to_string()
-                        } else {
-                            "自定义设备".to_string()
-                        }
-                    } else {
-                        "自定义设备".to_string()
-                    }
-                }
-            }
-            SettingsSectionId::Appearance => {
-                self.settings.effective_surface_style().label().to_string()
-            }
-            SettingsSectionId::Performance => match self.settings.visual_render_tier {
-                VisualRenderTier::Lossless => "渲染：高".to_string(),
-                VisualRenderTier::Balanced => "渲染：中".to_string(),
-                VisualRenderTier::Eco => "渲染：低".to_string(),
-            },
-            SettingsSectionId::Lyrics => {
-                if self.settings.lyrics_auto_emphasis {
-                    "自动强调".to_string()
-                } else {
-                    "逐字同步".to_string()
-                }
-            }
-            SettingsSectionId::Visualizer => {
-                if self.settings.motion_artwork_enabled {
-                    "动态封面".to_string()
-                } else {
-                    "静态封面".to_string()
-                }
-            }
-            SettingsSectionId::About => format!("v{APP_VERSION}"),
-        }
-    }
-
-    fn draw_settings_bento_hero(
-        &mut self,
-        r: &mut D2DRenderer,
-        rects: &[RectF; settings_nav::SettingsSectionId::COUNT],
-        view_h: f32,
-    ) {
-        let guard_y = self.settings_top_guard_y();
-        let is_light = Theme::is_light();
-        for (i, &sec) in settings_nav::SettingsSectionId::ALL.iter().enumerate() {
-            let card = rects[i];
-            if card.bottom() < -40.0 || card.y > view_h + 40.0 {
-                continue;
-            }
-            let hov = self.mouse_pos.1 >= guard_y && card.contains(self.mouse_pos.0, self.mouse_pos.1);
-            let pressed = hov && self.mouse_down;
-            let fill = if is_light {
-                if pressed {
-                    Color::rgba(232, 232, 238, 0.98)
-                } else if hov {
-                    Color::rgba(246, 246, 250, 0.98)
-                } else {
-                    Theme::card_surface()
-                }
-            } else if pressed {
-                Color::rgba(44, 44, 52, 0.96)
-            } else if hov {
-                Color::rgba(36, 36, 42, 0.94)
-            } else {
-                Color::rgba(26, 26, 30, 0.90)
-            };
-            let rim = Theme::ink(if hov { 0.14 } else { 0.085 });
-            r.fill_rounded_rect(card, settings_nav::HERO_CARD_RADIUS, fill);
-            r.stroke_rounded_rect(card, settings_nav::HERO_CARD_RADIUS, rim, 1.0);
-
-            let chip_sz = 28.0f32;
-            let chip = RectF::new(
-                card.x + 12.0,
-                card.center_y() - chip_sz * 0.5,
-                chip_sz,
-                chip_sz,
-            );
-            r.fill_rounded_rect(
-                chip,
-                8.0,
-                Theme::ink(if hov {
-                    if is_light { 0.08 } else { 0.10 }
-                } else if is_light {
-                    0.055
-                } else {
-                    0.07
-                }),
-            );
-            let icon_sz = 14.0f32;
-            r.draw_icon(
-                sec.icon(),
-                RectF::new(
-                    chip.center_x() - icon_sz * 0.5,
-                    chip.center_y() - icon_sz * 0.5,
-                    icon_sz,
-                    icon_sz,
-                ),
-                if is_light {
-                    Theme::ink(if hov { 0.92 } else { 0.78 })
-                } else {
-                    Color::rgba(255, 255, 255, if hov { 1.0 } else { 0.84 })
-                },
-            );
-
-            let tx = chip.right() + 10.0;
-            let tw = (card.right() - 10.0 - tx).max(20.0);
-            r.draw_text(
-                sec.short_title(),
-                RectF::new(tx, card.center_y() - 18.0, tw, 19.0),
-                13.5,
-                600,
-                Theme::text_primary(),
-                TextAlign::Left,
-                true,
-                false,
-            );
-            let sub = self.settings_section_summary(sec);
-            r.draw_text(
-                &sub,
-                RectF::new(tx, card.center_y() + 1.0, tw, 16.0),
-                11.2,
-                400,
-                if is_light {
-                    Theme::text_secondary()
-                } else {
-                    Color::rgba(255, 255, 255, 0.62)
-                },
-                TextAlign::Left,
-                true,
-                false,
-            );
-
-            self.hit_regions.push(HitRegion {
-                rect: card,
-                action: UiAction::SettingsJumpSection(sec),
-            });
-        }
-    }
-
-    pub(in crate::app_ui) fn draw_settings_dock_overlay(
-        &mut self,
-        r: &mut D2DRenderer,
-        content_area: RectF,
-    ) {
-        self.settings_nav.sync_dock_layout(content_area);
-        let bar_rect = self.settings_nav.dock_bar_rect;
-        let overview_btn = self.settings_nav.overview_btn_rect;
-        let pill_rects = self.settings_nav.dock_pill_rects;
-        let compact_pills = self.settings_nav.compact_pills;
-        let dock_alpha = self.settings_nav.dock_alpha_spring.value.clamp(0.0, 1.0);
-        let interactive = self.settings_nav.mode == settings_nav::SettingsDockMode::Docked;
-
-        if dock_alpha > 0.01 {
-            self.draw_settings_dock_shell(r, bar_rect, overview_btn, dock_alpha, interactive);
-        }
-
-        if let Some(to_mode) = self.settings_nav.flight.as_ref().map(|f| f.to_mode) {
-            self.draw_settings_morph_flight(
-                r,
-                to_mode,
-                &pill_rects,
-                compact_pills,
-                interactive,
-            );
-        } else if dock_alpha > 0.01 {
-            self.draw_settings_dock_static_pills(
-                r,
-                &pill_rects,
-                compact_pills,
-                dock_alpha,
-                interactive,
-            );
-        }
-    }
-
-    fn draw_settings_dock_shell(
-        &mut self,
-        r: &mut D2DRenderer,
-        bar_rect: RectF,
-        overview_btn: RectF,
-        dock_alpha: f32,
-        interactive: bool,
-    ) {
-        let is_light = Theme::is_light();
-        r.draw_liquid_glass_ex(
-            bar_rect,
-            settings_nav::DOCK_BAR_RADIUS,
-            16.0,
-            if is_light {
-                Color::rgba(252, 252, 255, 0.72)
-            } else {
-                Color::rgba(20, 20, 25, 0.50)
-            },
-            Theme::glass_rim_light(),
-            dock_alpha,
-            0.85,
-            0.0,
-            self.glass_off(),
-        );
-        if interactive && dock_alpha > 0.5 {
-            let bar_hov = bar_rect.contains(self.mouse_pos.0, self.mouse_pos.1);
-            r.draw_surface_hover_border_highlight(
-                bar_rect,
-                settings_nav::DOCK_BAR_RADIUS,
-                bar_hov,
-                false,
-                self.mouse_pos,
-            );
-        }
-
-        let ov_hov = interactive && overview_btn.contains(self.mouse_pos.0, self.mouse_pos.1);
-        let ov_pressed = ov_hov && self.mouse_down;
-        if ov_hov {
-            r.fill_rounded_rect(
-                overview_btn,
-                settings_nav::DOCK_PILL_RADIUS,
-                Theme::ink((if ov_pressed { 0.14 } else { 0.09 }) * dock_alpha),
-            );
-        }
-        let grid_sz = 13.5f32;
-        r.draw_icon(
-            SfIcon::Grid,
-            RectF::new(
-                overview_btn.center_x() - grid_sz * 0.5,
-                overview_btn.center_y() - grid_sz * 0.5,
-                grid_sz,
-                grid_sz,
-            ),
-            Theme::ink((if ov_hov { 0.96 } else { 0.76 }) * dock_alpha),
-        );
-        if interactive {
-            self.hit_regions.push(HitRegion {
-                rect: overview_btn,
-                action: UiAction::SettingsExpandOverview,
-            });
-        }
-
-        let div_x = overview_btn.right() + 5.5;
-        r.draw_line(
-            div_x,
-            bar_rect.y + 9.0,
-            div_x,
-            bar_rect.bottom() - 9.0,
-            Theme::ink(0.14 * dock_alpha),
-            1.0,
-        );
-    }
-
-    fn draw_settings_dock_static_pills(
-        &mut self,
-        r: &mut D2DRenderer,
-        pill_rects: &[RectF; settings_nav::SettingsSectionId::COUNT],
-        compact_pills: bool,
-        dock_alpha: f32,
-        interactive: bool,
-    ) {
-        let is_light = Theme::is_light();
-        for (i, &sec) in settings_nav::SettingsSectionId::ALL.iter().enumerate() {
-            let pr = pill_rects[i];
-            let active = self.settings_nav.active_section == sec;
-            let hov = interactive && pr.contains(self.mouse_pos.0, self.mouse_pos.1);
-            if active {
-                r.fill_rounded_rect(
-                    pr,
-                    settings_nav::DOCK_PILL_RADIUS,
-                    Theme::ink((if is_light { 0.09 } else { 0.14 }) * dock_alpha),
-                );
-                r.stroke_rounded_rect(
-                    pr,
-                    settings_nav::DOCK_PILL_RADIUS,
-                    Theme::ink((if is_light { 0.10 } else { 0.12 }) * dock_alpha),
-                    1.0,
-                );
-            } else if hov {
-                r.fill_rounded_rect(
-                    pr,
-                    settings_nav::DOCK_PILL_RADIUS,
-                    Theme::ink(0.065 * dock_alpha),
-                );
-            }
-            let fg = if active || hov {
-                Theme::text_primary().with_alpha(dock_alpha)
-            } else {
-                Theme::ink(0.70 * dock_alpha)
-            };
-            let weight = if active { 600 } else { 500 };
-            let font_sz = if compact_pills { 11.4 } else { 12.0 };
-            let icon_sz = 12.0f32;
-            let gap = 5.0f32;
-            let translated = i18n::translate_ui_text(sec.short_title());
-            let text_w = r.measure_single_line_text_width(&translated, font_sz, weight);
-            let show_icon = (!compact_pills || active) && (text_w + icon_sz + gap + 12.0 <= pr.w);
-            if show_icon {
-                let cluster_w = (icon_sz + gap + text_w).min((pr.w - 8.0).max(16.0));
-                let sx = pr.center_x() - cluster_w * 0.5;
-                r.draw_icon(
-                    sec.icon(),
-                    RectF::new(sx, pr.center_y() - icon_sz * 0.5, icon_sz, icon_sz),
-                    fg,
-                );
-                let tx = sx + icon_sz + gap;
-                let tw = (pr.right() - 4.0 - tx).max(12.0);
-                r.draw_text(
-                    sec.short_title(),
-                    RectF::new(tx, pr.y, tw, pr.h),
-                    font_sz,
-                    weight,
-                    fg,
-                    TextAlign::Left,
-                    true,
-                    false,
-                );
-            } else {
-                r.draw_text(
-                    sec.short_title(),
-                    pr.inset(3.0, 0.0),
-                    font_sz,
-                    weight,
-                    fg,
-                    TextAlign::Center,
-                    true,
-                    false,
-                );
-            }
-            if interactive {
-                self.hit_regions.push(HitRegion {
-                    rect: pr,
-                    action: UiAction::SettingsJumpSection(sec),
-                });
-            }
-        }
-    }
-
-    fn draw_settings_morph_flight(
-        &mut self,
-        r: &mut D2DRenderer,
-        to_mode: settings_nav::SettingsDockMode,
-        pill_rects: &[RectF; settings_nav::SettingsSectionId::COUNT],
-        compact_pills: bool,
-        interactive: bool,
-    ) {
-        let (target_rects, target_rad) = match to_mode {
-            settings_nav::SettingsDockMode::Docked => (*pill_rects, settings_nav::DOCK_PILL_RADIUS),
-            settings_nav::SettingsDockMode::Overview => {
-                (self.settings_nav.hero_rects, settings_nav::HERO_CARD_RADIUS)
-            }
-        };
-        let samples = self.settings_nav.sample_flight_rects(&target_rects, target_rad);
-        let to_docked = to_mode == settings_nav::SettingsDockMode::Docked;
-        let is_light = Theme::is_light();
-        for (i, &sec) in settings_nav::SettingsSectionId::ALL.iter().enumerate() {
-            let sample = samples[i];
-            let rect = sample.rect;
-            let rad = sample.radius;
-            let pill_t = if to_docked {
-                sample.progress
-            } else {
-                1.0 - sample.progress
-            };
-            let active = self.settings_nav.active_section == sec;
-            let card_fill = if is_light {
-                Color::rgba(255, 255, 255, 0.96)
-            } else {
-                Color::rgba(26, 26, 30, 0.94)
-            };
-            let mid_fill = if is_light {
-                Color::rgba(242, 242, 248, 0.94)
-            } else {
-                Color::rgba(42, 42, 48, 0.90)
-            };
-            let settled_pill = Theme::ink(if is_light { 0.09 } else { 0.14 });
-            let dissolve_u = ((pill_t - 0.58) / 0.38).clamp(0.0, 1.0);
-            let dissolve_s = dissolve_u * dissolve_u * (3.0 - 2.0 * dissolve_u);
-            let card_body_a = 1.0 - dissolve_s;
-            let fill = if active {
-                if pill_t < 0.62 {
-                    card_fill.lerp(mid_fill, pill_t / 0.62)
-                } else {
-                    let u = ((pill_t - 0.62) / 0.38).clamp(0.0, 1.0);
-                    let s = u * u * (3.0 - 2.0 * u);
-                    mid_fill.lerp(settled_pill, s)
-                }
-            } else {
-                card_fill.with_alpha(card_fill.a * card_body_a)
-            };
-            if card_body_a > 0.04 {
-                let sh = RectF::new(rect.x - 1.0, rect.y + 3.0, rect.w + 2.0, rect.h + 2.0);
-                r.fill_rounded_rect(
-                    sh,
-                    rad + 1.0,
-                    Color::rgba(0, 0, 0, (if is_light { 0.03 } else { 0.26 }) * card_body_a),
-                );
-            }
-            let card_rim = Theme::ink(0.095);
-            let pill_rim = if active {
-                Theme::ink(if is_light { 0.10 } else { 0.12 })
-            } else {
-                Theme::ink(0.0)
-            };
-            let rim = card_rim.lerp(pill_rim, if active { pill_t } else { dissolve_s });
-            r.fill_rounded_rect(rect, rad, fill);
-            if rim.a > 0.005 {
-                r.stroke_rounded_rect(rect, rad, rim, 1.0);
-            }
-
-            let card_detail_a = (1.0 - pill_t * 2.6).clamp(0.0, 1.0);
-            let font_sz = 13.5 + (12.0 - 13.5) * pill_t;
-            let weight = if active || pill_t < 0.5 { 600 } else { 500 };
-            let fg_a = if active { 1.0 } else { 0.96 - 0.24 * pill_t };
-            let fg = Theme::text_primary().with_alpha(fg_a);
-
-            if card_detail_a > 0.02 && rect.w >= 72.0 {
-                let chip_sz = 28.0f32;
-                let chip = RectF::new(
-                    rect.x + 12.0,
-                    rect.center_y() - chip_sz * 0.5,
-                    chip_sz,
-                    chip_sz,
-                );
-                r.fill_rounded_rect(
-                    chip,
-                    8.0,
-                    Theme::ink(0.065 * card_detail_a),
-                );
-            }
-
-            let icon_sz = 14.0 + (12.0 - 14.0) * pill_t;
-            let translated = i18n::translate_ui_text(sec.short_title());
-            let text_w = r.measure_single_line_text_width(&translated, font_sz, weight);
-            let show_pill_icon = (!compact_pills || active) && (text_w + icon_sz + 16.0 <= rect.w);
-            let icon_alpha = if show_pill_icon {
-                0.84 + (if active { 0.16 } else { -0.12 }) * pill_t
-            } else {
-                0.84 * card_detail_a
-            };
-
-            let card_tx = rect.x + 50.0;
-            let card_ty = rect.center_y() - 18.0;
-            let cluster_w = (icon_sz + 5.0 + text_w).min((rect.w - 8.0).max(16.0));
-            let pill_icon_cx = rect.center_x() - cluster_w * 0.5 + icon_sz * 0.5;
-            let pill_tx = if show_pill_icon {
-                pill_icon_cx + icon_sz * 0.5 + 5.0
-            } else {
-                (rect.center_x() - text_w * 0.5).max(rect.x + 3.0)
-            };
-            let pill_ty = rect.center_y() - 9.5;
-            let tx = card_tx + (pill_tx - card_tx) * pill_t;
-            let ty = card_ty + (pill_ty - card_ty) * pill_t;
-
-            let card_icon_cx = rect.x + 26.0;
-            let icon_cx = (card_icon_cx + (pill_icon_cx - card_icon_cx) * pill_t)
-                .min(tx - icon_sz * 0.5 - 4.0);
-            if icon_alpha > 0.02 {
-                r.draw_icon(
-                    sec.icon(),
-                    RectF::new(
-                        icon_cx - icon_sz * 0.5,
-                        rect.center_y() - icon_sz * 0.5,
-                        icon_sz,
-                        icon_sz,
-                    ),
-                    Theme::ink(icon_alpha.clamp(0.0, 1.0)),
-                );
-            }
-
-            let tw = (rect.right() - 4.0 - tx).max(16.0);
-            r.draw_text(
-                sec.short_title(),
-                RectF::new(tx, ty, tw, 19.0),
-                font_sz,
-                weight,
-                fg,
-                TextAlign::Left,
-                true,
-                false,
-            );
-
-            if card_detail_a > 0.02 && rect.h >= 40.0 {
-                let sub = self.settings_section_summary(sec);
-                let sub_tw = (rect.right() - 10.0 - tx).max(16.0);
-                r.draw_text(
-                    &sub,
-                    RectF::new(tx, rect.center_y() + 1.0, sub_tw, 16.0),
-                    11.2,
-                    400,
-                    Theme::ink(0.60 * card_detail_a),
-                    TextAlign::Left,
-                    true,
-                    false,
-                );
-            }
-
-            if interactive {
-                self.hit_regions.push(HitRegion {
-                    rect: pill_rects[i],
-                    action: UiAction::SettingsJumpSection(sec),
-                });
-            }
-        }
-    }
 }
 
 /// Geometry for an inset-grouped settings slider row (`label | [-] | track | [+] | value`).

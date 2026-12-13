@@ -2,6 +2,17 @@ use super::super::*;
 
 impl AppUi {
     pub(in crate::app_ui) fn handle_action_navigate_back(&mut self) {
+        if self.route == PageRoute::Settings
+            && self.settings_nav.navigate_root(
+                &mut self.scroll_y,
+                &mut self.scroll_target_y,
+                &mut self.scroll_vel_y,
+                self.settings.reduce_motion,
+            )
+        {
+            self.backdrop_fp.valid = false;
+            return;
+        }
         if let Some(entry) = self.nav_history.pop() {
             let be = self.settings.playback_backend;
             let restored_detail = if let PageRoute::ContainerDetail {

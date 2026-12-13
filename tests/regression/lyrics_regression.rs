@@ -2685,6 +2685,9 @@ fn test_lyrics_lift_distance_3_tiers_and_minimal_mode_visual_png() {
         assert_eq!(ui.settings.lyrics_lift_distance, LyricsLiftDistance::Medium);
         assert_eq!(ui.lyrics_view.lift_distance, LyricsLiftDistance::Medium);
         assert!((ui.lyrics_view.animator.lift_distance_scale - 0.70).abs() < 1e-6);
+        ui.execute_action(UiAction::SettingsJumpSection(
+            am_light_lib::app_ui::settings_nav::SettingsSectionId::Lyrics,
+        ));
         ui.execute_action(UiAction::ToggleSettingsDisclosure(
             am_light_lib::app_ui::settings_nav::SettingsDisclosureSection::LyricsMotion,
         ));

@@ -2304,6 +2304,18 @@ impl AppUi {
     pub(in crate::app_ui) fn navigate_to_internal(&mut self, next: PageRoute, record_history: bool) {
         self.narrow_sidebar_overlay_open = false;
         if self.route == next {
+            // Clicking sidebar `设置` while inside a Settings sub-page cleanly pops back to Settings Home.
+            if record_history && !self.minimal_mode && next == PageRoute::Settings {
+                if self.settings_nav.navigate_root(
+                    &mut self.scroll_y,
+                    &mut self.scroll_target_y,
+                    &mut self.scroll_vel_y,
+                    self.settings.reduce_motion,
+                ) {
+                    self.backdrop_fp.valid = false;
+                }
+                return;
+            }
             // Easter egg: clicking sidebar `专辑` again while already on Albums toggles Cover Flow!
             if record_history && !self.minimal_mode && next == PageRoute::LibAlbums {
                 self.albums_cover_flow = !self.albums_cover_flow;
@@ -2422,9 +2434,7 @@ impl AppUi {
             }
             self.settings_nav.on_leave_settings();
         } else if record_history {
-            self.settings_nav.on_leave_settings();
-            self.settings_nav.mode = settings_nav::SettingsDockMode::Overview;
-            self.settings_nav.dock_alpha_spring.snap(0.0);
+            self.settings_nav.reset_to_root_instant();
         }
         if next != PageRoute::LocalMusic {
             self.local_filter_focused = false;
@@ -2701,6 +2711,10 @@ impl AppUi {
                 return true;
             }
             return false;
+        }
+        if self.route == PageRoute::Settings && self.settings_nav.active_subpage.is_some() {
+            self.execute_action(UiAction::SettingsNavigateRoot);
+            return true;
         }
         if !self.nav_history.is_empty() {
             self.execute_action(UiAction::NavigateBack);

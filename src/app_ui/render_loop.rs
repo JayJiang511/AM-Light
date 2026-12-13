@@ -1041,20 +1041,7 @@ impl AppUi {
         }
         let content_area = RectF::new(sb_layout_w, 0.0, (win_w - sb_layout_w).max(200.0), win_h);
         if self.route == PageRoute::Settings {
-            self.settings_nav.sync_dock_layout(content_area);
-            let _ = self.settings_nav.dock_from_scroll(
-                &mut self.scroll_y,
-                &mut self.scroll_target_y,
-                self.settings.reduce_motion,
-            );
-            self.settings_nav.step(
-                dt,
-                self.settings.reduce_motion,
-                self.scroll_y,
-                self.scroll_target_y,
-                self.scroll_vel_y,
-                self.max_scroll_y,
-            );
+            self.settings_nav.step(dt, self.settings.reduce_motion);
         }
         let tb_guard_a = if self.route == PageRoute::Visualizer {
             0.0
@@ -1989,41 +1976,6 @@ impl AppUi {
         } else {
             sb_open_t
         };
-        let settings_dock_visible =
-            self.route == PageRoute::Settings && self.settings_nav.is_dock_bar_visible();
-        if settings_dock_visible {
-            let dock_a = self.settings_nav.dock_alpha_spring.value.clamp(0.0, 1.0);
-            if dock_a > 0.01 {
-                let (top_a, mid_a) = if custom_bg_active_now {
-                    (0.78 * dock_a, 0.64 * dock_a)
-                } else {
-                    (0.98 * dock_a, 0.90 * dock_a)
-                };
-                let dock_bg = Theme::settings_canvas_bg();
-                let upper = RectF::new(content_area.x, 0.0, content_area.w, 56.0);
-                r.fill_linear_gradient_rect(
-                    upper,
-                    0.0,
-                    upper.x,
-                    0.0,
-                    upper.x,
-                    upper.bottom(),
-                    dock_bg.with_alpha(top_a),
-                    dock_bg.with_alpha(mid_a),
-                );
-                let lower = RectF::new(content_area.x, 56.0, content_area.w, 56.0);
-                r.fill_linear_gradient_rect(
-                    lower,
-                    0.0,
-                    lower.x,
-                    lower.y,
-                    lower.x,
-                    lower.bottom(),
-                    dock_bg.with_alpha(mid_a),
-                    dock_bg.with_alpha(0.0),
-                );
-            }
-        }
         let need_live_backdrop = surface_style.uses_live_backdrop();
         let chrome_hud_alpha = if viz_fullscreen {
             self.immersive_viz_hud_alpha.clamp(0.0, 1.0)
@@ -2115,43 +2067,23 @@ impl AppUi {
                 {
                     let pill_w = (content_area.w - 48.0).clamp(380.0, Theme::MINI_PLAYER_MAX_WIDTH);
                     let pill_x = content_area.center_x() - pill_w * 0.5;
-                    let (top_spans, top_span_count) = if settings_dock_visible {
+                    let top_spans = [
                         (
-                            [
-                                (
-                                    content_area.x + (tb_inset - 4.0).max(0.0),
-                                    content_area.right() - (tb_inset - 4.0).max(0.0),
-                                ),
-                                (0.0, 0.0),
-                            ],
-                            1u8,
-                        )
-                    } else {
+                            content_area.x + (tb_inset - 4.0).max(0.0),
+                            content_area.x + tb_inset + tb_btn_h * 2.0 + 18.0,
+                        ),
                         (
-                            [
-                                (
-                                    content_area.x + (tb_inset - 4.0).max(0.0),
-                                    content_area.x + tb_inset + tb_btn_h * 2.0 + 18.0,
-                                ),
-                                (
-                                    content_area.right() - 372.0,
-                                    content_area.right() - (tb_inset - 4.0).max(0.0),
-                                ),
-                            ],
-                            2u8,
-                        )
-                    };
+                            content_area.right() - 372.0,
+                            content_area.right() - (tb_inset - 4.0).max(0.0),
+                        ),
+                    ];
                     r.set_glass_snapshot_x_rois(
                         top_spans,
-                        top_span_count,
+                        2u8,
                         Some((pill_x - 4.0, pill_x + pill_w + 4.0)),
                     );
                 }
-                let top_strip_dip = if settings_dock_visible {
-                    104.0
-                } else {
-                    (tb_top_y + tb_btn_h + 10.0).max(54.0)
-                };
+                let top_strip_dip = (tb_top_y + tb_btn_h + 10.0).max(54.0);
                 r.begin_glass_backdrop_snapshot_strips_ex(
                     false,
                     top_strip_dip,
@@ -2169,9 +2101,6 @@ impl AppUi {
             };
             let hit_len_before_chrome = self.hit_regions.len();
             self.draw_top_floating_nav(r, content_area, nav_sb_t);
-            if settings_dock_visible {
-                self.draw_settings_dock_overlay(r, content_area);
-            }
             self.draw_floating_mini_player(r, content_area);
             // Gate invisible/nearly-hidden floating chrome hit regions in fullscreen Visualizer!
             if chrome_hud_alpha <= 0.20 {

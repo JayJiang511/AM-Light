@@ -2296,7 +2296,7 @@ impl AppUi {
             );
             self.hit_regions.push(HitRegion {
                 rect: go_btn,
-                action: UiAction::Navigate(PageRoute::Settings),
+                action: UiAction::OpenSettingsSubpage(settings_nav::SettingsSectionId::Sources),
             });
             Self::end_popover_morph_content(r, morph_guard);
             if is_closing {
