@@ -1,5 +1,257 @@
 use super::*;
 
+/// Duration (seconds) of the Detail 3-dot loader blurred expand + fade-out (`0.0 -> 1.0`).
+pub const DETAIL_LOADER_EXIT_DURATION_SEC: f32 = 0.26;
+/// Total duration (seconds) of the Detail top-to-bottom staggered tracklist cascade (`0.0 -> 1.0`).
+pub const DETAIL_TRACKS_REVEAL_DURATION_SEC: f32 = 0.52;
+/// Per-visible-row stagger delay (seconds) during the Detail tracklist cascade (~26ms/row).
+pub const DETAIL_TRACK_ROW_STAGGER_SEC: f32 = 0.026;
+/// Individual track row ease-out fade + glide duration (seconds).
+pub const DETAIL_TRACK_ROW_FADE_SEC: f32 = 0.26;
+/// Maximum visible-row stagger slot so rows below the first screen never lag behind completion.
+pub const DETAIL_TRACK_MAX_STAGGER_SLOTS: usize = 10;
+
+/// Per-dot evaluated visuals `(dy_dip, radius_dip, alpha)` for the Detail 3-dot wave loader.
+#[inline]
+pub fn eval_detail_loading_dots(phase: f32, reduce_motion: bool) -> [(f32, f32, f32); 3] {
+    if reduce_motion {
+        let dot = (0.0, 5.8, 0.52);
+        return [dot, dot, dot];
+    }
+    let mut out = [(0.0f32, 0.0f32, 0.0f32); 3];
+    for (d, slot) in out.iter_mut().enumerate() {
+        let w_sin = (phase - (d as f32) * 0.85).sin();
+        let breath = 0.5 + 0.5 * w_sin;
+        let breath_smooth = breath * breath * (3.0 - 2.0 * breath);
+        let dy = -w_sin * 4.2;
+        let rad = 5.0 + 2.2 * breath_smooth;
+        let alpha = 0.30 + 0.58 * breath_smooth;
+        *slot = (dy, rad, alpha);
+    }
+    out
+}
+
+/// Evaluates `(alpha, dy_dip)` for a single visible track row (`visible_slot = 0, 1, 2, ...`)
+/// during the Detail top-to-bottom staggered reveal (`reveal_t: 0.0 -> 1.0`).
+/// - Snaps immediately to `(1.0, 0.0)` when `reduce_motion == true` or `reveal_t >= 0.999`.
+/// - Caps stagger delay at `DETAIL_TRACK_MAX_STAGGER_SLOTS` so below-fold rows finish cleanly at `t = 1.0`.
+#[inline]
+pub fn eval_detail_track_row_reveal(
+    reveal_t: f32,
+    visible_slot: usize,
+    reduce_motion: bool,
+) -> (f32, f32) {
+    if reduce_motion || !reveal_t.is_finite() || reveal_t >= 0.999 {
+        return (1.0, 0.0);
+    }
+    let elapsed = reveal_t.clamp(0.0, 1.0) * DETAIL_TRACKS_REVEAL_DURATION_SEC;
+    let slot = visible_slot.min(DETAIL_TRACK_MAX_STAGGER_SLOTS) as f32;
+    let delay = slot * DETAIL_TRACK_ROW_STAGGER_SEC;
+    let local_t = ((elapsed - delay) / DETAIL_TRACK_ROW_FADE_SEC).clamp(0.0, 1.0);
+    let inv = 1.0 - local_t;
+    let eased = 1.0 - inv * inv * inv; // cubic ease-out
+    let alpha = eased.clamp(0.0, 1.0);
+    let dy = (1.0 - eased) * 10.0;
+    (alpha, dy)
+}
+
+/// State machine coordinating the Detail 3-dot floating loader -> blurred expand fade-out +
+/// top-to-bottom staggered track reveal. Guarantees 0% idle CPU once settled (`>= 1.0`) and
+/// zero delay on instant SWR cache hits (`dots_shown == false`).
+#[derive(Clone, Debug)]
+pub struct DetailLoadTransition {
+    /// Set to `true` only once the 3-dot loader actually renders during async loading.
+    pub dots_shown: bool,
+    /// Continuous wave phase (radians) driving the 3-dot breathing float.
+    pub dots_phase: f32,
+    /// `0.0 -> 1.0` over ~260ms: blurred expand + fade-out of the 3-dot loader (`1.0` = inactive).
+    pub loader_exit_t: f32,
+    /// `0.0 -> 1.0` over ~520ms: top-to-bottom staggered tracklist reveal (`1.0` = settled).
+    pub tracks_reveal_t: f32,
+    /// Vertical offset below the hero separator where the 3-dot loader was centered.
+    pub anchor_offset_y: f32,
+}
+
+impl Default for DetailLoadTransition {
+    fn default() -> Self {
+        Self {
+            dots_shown: false,
+            dots_phase: 0.0,
+            loader_exit_t: 1.0,
+            tracks_reveal_t: 1.0,
+            anchor_offset_y: 120.0,
+        }
+    }
+}
+
+impl DetailLoadTransition {
+    /// Resets loader/reveal state cleanly when navigating to or away from a Detail page.
+    pub fn reset(&mut self) {
+        self.dots_shown = false;
+        self.dots_phase = 0.0;
+        self.loader_exit_t = 1.0;
+        self.tracks_reveal_t = 1.0;
+        self.anchor_offset_y = 120.0;
+    }
+
+    /// Marks that the 3-dot floating loader actually painted on screen at `offset_y` below the hero separator.
+    pub fn mark_dots_rendered(&mut self, offset_y: f32) {
+        self.dots_shown = true;
+        self.loader_exit_t = 1.0;
+        self.tracks_reveal_t = 1.0;
+        self.anchor_offset_y = offset_y.clamp(56.0, 260.0);
+    }
+
+    /// Idempotent completion hook called when `detail_loading` flips `true -> false`.
+    /// - If `dots_shown == true` and `!reduce_motion`: begins simultaneous blurred loader exit
+    ///   (`0.0 -> 1.0`) and staggered tracklist reveal (`0.0 -> 1.0` when `has_tracks`).
+    /// - If `dots_shown == false` (instant SWR cache hit) or `reduce_motion == true`: stays settled (`1.0`).
+    pub fn on_loading_finished(&mut self, has_tracks: bool, reduce_motion: bool) {
+        if !self.dots_shown {
+            return;
+        }
+        self.dots_shown = false;
+        if reduce_motion {
+            self.loader_exit_t = 1.0;
+            self.tracks_reveal_t = 1.0;
+            return;
+        }
+        self.loader_exit_t = 0.0;
+        self.tracks_reveal_t = if has_tracks { 0.0 } else { 1.0 };
+    }
+
+    /// Advances the 3-dot wave phase or exit/reveal timers by `dt` seconds.
+    pub fn step(
+        &mut self,
+        dt: f32,
+        on_detail_route: bool,
+        detail_loading: bool,
+        has_tracks: bool,
+        reduce_motion: bool,
+    ) {
+        if !on_detail_route {
+            self.reset();
+            return;
+        }
+        if detail_loading {
+            if !reduce_motion {
+                self.dots_phase = (self.dots_phase + dt * 3.8) % (std::f32::consts::TAU * 100.0);
+            }
+            return;
+        }
+        // Catch programmatic `detail_loading = false` transitions idempotently if not already consumed.
+        if self.dots_shown {
+            self.on_loading_finished(has_tracks, reduce_motion);
+        }
+        if reduce_motion {
+            self.loader_exit_t = 1.0;
+            self.tracks_reveal_t = 1.0;
+            return;
+        }
+        if self.loader_exit_t < 1.0 {
+            self.loader_exit_t =
+                (self.loader_exit_t + dt / DETAIL_LOADER_EXIT_DURATION_SEC).min(1.0);
+        }
+        if self.tracks_reveal_t < 1.0 {
+            self.tracks_reveal_t =
+                (self.tracks_reveal_t + dt / DETAIL_TRACKS_REVEAL_DURATION_SEC).min(1.0);
+        }
+    }
+
+    /// Returns `true` ONLY while the 3-dot wave is actively oscillating or exit/reveal is in progress.
+    /// Returns `false` once both transitions settle (`>= 1.0`) or under `reduce_motion` (0% idle CPU).
+    #[inline]
+    pub fn is_animating(&self, on_detail_route: bool, detail_loading: bool, reduce_motion: bool) -> bool {
+        if !on_detail_route || reduce_motion {
+            return false;
+        }
+        detail_loading || self.loader_exit_t < 0.999 || self.tracks_reveal_t < 0.999
+    }
+}
+
+/// Renders the centered 3-dot floating wave loader (when `exit_t == 0.0`) or its softly blurred
+/// expanding dissolve (`exit_t in 0.0..1.0`) in light- and dark-mode adaptive ink.
+pub fn draw_detail_loading_dots(
+    r: &D2DRenderer,
+    center_x: f32,
+    center_y: f32,
+    phase: f32,
+    exit_t: f32,
+    reduce_motion: bool,
+) {
+    if exit_t >= 0.999 {
+        return;
+    }
+    let exit_clamped = exit_t.clamp(0.0, 1.0);
+    let dots = eval_detail_loading_dots(phase, reduce_motion);
+    let ink = Theme::text_primary();
+
+    if exit_clamped <= 0.001 {
+        let spacing = 24.0f32;
+        for (d, &(dy, rad, alpha)) in dots.iter().enumerate() {
+            let dx = ((d as f32) - 1.0) * spacing;
+            let cx = center_x + dx;
+            let cy = center_y + dy;
+            r.fill_radial_glow(
+                cx,
+                cy,
+                rad * 2.1,
+                rad * 2.1,
+                ink.with_alpha(alpha * 0.18),
+                ink.with_alpha(0.0),
+            );
+            r.fill_circle(cx, cy, rad, ink.with_alpha(alpha));
+        }
+        return;
+    }
+
+    // Smooth blurred expand + Gaussian multi-ring fade-out (`exit_t: 0.0 -> 1.0`)
+    let e = 1.0 - (1.0 - exit_clamped).powi(3);
+    let fade = (1.0 - exit_clamped).powi(2);
+    if fade <= 0.004 {
+        return;
+    }
+    let spacing = 24.0 + e * 12.0;
+    let core_sharp = (1.0 - e * 1.45).clamp(0.0, 1.0);
+
+    for (d, &(dy, rad, alpha)) in dots.iter().enumerate() {
+        let dx = ((d as f32) - 1.0) * spacing;
+        let cx = center_x + dx;
+        let cy = center_y + dy * (1.0 - e * 0.65);
+        let base_a = alpha * fade;
+
+        // Multi-ring expanding Gaussian-profile blur bloom (zero offscreen D2D target risk)
+        r.fill_radial_glow(
+            cx,
+            cy,
+            rad * (1.85 + e * 4.4),
+            rad * (1.85 + e * 4.4),
+            ink.with_alpha(base_a * 0.24),
+            ink.with_alpha(0.0),
+        );
+        r.fill_radial_glow(
+            cx,
+            cy,
+            rad * (1.30 + e * 2.8),
+            rad * (1.30 + e * 2.8),
+            ink.with_alpha(base_a * 0.36),
+            ink.with_alpha(0.0),
+        );
+        r.fill_radial_glow(
+            cx,
+            cy,
+            rad * (0.95 + e * 1.45),
+            rad * (0.95 + e * 1.45),
+            ink.with_alpha(base_a * 0.44),
+            ink.with_alpha(0.0),
+        );
+        let core_a = base_a * core_sharp;
+        if core_a > 0.005 {
+            r.fill_circle(cx, cy, rad * (1.0 + e * 0.35), ink.with_alpha(core_a));
+        }
+    }
+}
+
 impl AppUi {
     // ========================================================================
     // Content Layer Router (Home, Browse, Radio, Detail, Search, Library, Visualizer, Settings)
@@ -15,6 +267,7 @@ impl AppUi {
         self.last_detail_hero_rect = None;
         self.last_detail_dots_btn_rect = None;
         self.local_filter_rect = RectF::default();
+        self.alpha_index.visible = false;
         // Nonlinear quintic ease-out page transition (`1 - (1 - t)^4`) across ALL routes!
         // Keep `art_rect` / destination cards rock-steady during Hero Cover Launch or Cover Return flights!
         let has_hero_launch = self.cover_launch_anim.is_some()
@@ -116,8 +369,13 @@ impl AppUi {
             }
         }
         let pad_x = 32.0;
+        let extra_right_pad = if route_supports_alpha_index(&self.route, self.albums_cover_flow) {
+            ALPHA_CONTENT_EXTRA_RIGHT_PAD_DIP
+        } else {
+            0.0
+        };
         let start_y = MAIN_CONTENT_TOP_Y - self.scroll_y + trans_dy;
-        let inner_w = (area.w - pad_x * 2.0).max(200.0);
+        let inner_w = (area.w - pad_x * 2.0 - extra_right_pad).max(200.0);
         let x0 = area.x + pad_x;
 
         let end_y = match self.route.clone() {
@@ -278,7 +536,7 @@ impl AppUi {
                 let out_y = if self.albums_cover_flow && !c.is_empty() {
                     self.draw_albums_cover_flow_page(r, x0, start_y, inner_w, area.h, &c)
                 } else {
-                    self.draw_cards_page(r, x0, start_y, inner_w, "专辑", &c, true)
+                    self.draw_alpha_grouped_cards_page(r, x0, start_y, inner_w, "专辑", &c, 2)
                 };
                 if !c.is_empty() {
                     self.lib_cards.insert("albums".to_string(), c);
@@ -287,7 +545,8 @@ impl AppUi {
             }
             PageRoute::LibArtists => {
                 let c = self.lib_cards.remove("artists").unwrap_or_default();
-                let out_y = self.draw_cards_page(r, x0, start_y, inner_w, "艺人", &c, true);
+                let out_y =
+                    self.draw_alpha_grouped_cards_page(r, x0, start_y, inner_w, "艺人", &c, 1);
                 if !c.is_empty() {
                     self.lib_cards.insert("artists".to_string(), c);
                 }
@@ -849,7 +1108,23 @@ impl AppUi {
                 21.0,
                 Theme::ink(a1 * 1.35),
             );
-            return self.draw_skeleton_track_rows(r, x0, y + art_sz + 28.0, w, 10);
+            let sep_y = art_rect.bottom() + 26.0;
+            r.draw_line(x0, sep_y, x0 + w, sep_y, Theme::separator(), 1.0);
+            let tracks_top_y = sep_y + 2.0;
+            let mini_safe_bottom =
+                r.logical_height() - Theme::MINI_PLAYER_HEIGHT - Theme::MINI_PLAYER_BOTTOM_MARGIN - 24.0;
+            let avail_h = (mini_safe_bottom - tracks_top_y).max(120.0);
+            let offset_y = (avail_h * 0.42).clamp(68.0, 180.0);
+            self.detail_load_fx.mark_dots_rendered(offset_y);
+            draw_detail_loading_dots(
+                r,
+                x0 + w * 0.5,
+                tracks_top_y + offset_y,
+                self.detail_load_fx.dots_phase,
+                0.0,
+                self.settings.reduce_motion,
+            );
+            return tracks_top_y + offset_y + 96.0;
         }
 
         let Some(detail) = self.detail_data.take() else {
@@ -1454,7 +1729,19 @@ impl AppUi {
             y += 34.0;
         }
 
+        let tracks_top_y = y;
         let mut out_y = self.draw_tracklist_rows(r, x0, y, w, &hybrid_tracks, TrackListSource::DetailTracks);
+
+        if self.detail_load_fx.loader_exit_t < 0.999 && !self.settings.reduce_motion {
+            draw_detail_loading_dots(
+                r,
+                x0 + w * 0.5,
+                tracks_top_y + self.detail_load_fx.anchor_offset_y,
+                self.detail_load_fx.dots_phase,
+                self.detail_load_fx.loader_exit_t,
+                false,
+            );
+        }
 
         if !detail.release_sections.is_empty() || !detail.related_albums.is_empty() {
             out_y += 28.0;
@@ -2168,6 +2455,12 @@ impl AppUi {
                     && !t.audio_traits.iter().any(|a| a == "am-pending-sync")
             });
 
+        let detail_stagger_active = matches!(source, TrackListSource::DetailTracks)
+            && self.detail_load_fx.tracks_reveal_t < 0.999
+            && !self.settings.reduce_motion;
+        let detail_reveal_t = self.detail_load_fx.tracks_reveal_t;
+        let mut visible_slot = 0usize;
+
         for idx in start_idx..end_idx {
             let tr = &tracks[idx];
             let ry = y + (idx as f32) * row_h;
@@ -2183,11 +2476,22 @@ impl AppUi {
             if ry + row_h < 0.0 || ry > win_h {
                 continue;
             }
+            let (row_alpha, row_dy) = if detail_stagger_active {
+                let slot = visible_slot;
+                visible_slot = visible_slot.saturating_add(1);
+                eval_detail_track_row_reveal(detail_reveal_t, slot, false)
+            } else {
+                (1.0, 0.0)
+            };
+            if row_alpha <= 0.004 {
+                continue;
+            }
             if tr.artwork_url.is_none() {
                 self.enqueue_viewport_coverless_local_track(tr);
             }
 
-            let row = RectF::new(x0 - 8.0, ry, w + 16.0, row_h);
+            let draw_ry = ry + row_dy;
+            let row = RectF::new(x0 - 8.0, draw_ry, w + 16.0, row_h);
             let eff_id = tr.effective_adam_id_str();
             let is_cur = self
                 .smtc
@@ -2203,7 +2507,7 @@ impl AppUi {
                     .as_deref()
                     .is_some_and(|tid| !tid.is_empty() && (tid == eff_id || tid == tr.id));
             let is_hov = allow_page_hov && row.contains(self.mouse_pos.0, self.mouse_pos.1);
-            let dots = RectF::new(x0 + w - 28.0, ry + 14.0, 28.0, 28.0);
+            let dots = RectF::new(x0 + w - 28.0, draw_ry + 14.0, 28.0, 28.0);
             self.maybe_record_live_track_ctx_anchor(tr, dots);
             let dots_hov = allow_page_hov && dots.contains(self.mouse_pos.0, self.mouse_pos.1);
             let hov_key = fnv1a_hover_key(
@@ -2224,7 +2528,7 @@ impl AppUi {
             let is_ne_inline = show_source_badge
                 && !is_pending_sync
                 && (tr.id.starts_with("ne:") || tr.kind.as_deref() == Some("ne-song"));
-            let up_btn = RectF::new(x0 + w - 60.0, ry + 14.0, 28.0, 28.0);
+            let up_btn = RectF::new(x0 + w - 60.0, draw_ry + 14.0, 28.0, 28.0);
             let upload_hov =
                 is_ne_inline && allow_page_hov && up_btn.contains(self.mouse_pos.0, self.mouse_pos.1);
             let upload_hov_t = if is_ne_inline {
@@ -2234,10 +2538,15 @@ impl AppUi {
             };
             let dots_hov_t = self.eval_hover_alpha(hov_key ^ 0x444F_5453_u64, dots_hov);
 
+            let pushed_row_layer = if row_alpha < 0.995 {
+                r.push_opacity_layer(row.inset(-2.0, -2.0), row_alpha)
+            } else {
+                false
+            };
             Self::render_track_row_visuals(
                 r,
                 x0,
-                ry,
+                draw_ry,
                 w,
                 idx + 1,
                 tr,
@@ -2254,6 +2563,9 @@ impl AppUi {
                 self.mouse_pos,
                 glass_off,
             );
+            if pushed_row_layer {
+                r.pop_layer();
+            }
 
             let right_controls_w = if is_ne_inline { 68.0 } else { 36.0 };
             let play_row_rect = RectF::new(row.x, row.y, (row.w - right_controls_w).max(80.0), row.h);

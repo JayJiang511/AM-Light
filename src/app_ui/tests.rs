@@ -13700,3 +13700,707 @@ fn desktop_lyrics_v2_settings_panel_real_d2d_proof() {
     drop(renderer);
     destroy_offscreen_test_window(hwnd, com_init);
 }
+
+#[test]
+fn page_scrollbar_geometry_scrubbing_bounds_and_idle_settle() {
+    let area = RectF::new(240.0, 0.0, 1040.0, 820.0);
+    let top_safe = TOP_BAR_GUARD_H + 8.0;
+    let bot_safe = Theme::MINI_PLAYER_HEIGHT + Theme::MINI_PLAYER_BOTTOM_MARGIN + 12.0;
+
+    // 1. Hidden when not scrollable (`max_scroll_y <= 1.0`)
+    assert!(compute_page_scrollbar_geometry(area, top_safe, bot_safe, 0.0, 0.0, 4.5, false).is_none());
+    assert!(compute_page_scrollbar_geometry(area, top_safe, bot_safe, 0.0, 1.0, 4.5, false).is_none());
+    assert!(!route_supports_page_scrollbar(&PageRoute::Visualizer, false));
+    assert!(!route_supports_page_scrollbar(&PageRoute::LibAlbums, true));
+    assert!(route_supports_page_scrollbar(&PageRoute::LibAlbums, false));
+    assert!(route_supports_page_scrollbar(&PageRoute::Home, false));
+    assert!(route_supports_page_scrollbar(
+        &PageRoute::ContainerDetail {
+            kind: "playlists".to_string(),
+            id: "pl-1".to_string(),
+            title_hint: "Playlist".to_string(),
+        },
+        false
+    ));
+
+    // 2. Proportional thumb height with >= 32 DIP minimum clamping and safe top/bottom bounds
+    let g_short = compute_page_scrollbar_geometry(area, top_safe, bot_safe, 0.0, 400.0, 4.5, false)
+        .expect("scrollable page must produce scrollbar geometry");
+    let g_huge =
+        compute_page_scrollbar_geometry(area, top_safe, bot_safe, 50_000.0, 100_000.0, 7.5, false)
+            .expect("huge scrollable page must clamp thumb height");
+    assert!(g_short.thumb_rect.h > g_huge.thumb_rect.h);
+    assert!(
+        g_huge.thumb_rect.h >= SCROLLBAR_MIN_THUMB_H_DIP - 0.01,
+        "thumb must honor 32 DIP min height, got {}",
+        g_huge.thumb_rect.h
+    );
+    assert!((g_short.thumb_rect.w - SCROLLBAR_RESTING_W_DIP).abs() < 0.01);
+    assert!((g_huge.thumb_rect.w - SCROLLBAR_EXPANDED_W_DIP).abs() < 0.01);
+    assert!(g_short.track_rect.y >= area.y + TOP_BAR_GUARD_H);
+    assert!(
+        g_short.track_rect.bottom()
+            <= area.bottom() - Theme::MINI_PLAYER_HEIGHT - Theme::MINI_PLAYER_BOTTOM_MARGIN
+    );
+
+    // 3. Coordinated placement when adjacent to A-Z strip (strictly disjoint hit rects!)
+    let (az_strip, az_hit) = compute_alpha_strip_rects(area).expect("alpha strip rects");
+    let g_adj = compute_page_scrollbar_geometry(area, top_safe, bot_safe, 200.0, 1200.0, 7.5, true)
+        .expect("adjacent scrollbar geometry");
+    assert!(
+        g_adj.thumb_rect.right() <= az_strip.x - 2.0,
+        "adjacent scrollbar thumb ({}) must not overlap A-Z strip ({})",
+        g_adj.thumb_rect.right(),
+        az_strip.x
+    );
+    assert!(
+        g_adj.hit_rect.right() <= az_hit.x + 0.5,
+        "adjacent scrollbar hit corridor ({}) must not collide with A-Z hit corridor ({})",
+        g_adj.hit_rect.right(),
+        az_hit.x
+    );
+
+    // 4. Grab offset preserves thumb click point (zero jump) and centers track click outside thumb
+    let thumb = RectF::new(1270.0, 200.0, 7.5, 80.0);
+    assert!((compute_scrollbar_grab_offset(thumb, 220.0) - 20.0).abs() < 0.01);
+    assert!((compute_scrollbar_grab_offset(thumb, 100.0) - 40.0).abs() < 0.01);
+
+    // 5. Drag scrubbing math clamps cleanly to 0..=max_scroll_y
+    let track = g_short.track_rect;
+    let th = g_short.thumb_rect.h;
+    let grab_mid = th * 0.5;
+    let y_top = scrub_scroll_y_from_pointer(track, th, grab_mid, track.y - 500.0, 2000.0);
+    let y_mid = scrub_scroll_y_from_pointer(track, th, grab_mid, track.center_y(), 2000.0);
+    let y_bot = scrub_scroll_y_from_pointer(track, th, grab_mid, track.bottom() + 500.0, 2000.0);
+    assert_eq!(y_top, 0.0);
+    assert!((y_mid - 1000.0).abs() < 1.5, "mid scrub expected ~1000, got {y_mid}");
+    assert_eq!(y_bot, 2000.0);
+
+    // 6. State machine: scroll/hover raises alpha & width, then settles to 0% idle CPU
+    let mut sb = PageScrollbarState::default();
+    assert!(!sb.is_animating(false));
+    assert!((sb.thumb_ink_alpha(false, false) - 0.24).abs() < 0.01);
+    sb.step(0.016, 120.0, 80.0, 1200.0, false, false, false);
+    assert!(sb.is_animating(false));
+    assert!(sb.hold_remaining_sec > 0.5);
+    sb.step(0.10, 120.0, 0.0, 1200.0, true, false, false);
+    assert!(sb.thumb_width(false) > SCROLLBAR_RESTING_W_DIP + 0.5);
+    assert!(sb.thumb_ink_alpha(true, false) >= 0.51);
+    for _ in 0..220 {
+        sb.step(0.016, 120.0, 0.0, 1200.0, false, false, false);
+    }
+    assert!(!sb.is_animating(false), "scrollbar must settle to 0% idle CPU");
+    assert_eq!(sb.activity_t, 0.0);
+    assert_eq!(sb.hover_t, 0.0);
+
+    // 7. reduce_motion snaps immediately with zero idle animation
+    sb.step(0.016, 240.0, 0.0, 1200.0, true, false, true);
+    assert_eq!(sb.hover_t, 1.0);
+    assert!(!sb.is_animating(false));
+}
+
+#[test]
+fn detail_three_dot_loader_blurred_exit_stagger_and_reduce_motion() {
+    // 1. Instant SWR cache hit (`dots_shown == false`): skips loader exit & track stagger completely!
+    let mut fx_cached = DetailLoadTransition::default();
+    assert!(!fx_cached.dots_shown);
+    fx_cached.on_loading_finished(true, false);
+    assert_eq!(fx_cached.loader_exit_t, 1.0);
+    assert_eq!(fx_cached.tracks_reveal_t, 1.0);
+    assert!(!fx_cached.is_animating(true, false, false));
+    assert_eq!(eval_detail_track_row_reveal(fx_cached.tracks_reveal_t, 0, false), (1.0, 0.0));
+    assert_eq!(eval_detail_track_row_reveal(fx_cached.tracks_reveal_t, 7, false), (1.0, 0.0));
+
+    // 2. Async load: 3-dot wave oscillates -> completion triggers blurred exit + top-to-bottom stagger
+    let mut fx = DetailLoadTransition::default();
+    fx.mark_dots_rendered(120.0);
+    assert!(fx.dots_shown);
+    assert!(fx.is_animating(true, true, false));
+    fx.step(0.25, true, true, false, false);
+    let dots_a = eval_detail_loading_dots(fx.dots_phase, false);
+    fx.step(0.35, true, true, false, false);
+    let dots_b = eval_detail_loading_dots(fx.dots_phase, false);
+    assert_ne!(dots_a, dots_b, "3-dot floating wave must oscillate while loading");
+    assert_ne!(dots_a[0].0, dots_a[1].0, "3 dots must have phase-staggered Y float");
+
+    // Tracks finish loading: simultaneous exit (0 -> 1) and track reveal (0 -> 1)
+    fx.on_loading_finished(true, false);
+    assert!(!fx.dots_shown, "dots_shown flag must be consumed once");
+    assert_eq!(fx.loader_exit_t, 0.0);
+    assert_eq!(fx.tracks_reveal_t, 0.0);
+    assert!(fx.is_animating(true, false, false));
+
+    // Mid-transition (~140ms): loader is mid blurred exit, top rows visibly ahead of lower rows!
+    fx.step(0.14, true, false, true, false);
+    assert!(fx.loader_exit_t > 0.35 && fx.loader_exit_t < 0.75);
+    assert!(fx.tracks_reveal_t > 0.15 && fx.tracks_reveal_t < 0.40);
+    let (a0, dy0) = eval_detail_track_row_reveal(fx.tracks_reveal_t, 0, false);
+    let (a3, dy3) = eval_detail_track_row_reveal(fx.tracks_reveal_t, 3, false);
+    let (a8, dy8) = eval_detail_track_row_reveal(fx.tracks_reveal_t, 8, false);
+    assert!(
+        a0 > a3 && a3 > a8,
+        "tracks must reveal top-to-bottom (row0={a0}, row3={a3}, row8={a8})"
+    );
+    assert!(dy0 < dy3 && dy3 <= dy8, "vertical settle offset must glide downward-to-zero in cascade");
+    assert_eq!(
+        eval_detail_track_row_reveal(fx.tracks_reveal_t, DETAIL_TRACK_MAX_STAGGER_SLOTS, false),
+        eval_detail_track_row_reveal(fx.tracks_reveal_t, 40, false)
+    );
+    assert_eq!(eval_detail_track_row_reveal(1.0, 40, false), (1.0, 0.0));
+
+    // After ~0.60s total, both transitions settle to 1.0 and idle CPU drops to 0%
+    for _ in 0..36 {
+        fx.step(0.016, true, false, true, false);
+    }
+    assert_eq!(fx.loader_exit_t, 1.0);
+    assert_eq!(fx.tracks_reveal_t, 1.0);
+    assert!(!fx.is_animating(true, false, false), "settled detail transition must use 0% idle CPU");
+
+    // 3. reduce_motion: static dots while loading, 0ms instant snap on completion
+    let static_a = eval_detail_loading_dots(0.3, true);
+    let static_b = eval_detail_loading_dots(2.7, true);
+    assert_eq!(static_a, static_b);
+    let mut fx_rm = DetailLoadTransition::default();
+    fx_rm.mark_dots_rendered(120.0);
+    assert!(!fx_rm.is_animating(true, true, true));
+    fx_rm.on_loading_finished(true, true);
+    assert_eq!(fx_rm.loader_exit_t, 1.0);
+    assert_eq!(fx_rm.tracks_reveal_t, 1.0);
+    assert_eq!(eval_detail_track_row_reveal(0.2, 4, true), (1.0, 0.0));
+}
+
+#[test]
+fn alpha_index_multilingual_initials_compact_dots_and_scrubbing() {
+    let lbl = |s: &str| alpha_bucket_label(alpha_bucket_for_label(s));
+
+    // 1. Latin (+ accents + fullwidth)
+    assert_eq!(lbl("Aimer"), "A");
+    assert_eq!(lbl("aran"), "A");
+    assert_eq!(lbl("World's Smallest Violin"), "W");
+    assert_eq!(lbl("Édith Piaf"), "E");
+    assert_eq!(lbl("Ölafur Arnalds"), "O");
+    assert_eq!(lbl("ＡＪＲ"), "A");
+
+    // 2. Chinese Pinyin (Simplified + Traditional + iPadOS Artists screenshot examples)
+    assert_eq!(lbl("林俊杰"), "L");
+    assert_eq!(lbl("周杰伦"), "Z");
+    assert!(matches!(lbl("单依纯"), "S" | "D"), "单依纯 got {}", lbl("单依纯"));
+    assert_eq!(lbl("八王子P"), "B");
+    assert_eq!(lbl("坂本龍一"), "B");
+    assert_eq!(lbl("聽媽媽的話"), "T");
+    assert_eq!(lbl("陳奕迅"), "C");
+    assert_eq!(lbl("鄧紫棋"), "D");
+    assert_eq!(lbl("晴天"), "Q");
+    assert_eq!(lbl("夜曲"), "Y");
+
+    // 3. Japanese Kana + Kana-context Kanji
+    assert_eq!(lbl("あいみょん"), "A");
+    assert_eq!(lbl("カノン"), "K");
+    assert_eq!(lbl("さよなら"), "S");
+    assert_eq!(lbl("たそがれ"), "T");
+    assert_eq!(lbl("ななひら"), "N");
+    assert_eq!(lbl("はるか"), "H");
+    assert_eq!(lbl("まほう"), "M");
+    assert_eq!(lbl("よる"), "Y");
+    assert_eq!(lbl("ららばい"), "R");
+    assert_eq!(lbl("わすれな草"), "W");
+    assert!(matches!(lbl("誰か、海を。"), "D" | "T"), "誰か got {}", lbl("誰か、海を。"));
+
+    // 4. Korean Hangul
+    assert_eq!(lbl("방탄소년단"), "B");
+    assert_eq!(lbl("아이유"), "A");
+    assert_eq!(lbl("뉴진스"), "N");
+    assert_eq!(lbl("트와이스"), "T");
+    assert_eq!(lbl("김광석"), "G");
+
+    // 5. Digits, symbols, and empty strings -> '#'
+    assert_eq!(lbl("1989"), "#");
+    assert_eq!(lbl("24K Magic"), "#");
+    assert_eq!(lbl("#1 Crush"), "#");
+    assert_eq!(lbl(""), "#");
+
+    // 6. Compact `•` bullet auto-compression when viewport height is tight
+    let full_slots = build_alpha_strip_slots(620.0);
+    assert_eq!(full_slots.len(), ALPHA_BUCKET_COUNT);
+    assert!(full_slots.iter().all(|s| !s.is_dot));
+    assert_eq!(full_slots.first().map(|s| s.bucket), Some(0));
+    assert_eq!(full_slots.last().map(|s| s.bucket), Some(26));
+
+    let compact_slots = build_alpha_strip_slots(300.0);
+    assert!(compact_slots.len() < ALPHA_BUCKET_COUNT);
+    assert!(compact_slots.iter().any(|s| s.is_dot), "tight viewport must auto-compress with `•` dots");
+    assert_eq!(compact_slots.first().map(|s| (s.bucket, s.is_dot)), Some((0, false)));
+    assert_eq!(compact_slots.last().map(|s| (s.bucket, s.is_dot)), Some((26, false)));
+    assert!(compact_slots.iter().any(|s| s.bucket == 25 && !s.is_dot), "Z must remain visible");
+
+    // 7. Grouping, exact offsets, nearest-populated fallback, and drag scrub clamping
+    let labels = ["周杰伦", "Aimer", "林俊杰", "24K Magic", "AJR", "坂本龍一"];
+    let grouped = group_indices_by_alpha(labels.len(), |i| labels[i]);
+    assert_eq!(grouped.buckets[0].len(), 2); // Aimer, AJR
+    assert_eq!(grouped.buckets[1].len(), 1); // 坂本龍一
+    assert_eq!(grouped.buckets[11].len(), 1); // 林俊杰
+    assert_eq!(grouped.buckets[25].len(), 1); // 周杰伦
+    assert_eq!(grouped.buckets[26].len(), 1); // 24K Magic
+    let (offsets, total_h) = compute_card_grid_section_offsets(&grouped, 48.0, 900.0);
+    assert!(total_h > 400.0);
+    assert!(offsets[0].unwrap() < offsets[1].unwrap());
+    assert!(offsets[1].unwrap() < offsets[11].unwrap());
+    assert!(offsets[11].unwrap() < offsets[25].unwrap());
+    assert!(offsets[25].unwrap() < offsets[26].unwrap());
+
+    let (resolved_b, target_y) =
+        resolve_alpha_scroll_target(&offsets, 2, 5000.0).expect("nearest populated bucket");
+    assert_eq!(resolved_b, 1);
+    assert_eq!(target_y, offsets[1].unwrap());
+    let (_, clamped_y) =
+        resolve_alpha_scroll_target(&offsets, 26, 200.0).expect("clamped target");
+    assert_eq!(clamped_y, 200.0);
+}
+
+#[test]
+fn scroll_loading_az_offscreen_d2d_visual_proof_zero_errors() {
+    use windows::core::w;
+
+    let make_art = |c0: [u8; 3], c1: [u8; 3], accent: [u8; 3]| -> d2d_renderer::DecodedArtworkCpu {
+        let w = 128u32;
+        let h = 128u32;
+        let mut pixels = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let fx = x as f32 / (w - 1) as f32;
+                let fy = y as f32 / (h - 1) as f32;
+                let ring = ((fx - 0.5).hypot(fy - 0.5) * 2.0).clamp(0.0, 1.0);
+                let glow = (1.0 - ring).powi(2) * 0.55;
+                let mix = (fx * 0.5 + fy * 0.5).clamp(0.0, 1.0);
+                let r = ((c0[0] as f32 * (1.0 - mix) + c1[0] as f32 * mix) * (1.0 - glow)
+                    + accent[0] as f32 * glow)
+                    .clamp(0.0, 255.0) as u8;
+                let g = ((c0[1] as f32 * (1.0 - mix) + c1[1] as f32 * mix) * (1.0 - glow)
+                    + accent[1] as f32 * glow)
+                    .clamp(0.0, 255.0) as u8;
+                let b = ((c0[2] as f32 * (1.0 - mix) + c1[2] as f32 * mix) * (1.0 - glow)
+                    + accent[2] as f32 * glow)
+                    .clamp(0.0, 255.0) as u8;
+                let i = ((y * w + x) * 4) as usize;
+                pixels[i] = b;
+                pixels[i + 1] = g;
+                pixels[i + 2] = r;
+                pixels[i + 3] = 255;
+            }
+        }
+        d2d_renderer::DecodedArtworkCpu {
+            pixels,
+            width: w,
+            height: h,
+            palette: [
+                Color::rgb(c0[0], c0[1], c0[2]),
+                Color::rgb(c1[0], c1[1], c1[2]),
+                Color::rgb(accent[0], accent[1], accent[2]),
+                Color::rgb(24, 22, 32),
+            ],
+        }
+    };
+
+    let proof_dir = std::env::var_os("AM_LIGHT_SCROLL_LOADING_AZ_PROOF_DIR")
+        .map(std::path::PathBuf::from);
+    if let Some(ref dir) = proof_dir {
+        let _ = std::fs::create_dir_all(dir);
+    }
+
+    let (hwnd, com_init, mut renderer) = create_offscreen_test_renderer(w!("AMLightScrollAzProof"));
+    renderer.resize(1280, 820, 1.0);
+    let prev_light = Theme::is_light();
+
+    let palettes = [
+        ("local-art://az-0", ([48, 96, 178], [22, 38, 86], [134, 206, 250])),
+        ("local-art://az-1", ([216, 86, 122], [86, 28, 56], [254, 204, 220])),
+        ("local-art://az-2", ([46, 148, 132], [18, 54, 58], [164, 240, 220])),
+        ("local-art://az-3", ([232, 138, 62], [116, 48, 22], [254, 224, 168])),
+        ("local-art://az-4", ([126, 84, 198], [46, 26, 92], [218, 192, 254])),
+        ("local-art://az-5", ([58, 72, 92], [20, 26, 36], [176, 198, 228])),
+    ];
+    for &(url, cols) in &palettes {
+        let _ = renderer.upload_decoded_artwork(url.to_string(), make_art(cols.0, cols.1, cols.2), false);
+        let _ = renderer.upload_decoded_artwork(url.to_string(), make_art(cols.0, cols.1, cols.2), true);
+    }
+
+    let mut ui = AppUi::new(0);
+    ui.settings.language = AppLanguage::ZhCn;
+    i18n::set_active_language(AppLanguage::ZhCn);
+    ui.settings.playback_backend = PlaybackBackend::AppleMusicNative;
+    ui.settings.user_token = "sandbox-proof-token".to_string();
+    ui.settings.reduce_motion = false;
+    ui.settings.theme_mode = AppThemeMode::Light;
+    ui.smtc.title = "聽媽媽的話".to_string();
+    ui.smtc.artist = "Jay Chou".to_string();
+    ui.smtc.album = "依然范特西".to_string();
+    ui.smtc.artwork_url = Some("local-art://az-5".to_string());
+    ui.smtc.duration_sec = 265.0;
+    ui.smtc.position_sec = 94.0;
+    ui.smtc.status = "Paused".to_string();
+
+    // ------------------------------------------------------------------------
+    // 1. Detail Loading 3-Dot Floating Animation (Light & Dark) + Blurred Exit + Track Cascade + Scrollbar
+    // ------------------------------------------------------------------------
+    let pl_id = "pl.proof-scroll-az".to_string();
+    ui.pending_detail_id = pl_id.clone();
+    ui.pending_detail_title = "深夜自习室 · 精选歌单".to_string();
+    ui.pending_detail_artwork = Some("local-art://az-0".to_string());
+    ui.route = PageRoute::ContainerDetail {
+        kind: "library-playlists".to_string(),
+        id: pl_id.clone(),
+        title_hint: "深夜自习室 · 精选歌单".to_string(),
+    };
+    ui.detail_loading = true;
+    ui.detail_data = None;
+    ui.route_trans = 1.0;
+
+    for _ in 0..8 {
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+    }
+    assert!(ui.detail_load_fx.dots_shown, "3-dot loader must mark dots_shown after rendering");
+    assert!(ui.needs_continuous_animation(), "active 3-dot wave must animate");
+    if let Some(ref dir) = proof_dir {
+        renderer
+            .save_backbuffer_to_png(&dir.join("01_detail_loading_3dots_light_1280x820.png"))
+            .expect("save detail loading light PNG");
+    }
+
+    ui.settings.theme_mode = AppThemeMode::Dark;
+    for _ in 0..5 {
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+    }
+    if let Some(ref dir) = proof_dir {
+        renderer
+            .save_backbuffer_to_png(&dir.join("02_detail_loading_3dots_dark_1280x820.png"))
+            .expect("save detail loading dark PNG");
+    }
+
+    // Complete loading with 28 rich tracks -> triggers blurred loader exit + top-to-bottom cascade!
+    let pl_tracks: Vec<AgentTrackInput> = [
+        ("誰か、海を。", "Aimer", "DAWN", 294.0),
+        ("晴天", "周杰伦", "叶惠美", 269.0),
+        ("江南", "林俊杰", "第二天堂", 268.0),
+        ("World's Smallest Violin", "AJR", "OK ORCHESTRA", 180.0),
+        ("El Despertar", "Alon Mor", "Long Awaited Journey", 152.0),
+        ("Mania", "Alon Mor", "Long Awaited Journey", 397.0),
+        ("天天天国地獄国", "Aiobahn +81", "天天天国地獄国 - Single", 228.0),
+        ("永不失联的爱", "单依纯", "单依纯 Live", 261.0),
+        ("富士山下", "陳奕迅", "What's Going On...?", 259.0),
+        ("泡沫", "鄧紫棋", "Xposed", 258.0),
+        ("七里香", "周杰伦", "七里香", 299.0),
+        ("夜曲", "周杰伦", "十一月的萧邦", 226.0),
+        ("Encore", "Alon Mor", "Long Awaited Journey", 145.0),
+        ("Holly's Necklace", "Alon Mor", "Long Awaited Journey", 285.0),
+        ("Late Night Skyline", "Alon Mor", "Long Awaited Journey", 380.0),
+        ("Early Morning Winds", "Alon Mor", "Long Awaited Journey", 203.0),
+        ("稻香", "周杰伦", "魔杰座", 223.0),
+        ("修炼爱情", "林俊杰", "因你而在", 287.0),
+        ("光年之外", "鄧紫棋", "光年之外", 235.0),
+        ("红豆", "王菲", "唱游", 255.0),
+        ("小幸运", "田馥甄", "我的少女时代", 265.0),
+        ("起风了", "买辣椒也用券", "起风了", 325.0),
+        ("平凡之路", "朴树", "猎户星座", 302.0),
+        ("海阔天空", "Beyond", "乐与怒", 326.0),
+        ("安和桥", "宋冬野", "安和桥北", 250.0),
+        ("兰亭序", "周杰伦", "魔杰座", 253.0),
+        ("明年今日", "陳奕迅", "The Line-Up", 204.0),
+        ("24K Magic", "Bruno Mars", "24K Magic", 226.0),
+    ]
+    .iter()
+    .enumerate()
+    .map(|(i, &(name, artist, album, dur))| AgentTrackInput {
+        id: format!("pl-tr-{i}"),
+        name: name.to_string(),
+        artist_name: artist.to_string(),
+        album_name: album.to_string(),
+        duration_sec: dur,
+        artwork_url: Some(palettes[i % palettes.len()].0.to_string()),
+        ..Default::default()
+    })
+    .collect();
+
+    ui.settings.theme_mode = AppThemeMode::Light;
+    ui.detail_loading = false;
+    ui.detail_data = Some(ContainerDetailData {
+        id: pl_id.clone(),
+        kind: "library-playlists".to_string(),
+        title: "深夜自习室 · 精选歌单".to_string(),
+        subtitle: "AM Light 精选 · 28 首歌曲".to_string(),
+        description: "沉浸学习与深夜专注歌单，验证 3-dot 模糊淡出与曲目自上而下依次渐现及右侧滚动进度条。".to_string(),
+        artwork_url: Some("local-art://az-0".to_string()),
+        motion_video_url: None,
+        tracks: pl_tracks.clone(),
+        related_albums: Vec::new(),
+        release_sections: Vec::new(),
+    });
+    ui.detail_data_rev = ui.detail_data_rev.wrapping_add(1);
+    ui.detail_load_fx.on_loading_finished(true, false);
+
+    // Advance ~130ms so loader is mid blurred fade-out while upper rows cascade in!
+    for _ in 0..8 {
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+    }
+    assert!(
+        ui.detail_load_fx.loader_exit_t > 0.25 && ui.detail_load_fx.loader_exit_t < 0.85,
+        "expected mid blurred loader exit, got {}",
+        ui.detail_load_fx.loader_exit_t
+    );
+    assert!(
+        ui.detail_load_fx.tracks_reveal_t > 0.10 && ui.detail_load_fx.tracks_reveal_t < 0.50,
+        "expected mid staggered track reveal, got {}",
+        ui.detail_load_fx.tracks_reveal_t
+    );
+    if let Some(ref dir) = proof_dir {
+        renderer
+            .save_backbuffer_to_png(&dir.join("03_detail_mid_transition_blur_cascade_light_1280x820.png"))
+            .expect("save mid-transition cascade PNG");
+    }
+
+    // Settle detail cascade completely, then test real drag on the right-edge scrollbar!
+    for _ in 0..45 {
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+    }
+    assert_eq!(ui.detail_load_fx.loader_exit_t, 1.0);
+    assert_eq!(ui.detail_load_fx.tracks_reveal_t, 1.0);
+    assert!(ui.max_scroll_y > 600.0, "28-track playlist must be scrollable");
+
+    ui.settings.theme_mode = AppThemeMode::Dark;
+    ui.step_and_render_ex(&mut renderer, 0.016, false);
+    let sb_hit = ui.page_scrollbar.last_hit_rect;
+    assert!(sb_hit.w > 4.0 && sb_hit.h > 100.0, "scrollbar hit rect must be registered");
+    let drag_x = sb_hit.center_x();
+    let drag_mid_y = sb_hit.center_y();
+    assert!(ui.on_mouse_down(drag_x, drag_mid_y));
+    assert!(matches!(ui.active_drag, Some(ActiveDrag::PageScrollbar { .. })));
+    assert!(ui.on_mouse_move(drag_x, drag_mid_y + 40.0));
+    assert!(ui.scroll_y > 100.0, "dragging scrollbar must scrub scroll_y directly");
+    for _ in 0..6 {
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+    }
+    if let Some(ref dir) = proof_dir {
+        renderer
+            .save_backbuffer_to_png(&dir.join("04_detail_playlist_scrollbar_dark_1280x820.png"))
+            .expect("save playlist scrollbar dark PNG");
+    }
+    ui.on_mouse_up(drag_x, drag_mid_y + 40.0);
+    assert!(ui.active_drag.is_none());
+
+    // ------------------------------------------------------------------------
+    // 2. Library Artists, Albums, and Songs with Right-Edge A–Z # Index (Light & Dark)
+    // ------------------------------------------------------------------------
+    let artist_names = [
+        ("Aimer", "12 张专辑"),
+        ("Aiobahn +81", "4 张专辑"),
+        ("AJR", "5 张专辑"),
+        ("Alon Mor", "3 张专辑"),
+        ("Anamanaguchi", "6 张专辑"),
+        ("Andrew Prahlow", "2 张专辑"),
+        ("aran", "7 张专辑"),
+        ("八王子P", "9 张专辑"),
+        ("坂本龍一", "24 张专辑"),
+        ("陳奕迅", "32 张专辑"),
+        ("单依纯", "4 张专辑"),
+        ("鄧紫棋", "11 张专辑"),
+        ("方大同", "10 张专辑"),
+        ("告五人", "4 张专辑"),
+        ("华晨宇", "6 张专辑"),
+        ("林俊杰", "18 张专辑"),
+        ("毛不易", "5 张专辑"),
+        ("米津玄師", "8 张专辑"),
+        ("孙燕姿", "14 张专辑"),
+        ("王菲", "20 张专辑"),
+        ("五月天", "15 张专辑"),
+        ("周杰伦", "16 张专辑"),
+        ("24kGoldn", "2 张专辑"),
+    ];
+    let lib_artists: Vec<MediaCardItem> = artist_names
+        .iter()
+        .enumerate()
+        .map(|(i, &(name, sub))| MediaCardItem {
+            id: format!("art-{i}"),
+            kind: "library-artists".to_string(),
+            title: name.to_string(),
+            subtitle: sub.to_string(),
+            artwork_url: Some(palettes[i % palettes.len()].0.to_string()),
+            ..Default::default()
+        })
+        .collect();
+    ui.lib_cards.insert("artists".to_string(), lib_artists);
+
+    let album_items = [
+        ("ARCHVS", "aran"),
+        ("DAWN", "Aimer"),
+        ("Long Awaited Journey", "Alon Mor"),
+        ("Miku - Single", "Anamanaguchi & 初音ミク"),
+        ("OK ORCHESTRA", "AJR"),
+        ("Outer Wilds OST", "Andrew Prahlow"),
+        ("天天天国地獄国 - Single", "Aiobahn +81"),
+        ("七里香", "周杰伦"),
+        ("叶惠美", "周杰伦"),
+        ("十一月的萧邦", "周杰伦"),
+        ("第二天堂", "林俊杰"),
+        ("因你而在", "林俊杰"),
+        ("What's Going On...?", "陳奕迅"),
+        ("Xposed", "鄧紫棋"),
+        ("唱游", "王菲"),
+        ("猎户星座", "朴树"),
+        ("安和桥北", "宋冬野"),
+        ("24K Magic", "Bruno Mars"),
+        ("1989 (Taylor's Version)", "Taylor Swift"),
+    ];
+    let lib_albums: Vec<MediaCardItem> = album_items
+        .iter()
+        .enumerate()
+        .map(|(i, &(title, sub))| MediaCardItem {
+            id: format!("alb-{i}"),
+            kind: "library-albums".to_string(),
+            title: title.to_string(),
+            subtitle: sub.to_string(),
+            artwork_url: Some(palettes[i % palettes.len()].0.to_string()),
+            ..Default::default()
+        })
+        .collect();
+    ui.lib_cards.insert("albums".to_string(), lib_albums);
+    ui.lib_cards_rev = ui.lib_cards_rev.wrapping_add(1);
+
+    ui.lib_songs = pl_tracks;
+    ui.lib_songs_rev = ui.lib_songs_rev.wrapping_add(1);
+
+    // 2a. Library Artists (Light + active drag Liquid Glass letter pill, then Dark)
+    ui.navigate_to(PageRoute::LibArtists);
+    ui.route_trans = 1.0;
+    ui.settings.theme_mode = AppThemeMode::Light;
+    for _ in 0..4 {
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+    }
+    assert!(ui.alpha_index.visible);
+    assert!(ui.alpha_index.strip_rect.h > 200.0);
+    let az_x = ui.alpha_index.hit_rect.center_x();
+    let az_l_y = ui.alpha_index.strip_rect.y + ui.alpha_index.strip_rect.h * (11.0 / 26.0);
+    assert!(ui.on_mouse_down(az_x, az_l_y));
+    assert!(matches!(ui.active_drag, Some(ActiveDrag::AlphaIndexScrub(_))));
+    assert!(ui.scroll_y > 0.0, "scrubbing A-Z index to L must scroll down");
+    for _ in 0..10 {
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+    }
+    assert!(ui.alpha_index.indicator_alpha > 0.85, "dragging A-Z index must show letter pill");
+    if let Some(ref dir) = proof_dir {
+        renderer
+            .save_backbuffer_to_png(&dir.join("05_library_artists_az_light_1280x820.png"))
+            .expect("save artists A-Z light PNG");
+    }
+    ui.on_mouse_up(az_x, az_l_y);
+    // Move pointer away from right-edge A-Z strip so resting shots show unhovered index cleanly
+    ui.on_mouse_move(10.0, 10.0);
+    ui.scroll_y = 0.0;
+    ui.scroll_target_y = 0.0;
+    ui.settings.theme_mode = AppThemeMode::Dark;
+    for _ in 0..85 {
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+    }
+    assert_eq!(ui.alpha_index.indicator_alpha, 0.0, "letter pill must fade out completely after release");
+    assert!(
+        !ui.alpha_index.is_animating(false),
+        "alpha index must settle to 0% idle CPU after release"
+    );
+    if let Some(ref dir) = proof_dir {
+        renderer
+            .save_backbuffer_to_png(&dir.join("06_library_artists_az_dark_1280x820.png"))
+            .expect("save artists A-Z dark PNG");
+    }
+
+    // 2b. Library Albums (Light & Dark)
+    ui.navigate_to(PageRoute::LibAlbums);
+    ui.route_trans = 1.0;
+    ui.settings.theme_mode = AppThemeMode::Light;
+    for _ in 0..30 {
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+    }
+    assert!(ui.alpha_index.visible);
+    if let Some(ref dir) = proof_dir {
+        renderer
+            .save_backbuffer_to_png(&dir.join("07_library_albums_az_light_1280x820.png"))
+            .expect("save albums A-Z light PNG");
+    }
+    ui.settings.theme_mode = AppThemeMode::Dark;
+    for _ in 0..6 {
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+    }
+    if let Some(ref dir) = proof_dir {
+        renderer
+            .save_backbuffer_to_png(&dir.join("08_library_albums_az_dark_1280x820.png"))
+            .expect("save albums A-Z dark PNG");
+    }
+
+    // 2c. Library Songs (Light & Dark) + verify PlayTrackList hit region preserves exact original track index!
+    ui.navigate_to(PageRoute::LibSongs);
+    ui.route_trans = 1.0;
+    ui.settings.theme_mode = AppThemeMode::Light;
+    for _ in 0..30 {
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+    }
+    assert!(ui.alpha_index.visible);
+    let anheqiao_orig_idx = ui
+        .lib_songs
+        .iter()
+        .position(|t| t.name == "安和桥")
+        .expect("安和桥 present");
+    assert!(
+        ui.hit_regions.iter().any(|hr| matches!(
+            hr.action,
+            UiAction::PlayTrackList {
+                source: TrackListSource::LibrarySongs,
+                index,
+            } if index == anheqiao_orig_idx
+        )),
+        "grouped LibSongs hit region must preserve authoritative original track index {anheqiao_orig_idx}"
+    );
+    if let Some(ref dir) = proof_dir {
+        renderer
+            .save_backbuffer_to_png(&dir.join("09_library_songs_az_light_1280x820.png"))
+            .expect("save songs A-Z light PNG");
+    }
+    ui.settings.theme_mode = AppThemeMode::Dark;
+    for _ in 0..6 {
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+    }
+    if let Some(ref dir) = proof_dir {
+        renderer
+            .save_backbuffer_to_png(&dir.join("10_library_songs_az_dark_1280x820.png"))
+            .expect("save songs A-Z dark PNG");
+    }
+
+    // 2d. Compact-height viewport (`1280x520`) proving `A • C • ... • Z #` bullet auto-compression!
+    renderer.resize(1280, 520, 1.0);
+    ui.navigate_to(PageRoute::LibArtists);
+    ui.route_trans = 1.0;
+    ui.settings.theme_mode = AppThemeMode::Light;
+    for _ in 0..30 {
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+    }
+    let compact_slots = build_alpha_strip_slots(ui.alpha_index.strip_rect.h);
+    assert!(compact_slots.iter().any(|s| s.is_dot), "compact viewport must render bullet compression");
+    if let Some(ref dir) = proof_dir {
+        renderer
+            .save_backbuffer_to_png(&dir.join("11_library_artists_compact_dots_light_1280x520.png"))
+            .expect("save compact dots artists PNG");
+    }
+
+    // Verify 0% idle CPU after settling with no hover/drag/scroll activity
+    for _ in 0..160 {
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+    }
+    assert!(
+        !ui.page_scrollbar.is_animating(false)
+            && !ui.alpha_index.is_animating(false)
+            && !ui.detail_load_fx.is_animating(false, false, false),
+        "all new animations must settle to 0% idle CPU"
+    );
+
+    assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+
+    Theme::set_light_mode(prev_light);
+    drop(renderer);
+    destroy_offscreen_test_window(hwnd, com_init);
+}

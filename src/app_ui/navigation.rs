@@ -1473,6 +1473,7 @@ impl AppUi {
             .as_ref()
             .map_or(true, |d| d.id != id || d.kind != kind)
         {
+            self.detail_load_fx.reset();
             self.artist_release_tab = 0;
             self.detail_creator = None;
             self.detail_extra_tags.clear();
@@ -2494,6 +2495,9 @@ impl AppUi {
         }
         self.route_trans = if self.settings.reduce_motion { 1.0 } else { 0.0 };
         self.route_trans_dir = 1.0;
+        self.page_scrollbar.reset_for_route(self.scroll_y);
+        self.alpha_index.reset_for_route();
+        self.detail_load_fx.reset();
         self.show_lyrics_overlay = false;
         self.show_queue_popover = false;
         self.show_more_popover = false;

@@ -1584,9 +1584,19 @@ impl AppUi {
                                     }
                                 }
                                 if is_current {
+                                    let had_tracks = !data.tracks.is_empty();
                                     self.detail_loading = false;
                                     self.apply_detail_extra_meta(extra_meta);
                                     self.apply_loaded_container_detail(data);
+                                    let has_tracks_now = had_tracks
+                                        || self
+                                            .detail_data
+                                            .as_ref()
+                                            .is_some_and(|d| !d.tracks.is_empty());
+                                    self.detail_load_fx.on_loading_finished(
+                                        has_tracks_now,
+                                        self.settings.reduce_motion,
+                                    );
                                 } else if data.kind.contains("playlist") {
                                     self.playlist_cache
                                         .upsert_detail(&data, current_unix_sec());
@@ -1597,6 +1607,8 @@ impl AppUi {
                         Err(e) => {
                             if is_current {
                                 self.detail_loading = false;
+                                self.detail_load_fx
+                                    .on_loading_finished(false, self.settings.reduce_motion);
                                 if self.detail_data.is_none() {
                                     self.set_banner(e, true);
                                 }

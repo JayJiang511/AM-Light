@@ -182,6 +182,8 @@ impl AppUi {
                 return;
             }
             self.scroll_target_y = (self.scroll_target_y - px).clamp(0.0, self.max_scroll_y);
+            self.page_scrollbar
+                .note_scroll_activity(self.settings.reduce_motion);
             if self.settings.reduce_motion {
                 self.scroll_y = self.scroll_target_y;
             }
@@ -754,7 +756,7 @@ impl AppUi {
         self.mouse_pos = (x, y);
         if self.mouse_down && self.active_drag.is_some() {
             self.note_user_interaction();
-            self.apply_drag_at(x, false);
+            self.apply_drag_at_xy(x, y, false);
             return true;
         }
         if self.comments_modal.open {
@@ -802,9 +804,28 @@ impl AppUi {
             || self.transfer_modal.is_some()
             || self.update_modal.is_some()
             || self.whats_new_modal.is_some();
+        let was_in_sb = prev.0 >= 0.0
+            && prev.1 >= 0.0
+            && self.page_scrollbar.last_hit_rect.w > 0.0
+            && self.page_scrollbar.last_hit_rect.contains(prev.0, prev.1);
+        let now_in_sb = x >= 0.0
+            && y >= 0.0
+            && self.page_scrollbar.last_hit_rect.w > 0.0
+            && self.page_scrollbar.last_hit_rect.contains(x, y);
+        let was_in_az = prev.0 >= 0.0
+            && prev.1 >= 0.0
+            && self.alpha_index.hit_rect.w > 0.0
+            && self.alpha_index.hit_rect.contains(prev.0, prev.1);
+        let now_in_az = x >= 0.0
+            && y >= 0.0
+            && self.alpha_index.hit_rect.w > 0.0
+            && self.alpha_index.hit_rect.contains(x, y);
         over_now
             || changed_over
             || tb_changed
+            || was_in_sb != now_in_sb
+            || was_in_az != now_in_az
+            || now_in_az
             || near_glass_overlay
             || (moved && !self.hover_alphas.is_empty())
             || !self.top_bar_guard_spring.is_settled_norm()
@@ -899,6 +920,21 @@ impl AppUi {
                 UiAction::ScrubPopoverVolume(bar_r) => {
                     self.active_drag = Some(ActiveDrag::PopoverVolume(bar_r));
                     self.apply_drag_at(x, false);
+                    return true;
+                }
+                UiAction::ScrubPageScrollbar { track, thumb } => {
+                    let grab_offset_y = compute_scrollbar_grab_offset(thumb, y);
+                    self.active_drag = Some(ActiveDrag::PageScrollbar {
+                        track,
+                        thumb_h: thumb.h,
+                        grab_offset_y,
+                    });
+                    self.apply_drag_at_xy(x, y, false);
+                    return true;
+                }
+                UiAction::ScrubAlphaIndex(strip_r) => {
+                    self.active_drag = Some(ActiveDrag::AlphaIndexScrub(strip_r));
+                    self.apply_drag_at_xy(x, y, false);
                     return true;
                 }
                 UiAction::ScrubBinauralWidth(bar_r) => {
@@ -1067,7 +1103,7 @@ impl AppUi {
         self.mouse_down = false;
 
         if self.active_drag.is_some() {
-            self.apply_drag_at(x, true);
+            self.apply_drag_at_xy(x, y, true);
             self.active_drag = None;
             return true;
         }
@@ -1240,6 +1276,10 @@ impl AppUi {
     }
 
     pub(in crate::app_ui) fn apply_drag_at(&mut self, x: f32, commit: bool) {
+        self.apply_drag_at_xy(x, self.mouse_pos.1, commit);
+    }
+
+    pub(in crate::app_ui) fn apply_drag_at_xy(&mut self, x: f32, y: f32, commit: bool) {
         let Some(drag) = self.active_drag else {
             return;
         };
@@ -1434,6 +1474,27 @@ impl AppUi {
                 if commit && self.wake_hwnd != 0 {
                     self.save_settings();
                 }
+            }
+            ActiveDrag::PageScrollbar {
+                track,
+                thumb_h,
+                grab_offset_y,
+            } => {
+                let target = scrub_scroll_y_from_pointer(
+                    track,
+                    thumb_h,
+                    grab_offset_y,
+                    y,
+                    self.max_scroll_y,
+                );
+                self.scroll_y = target;
+                self.scroll_target_y = target;
+                self.scroll_vel_y = 0.0;
+                self.page_scrollbar
+                    .note_scroll_activity(self.settings.reduce_motion);
+            }
+            ActiveDrag::AlphaIndexScrub(strip_rect) => {
+                self.apply_alpha_index_scrub(strip_rect, y);
             }
             ActiveDrag::SearchTextSelect => {
                 let idx = self.search_hit_test_x(x);

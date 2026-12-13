@@ -485,6 +485,24 @@ impl AppUi {
                 let ratio = ((self.mouse_pos.0 - bar.x) / bar.w.max(1.0)).clamp(0.0, 1.0) as f64;
                 self.execute_action(UiAction::SetVolumeRatio(ratio));
             }
+            UiAction::ScrubPageScrollbar { track, thumb } => {
+                let grab = compute_scrollbar_grab_offset(thumb, self.mouse_pos.1);
+                let target = scrub_scroll_y_from_pointer(
+                    track,
+                    thumb.h,
+                    grab,
+                    self.mouse_pos.1,
+                    self.max_scroll_y,
+                );
+                self.scroll_y = target;
+                self.scroll_target_y = target;
+                self.scroll_vel_y = 0.0;
+                self.page_scrollbar
+                    .note_scroll_activity(self.settings.reduce_motion);
+            }
+            UiAction::ScrubAlphaIndex(strip_rect) => {
+                self.apply_alpha_index_scrub(strip_rect, self.mouse_pos.1);
+            }
             UiAction::ScrubBinauralWidth(bar) => {
                 let t = ((self.mouse_pos.0 - bar.x) / bar.w.max(1.0)).clamp(0.0, 1.0);
                 self.execute_action(UiAction::AdjustBinauralWidth(0.60 + t * 1.00));

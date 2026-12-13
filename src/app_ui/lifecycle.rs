@@ -173,6 +173,9 @@ impl AppUi {
             scroll_target_y: 0.0,
             scroll_vel_y: 0.0,
             max_scroll_y: 0.0,
+            page_scrollbar: PageScrollbarState::default(),
+            alpha_index: AlphaIndexState::default(),
+            detail_load_fx: DetailLoadTransition::default(),
             sidebar_scroll_y: 0.0,
             sidebar_scroll_target_y: 0.0,
             sidebar_scroll_vel_y: 0.0,
@@ -2518,6 +2521,8 @@ impl AppUi {
         self.is_window_focused.hash(&mut h);
         self.scroll_y.to_bits().hash(&mut h);
         self.sidebar_scroll_y.to_bits().hash(&mut h);
+        ((self.page_scrollbar.activity_t.clamp(0.0, 1.0) * 255.0).round() as u32).hash(&mut h);
+        ((self.page_scrollbar.hover_t.clamp(0.0, 1.0) * 255.0).round() as u32).hash(&mut h);
         sb_layout_w.to_bits().hash(&mut h);
         ((tb_guard_a.clamp(0.0, 1.0) * 255.0).round() as u32).hash(&mut h);
         self.mouse_pos.0.to_bits().hash(&mut h);
@@ -4270,6 +4275,17 @@ impl AppUi {
         if self.playback_loading
             || self.active_drag.is_some()
             || self.playlist_diff_anim.is_some()
+            || self.detail_load_fx.is_animating(
+                matches!(self.route, PageRoute::ContainerDetail { .. }),
+                self.detail_loading,
+                self.settings.reduce_motion,
+            )
+            || self
+                .page_scrollbar
+                .is_animating(matches!(self.active_drag, Some(ActiveDrag::PageScrollbar { .. })))
+            || self
+                .alpha_index
+                .is_animating(matches!(self.active_drag, Some(ActiveDrag::AlphaIndexScrub(_))))
             || self.window_transition.is_active()
             || self.win_max_trans < 0.998
             || self.cover_launch_anim.is_some()
@@ -4510,6 +4526,17 @@ impl AppUi {
         }
         if self.playback_loading
             || self.playlist_diff_anim.is_some()
+            || self.detail_load_fx.is_animating(
+                matches!(self.route, PageRoute::ContainerDetail { .. }),
+                self.detail_loading,
+                self.settings.reduce_motion,
+            )
+            || self
+                .page_scrollbar
+                .is_animating(matches!(self.active_drag, Some(ActiveDrag::PageScrollbar { .. })))
+            || self
+                .alpha_index
+                .is_animating(matches!(self.active_drag, Some(ActiveDrag::AlphaIndexScrub(_))))
             || self.am_sync_running
             || self.update_modal.as_ref().is_some_and(|m| m.downloading)
         {

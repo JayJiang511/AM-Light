@@ -186,6 +186,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Instant;
 
 mod actions;
+mod alpha_index;
 mod comments_modal;
 mod context_menu;
 mod fetch;
@@ -202,14 +203,22 @@ mod page_settings;
 mod playback_and_sync;
 mod render_loop;
 mod runtime_ctx;
+mod scrollbar;
 mod settings_model;
 pub mod settings_nav;
 mod settings_widgets;
 mod sidebar;
 mod types;
 
+pub use alpha_index::*;
 pub use comments_modal::{CommentsModalAction, CommentsModalState};
 pub use helpers::*;
+pub use page_detail::{
+    draw_detail_loading_dots, eval_detail_loading_dots, eval_detail_track_row_reveal,
+    DetailLoadTransition, DETAIL_LOADER_EXIT_DURATION_SEC, DETAIL_TRACKS_REVEAL_DURATION_SEC,
+    DETAIL_TRACK_MAX_STAGGER_SLOTS, DETAIL_TRACK_ROW_FADE_SEC, DETAIL_TRACK_ROW_STAGGER_SEC,
+};
+pub use scrollbar::*;
 pub use settings_model::*;
 pub use types::*;
 
@@ -231,6 +240,9 @@ pub struct AppUi {
     pub scroll_target_y: f32,
     pub scroll_vel_y: f32,
     pub max_scroll_y: f32,
+    pub page_scrollbar: PageScrollbarState,
+    pub alpha_index: AlphaIndexState,
+    pub detail_load_fx: DetailLoadTransition,
     pub sidebar_scroll_y: f32,
     pub sidebar_scroll_target_y: f32,
     pub sidebar_scroll_vel_y: f32,

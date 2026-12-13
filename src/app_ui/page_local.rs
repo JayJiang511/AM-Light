@@ -1324,10 +1324,12 @@ impl AppUi {
             && self.settings.user_token.is_empty()
             && songs.is_empty()
         {
+            self.alpha_index.visible = false;
             return self.draw_connect_account_prompt(r, x0, y, w);
         }
 
         if songs.is_empty() {
+            self.alpha_index.visible = false;
             if self.is_showing_loading_skeleton() || self.local_scanning {
                 return self.draw_skeleton_track_rows(r, x0, y, w, 10);
             }
@@ -1355,7 +1357,7 @@ impl AppUi {
             return y + 80.0;
         }
 
-        self.draw_tracklist_rows(r, x0, y, w, &songs, TrackListSource::LibrarySongs)
+        self.draw_alpha_grouped_songs_body(r, x0, y, w, &songs, 48.0)
     }
 
     pub(in crate::app_ui) fn draw_local_music_page(

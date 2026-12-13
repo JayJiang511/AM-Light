@@ -790,6 +790,46 @@ impl AppUi {
         }
         self.step_popover_and_modal_scrolls(dt);
         self.step_local_ui_animations(dt);
+        {
+            let sb_drag = matches!(self.active_drag, Some(ActiveDrag::PageScrollbar { .. }));
+            let sb_hov = !self.show_lyrics_overlay
+                && !self.minimal_mode
+                && self.page_scrollbar.last_hit_rect.w > 0.0
+                && self
+                    .page_scrollbar
+                    .last_hit_rect
+                    .contains(self.mouse_pos.0, self.mouse_pos.1);
+            let sb_max = if route_supports_page_scrollbar(&self.route, self.albums_cover_flow) {
+                self.max_scroll_y
+            } else {
+                0.0
+            };
+            self.page_scrollbar.step(
+                dt,
+                self.scroll_y,
+                self.scroll_vel_y,
+                sb_max,
+                sb_hov,
+                sb_drag,
+                self.settings.reduce_motion,
+            );
+            let alpha_drag = matches!(self.active_drag, Some(ActiveDrag::AlphaIndexScrub(_)));
+            self.alpha_index
+                .step(dt, alpha_drag, self.settings.reduce_motion);
+            let on_detail = matches!(self.route, PageRoute::ContainerDetail { .. });
+            let detail_has_tracks = self.detail_data.as_ref().is_some_and(|d| {
+                !d.tracks.is_empty()
+                    || (self.settings.playback_backend.is_apple_music()
+                        && self.pending_sync_count_for_playlist(&d.id) > 0)
+            });
+            self.detail_load_fx.step(
+                dt,
+                on_detail,
+                self.detail_loading,
+                detail_has_tracks,
+                self.settings.reduce_motion,
+            );
+        }
 
         // Latch lyrics cover clarity once if an active track is already loaded before a track-change event.
         if self.latched_lyrics_clarity_track_key.is_empty() {
@@ -1790,6 +1830,8 @@ impl AppUi {
             TOP_BAR_GUARD_H
         };
         clip_hit_regions_below_topbar(&mut self.hit_regions, top_clip);
+        self.draw_alpha_index_overlay(r, content_area);
+        self.draw_page_scrollbar_overlay(r, content_area);
 
         // Full-window Retracting Album-Color Velvet Sheet on NavigateBack (shrinks from 0..win_w
         // seamlessly across the sidebar boundary back into the origin card while sidebar UI stays on top!)

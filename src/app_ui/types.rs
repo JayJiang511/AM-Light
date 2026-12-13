@@ -833,6 +833,12 @@ pub enum ActiveDrag {
     LiquidGlassTintAlpha(RectF),
     DesktopLyricsOpacity(RectF),
     DesktopLyricsGlowIntensity(RectF),
+    PageScrollbar {
+        track: RectF,
+        thumb_h: f32,
+        grab_offset_y: f32,
+    },
+    AlphaIndexScrub(RectF),
     SearchTextSelect,
 }
 
@@ -1038,6 +1044,11 @@ pub enum UiAction {
     SetVolumeRatio(f64),
     ScrubMiniPlayerSeek(RectF),
     ScrubPopoverVolume(RectF),
+    ScrubPageScrollbar {
+        track: RectF,
+        thumb: RectF,
+    },
+    ScrubAlphaIndex(RectF),
     ToggleShuffleMode,
     ToggleRepeatMode,
     ToggleLyricsOverlay,
