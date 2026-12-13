@@ -2562,6 +2562,7 @@ impl AppUi {
         self.settings.hidden_sidebar_keys.hash(&mut h);
         self.settings.liquid_glass_enabled.hash(&mut h);
         self.surface_style().as_u8().hash(&mut h);
+        (self.settings.frosted_glass_opacity * 100.0).round().to_bits().hash(&mut h);
         self.settings.liquid_glass_style.as_u8().hash(&mut h);
         (self.settings.liquid_glass_refraction * 100.0).round().to_bits().hash(&mut h);
         (self.settings.liquid_glass_dispersion * 100.0).round().to_bits().hash(&mut h);
@@ -2955,6 +2956,7 @@ impl AppUi {
             PageRoute::Settings => {
                 self.settings.liquid_glass_enabled.hash(&mut ch);
                 self.surface_style().as_u8().hash(&mut ch);
+                (self.settings.frosted_glass_opacity * 100.0).round().to_bits().hash(&mut ch);
                 self.settings.liquid_glass_style.as_u8().hash(&mut ch);
                 (self.settings.liquid_glass_refraction * 100.0).round().to_bits().hash(&mut ch);
                 (self.settings.liquid_glass_dispersion * 100.0).round().to_bits().hash(&mut ch);

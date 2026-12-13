@@ -127,7 +127,7 @@ impl AppUi {
     /// Draws ONLY the docked sidebar base backdrop surface (no right hairline yet) so it can sit
     /// cleanly at Z=0 beneath a full-window expanding/retracting album-color sheet.
     pub(in crate::app_ui) fn draw_docked_sidebar_backdrop_surface(&self, r: &mut D2DRenderer, sb: RectF) {
-        if !self.glass_off() {
+        if self.surface_style().uses_live_backdrop() {
             let p0 = self.lyrics_view.smooth_palette[0];
             let p1 = self.lyrics_view.smooth_palette[1];
             let sb_base = self.sidebar_frosted_base_tint();
@@ -376,6 +376,8 @@ impl AppUi {
         r.width_px.hash(&mut h);
         r.height_px.hash(&mut h);
         is_light.hash(&mut h);
+        self.surface_style().as_u8().hash(&mut h);
+        (self.settings.frosted_glass_opacity * 100.0).round().to_bits().hash(&mut h);
         self.settings.visual_render_tier.as_u8().hash(&mut h);
         backend_to_u8(self.settings.playback_backend).hash(&mut h);
         self.custom_bg_config().fingerprint().hash(&mut h);

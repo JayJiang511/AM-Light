@@ -3913,13 +3913,14 @@ fn test_liquid_glass_rework_v2_ruthless_visual_and_pixel_qa() {
         let far_t100 = avg_rgb(&buf_t100_crimson, 1400, 1180, 680, 1360, 780);
         let center_t100_crimson = avg_rgb(&buf_t100_crimson, 1400, 960, 120, 1340, 260);
         let sb_rgb_after = avg_rgb(&buf_t100_crimson, 1400, 40, 620, 180, 760);
-        // Also verify ZERO ghost title text leaks above/outside expanding sheet at t=0.10 (x=540..780, y=80..140)
+        // Verify the expanding backdrop sits strictly BELOW Detail hero text (never clipping/obscuring
+        // hero title text at (540..780, 80..140) while the partial crimson sheet expands at t=0.10!)
         let top_outside_t10 = avg_rgb(&buf_t10, 1400, 540, 80, 780, 140);
         let top_outside_luma =
             0.2126 * top_outside_t10.0 + 0.7152 * top_outside_t10.1 + 0.0722 * top_outside_t10.2;
         assert!(
-            top_outside_luma < 24.0,
-            "Detail header text must stay strictly clipped inside expanding sheet at t=0.10 (top_outside_luma={top_outside_luma:.1})"
+            top_outside_luma > 20.0 && far_t10.0 < 20.0,
+            "Detail header text must stay unclipped above the bottom-Z expanding backdrop at t=0.10 (top_outside_luma={top_outside_luma:.1}, far_t10={far_t10:?})"
         );
 
         // NavigateBack -> smooth retracting album-color sheet!

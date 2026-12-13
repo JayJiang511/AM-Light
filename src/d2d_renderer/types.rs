@@ -3,9 +3,14 @@ use super::*;
 /// Unified 3-way visual surface material for floating controls, pills, sidebars, and popovers.
 /// - [`Self::LiquidGlass`]: optical D3D11 HLSL refraction & chromatic dispersion shader.
 /// - [`Self::FrostedGlass`]: shared half-res Gaussian-blurred frosted glass backdrop (zero heavy
-///   refraction/dispersion), crisp dark outer rim border, and directional hover border highlight.
+///   refraction/dispersion, zero shadows), user-adjustable opacity, crisp dark outer rim border,
+///   and uniform non-directional hover highlight.
 /// - [`Self::Solid`]: opaque solid fill with identical crisp outer rim and hover border highlight,
 ///   zero backdrop capture, and zero Gaussian blur.
+pub const DEFAULT_FROSTED_GLASS_OPACITY: f32 = 0.62;
+pub const MIN_FROSTED_GLASS_OPACITY: f32 = 0.15;
+pub const MAX_FROSTED_GLASS_OPACITY: f32 = 0.95;
+
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize,
 )]

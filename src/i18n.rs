@@ -3973,6 +3973,12 @@ static EXACT_TABLE: Lazy<HashMap<&'static str, [&'static str; 4]>> = Lazy::new(|
         // Surface style (3-way), 4-slot custom theme & solid/gradient background
         ("表面材质", ["表面材質", "Surface Style", "サーフェス質感", "표면 스타일"]),
         ("毛玻璃", ["毛玻璃", "Frosted Glass", "すりガラス", "프로스트 글래스"]),
+        ("毛玻璃不透明度", [
+            "毛玻璃不透明度",
+            "Frosted Glass Opacity",
+            "すりガラスの不透明度",
+            "프로스트 글래스 불투명도"
+        ]),
         ("主题预设", ["主題預設", "Theme Presets", "テーマプリセット", "테마 프리셋"]),
         ("重置主题", ["重設主題", "Reset Theme", "テーマをリセット", "테마 초기화"]),
         ("深海蓝", ["深海藍", "Ocean", "オーシャン", "오션 블루"]),

@@ -3,7 +3,11 @@ use super::*;
 impl D2DRenderer {
     /// Light Mode ambient elevation for buttons, pills, popovers and cards: slate-tinted,
     /// Gaussian-diffused (`Theme::LIGHT_SHADOW_*`), peak alpha clamped to `0.04..=0.09`.
+    /// Strictly suppressed when `UiSurfaceStyle::FrostedGlass` is active.
     pub fn draw_light_ambient_shadow(&self, r: RectF, rad: f32, hover_t: f32, press_t: f32, scale: f32) {
+        if self.surface_style == UiSurfaceStyle::FrostedGlass {
+            return;
+        }
         let s = if scale.is_finite() { scale.clamp(0.0, 1.5) } else { 1.0 };
         if s <= 0.01 {
             return;
@@ -48,8 +52,20 @@ impl D2DRenderer {
         }
     }
 
-    /// Draws the smooth directional cursor-tracking hover border gradient highlight for a floating
-    /// `FrostedGlass` or `Solid` container surface (e.g. MiniPlayer capsule). No-op in `LiquidGlass`.
+    /// Resolves calibrated frosted glass fill alpha strictly monotonically from
+    /// `self.frosted_glass_opacity` (`0.15..=0.95`, default `0.62`).
+    #[inline]
+    pub(in crate::d2d_renderer) fn frosted_fill_alpha(&self, role_scale: f32, hover_lift: f32) -> f32 {
+        let base = self
+            .frosted_glass_opacity
+            .clamp(MIN_FROSTED_GLASS_OPACITY, MAX_FROSTED_GLASS_OPACITY);
+        (base * role_scale + hover_lift).clamp(0.10, 0.97)
+    }
+
+    /// Draws the hover border highlight for a floating `FrostedGlass` or `Solid` container
+    /// surface (e.g. MiniPlayer capsule). No-op in `LiquidGlass`.
+    /// `FrostedGlass` uses a strictly non-directional, cursor-independent uniform highlight;
+    /// `Solid` retains its directional gradient highlight.
     pub fn draw_surface_hover_border_highlight(
         &self,
         rect: RectF,
@@ -64,7 +80,11 @@ impl D2DRenderer {
         let (_scale, hover_t, press_t, caustic_pt) =
             self.sample_glass_anim(rect, hovered, pressed, mouse_pos);
         let rad = radius.min(rect.w * 0.5).min(rect.h * 0.5).max(0.0);
-        self.draw_hover_border_gradient_highlight(rect, rad, hover_t, press_t, caustic_pt);
+        if self.surface_style == UiSurfaceStyle::FrostedGlass {
+            self.draw_uniform_frosted_hover_highlight(rect, rad, hover_t, press_t, true);
+        } else {
+            self.draw_hover_border_gradient_highlight(rect, rad, hover_t, press_t, caustic_pt);
+        }
     }
 
     /// Applies the user Liquid Glass tint to neutral (Regular/Subtle) D2D glass fills only.
@@ -215,12 +235,16 @@ impl D2DRenderer {
                         } else {
                             t
                         };
-                        col.with_alpha(if is_frosted { 0.86 } else { 1.0 })
+                        col.with_alpha(if is_frosted {
+                            (0.62 + self.frosted_glass_opacity * 0.36).clamp(0.66, 0.96)
+                        } else {
+                            1.0
+                        })
                     }
                     GlassBtnVariant::Regular => {
                         let base = elevated.lerp(tertiary, if is_down { 0.72 } else { 0.18 - 0.12 * hover_t });
                         base.with_alpha(if is_frosted {
-                            (0.64 + hover_t * 0.10).clamp(0.58, 0.80)
+                            self.frosted_fill_alpha(1.0, hover_t * 0.08)
                         } else {
                             1.0
                         })
@@ -228,7 +252,7 @@ impl D2DRenderer {
                     GlassBtnVariant::Subtle => {
                         let base = elevated.lerp(tertiary, if is_down { 0.85 } else { 0.36 - 0.14 * hover_t });
                         base.with_alpha(if is_frosted {
-                            (0.52 + hover_t * 0.12).clamp(0.46, 0.72)
+                            self.frosted_fill_alpha(0.84, hover_t * 0.10)
                         } else {
                             1.0
                         })
@@ -257,7 +281,11 @@ impl D2DRenderer {
                         } else {
                             t
                         };
-                        col.with_alpha(if is_frosted { 0.82 } else { 1.0 })
+                        col.with_alpha(if is_frosted {
+                            (0.58 + self.frosted_glass_opacity * 0.38).clamp(0.62, 0.95)
+                        } else {
+                            1.0
+                        })
                     }
                     GlassBtnVariant::Regular => {
                         let base = if is_down {
@@ -266,7 +294,7 @@ impl D2DRenderer {
                             tertiary.lerp(Color::rgb(255, 255, 255), 0.04 * hover_t)
                         };
                         base.with_alpha(if is_frosted {
-                            (0.56 + hover_t * 0.08).clamp(0.48, 0.72)
+                            self.frosted_fill_alpha(0.94, hover_t * 0.07)
                         } else {
                             1.0
                         })
@@ -278,7 +306,7 @@ impl D2DRenderer {
                             elevated.lerp(tertiary, 0.48 + 0.22 * hover_t)
                         };
                         base.with_alpha(if is_frosted {
-                            (0.46 + hover_t * 0.10).clamp(0.40, 0.64)
+                            self.frosted_fill_alpha(0.78, hover_t * 0.09)
                         } else {
                             1.0
                         })
@@ -290,7 +318,7 @@ impl D2DRenderer {
             } else {
                 fill
             };
-            if draw_shadow {
+            if draw_shadow && !is_frosted {
                 if self.light_mode {
                     self.draw_light_ambient_shadow(
                         r,
@@ -325,8 +353,12 @@ impl D2DRenderer {
             }
             // Crisp dark outer perimeter rim border (`rgba(0,0,0,0.42)` Dark / `rgba(15,23,42,0.22)` Light)
             self.stroke_rounded_rect(r, rad, self.frosted_outer_rim_color(op), 1.1);
-            // Smooth directional cursor-tracking hover border gradient highlight (0 COM allocs!)
-            self.draw_hover_border_gradient_highlight(r, rad, hover_t * op, press_t * op, caustic_pt);
+            // FrostedGlass uses strictly non-directional uniform hover highlight; Solid keeps gradient rim.
+            if is_frosted {
+                self.draw_uniform_frosted_hover_highlight(r, rad, hover_t * op, press_t * op, false);
+            } else {
+                self.draw_hover_border_gradient_highlight(r, rad, hover_t * op, press_t * op, caustic_pt);
+            }
         } else {
             // 1. Exterior-only contact + ambient shadow (hardware DrawRoundedRectangle, 0 COM allocs)
             if draw_shadow && self.light_mode {
@@ -503,7 +535,7 @@ impl D2DRenderer {
         let mut anim_sample = None;
         if style == UiSurfaceStyle::FrostedGlass && rect.w > 2.0 && rect.h > 2.0 {
             let anim = self.sample_glass_anim(rect, hovered, pressed, mouse_pos);
-            let (scale, hover_t, press_t, caustic_pt) = anim;
+            let (scale, hover_t, press_t, _caustic_pt) = anim;
             anim_sample = Some(anim);
             let dx = rect.w * (scale - 1.0) * 0.5;
             let dy = rect.h * (scale - 1.0) * 0.5;
@@ -523,31 +555,41 @@ impl D2DRenderer {
                 let tint = if self.light_mode {
                     match variant {
                         GlassBtnVariant::ProminentLight => Color::rgba(29, 29, 31, 0.94),
-                        GlassBtnVariant::Tinted(t) => t.with_alpha(0.84),
-                        GlassBtnVariant::Regular => elevated.with_alpha(
-                            if is_down { 0.72 } else { (0.58 + hover_t * 0.10).clamp(0.50, 0.72) },
+                        GlassBtnVariant::Tinted(t) => t.with_alpha(
+                            (0.62 + self.frosted_glass_opacity * 0.36).clamp(0.66, 0.96),
                         ),
-                        GlassBtnVariant::Subtle => elevated.with_alpha(
-                            if is_down { 0.64 } else { (0.46 + hover_t * 0.12).clamp(0.40, 0.64) },
-                        ),
+                        GlassBtnVariant::Regular => elevated.with_alpha(if is_down {
+                            self.frosted_fill_alpha(1.06, 0.0)
+                        } else {
+                            self.frosted_fill_alpha(0.96, hover_t * 0.08)
+                        }),
+                        GlassBtnVariant::Subtle => elevated.with_alpha(if is_down {
+                            self.frosted_fill_alpha(0.92, 0.0)
+                        } else {
+                            self.frosted_fill_alpha(0.80, hover_t * 0.09)
+                        }),
                     }
                 } else {
                     match variant {
                         GlassBtnVariant::ProminentLight => Color::rgba(246, 247, 250, 0.94),
-                        GlassBtnVariant::Tinted(t) => t.with_alpha(0.82),
+                        GlassBtnVariant::Tinted(t) => t.with_alpha(
+                            (0.58 + self.frosted_glass_opacity * 0.38).clamp(0.62, 0.95),
+                        ),
                         GlassBtnVariant::Regular => elevated.lerp(tertiary, 0.35).with_alpha(
-                            if is_down { 0.68 } else { (0.52 + hover_t * 0.08).clamp(0.46, 0.66) },
+                            if is_down {
+                                self.frosted_fill_alpha(1.02, 0.0)
+                            } else {
+                                self.frosted_fill_alpha(0.90, hover_t * 0.07)
+                            },
                         ),
                         GlassBtnVariant::Subtle => elevated.lerp(tertiary, 0.45).with_alpha(
-                            if is_down { 0.58 } else { (0.42 + hover_t * 0.10).clamp(0.36, 0.58) },
+                            if is_down {
+                                self.frosted_fill_alpha(0.88, 0.0)
+                            } else {
+                                self.frosted_fill_alpha(0.74, hover_t * 0.08)
+                            },
                         ),
                     }
-                };
-                let sh_s = self.glass_shadow_scale.clamp(0.0, 1.2);
-                let (sh_close, sh_far, sh_dy) = if self.light_mode {
-                    (0.025 * sh_s, 0.040 * sh_s, (1.4 + hover_t * 0.5) * sh_s)
-                } else {
-                    ((0.14 + hover_t * 0.05) * sh_s, (0.06 + hover_t * 0.03) * sh_s, (1.5 + hover_t * 0.6) * sh_s)
                 };
                 let params = GlassSurfaceParams {
                     rect_px: RectF::new(r_sc.x * s, r_sc.y * s, (r_sc.w * s).max(2.0), (r_sc.h * s).max(2.0)),
@@ -559,11 +601,11 @@ impl D2DRenderer {
                     refraction_blend: 0.0,
                     hover_t,
                     press_t,
-                    caustic_px: (caustic_pt.0 * s, caustic_pt.1 * s),
+                    caustic_px: (r_sc.center_x() * s, r_sc.center_y() * s),
                     caustic_strength: 0.0,
-                    shadow_close_a: sh_close,
-                    shadow_far_a: sh_far,
-                    shadow_dy_dip: sh_dy,
+                    shadow_close_a: 0.0,
+                    shadow_far_a: 0.0,
+                    shadow_dy_dip: 0.0,
                     is_button: true,
                     is_prominent_light: matches!(variant, GlassBtnVariant::ProminentLight),
                     solid_bg: None,
@@ -580,9 +622,6 @@ impl D2DRenderer {
                     frosted_only: true,
                 };
                 if self.try_draw_gpu_liquid_glass_surface(params, 1.0) {
-                    if !matches!(variant, GlassBtnVariant::ProminentLight) {
-                        self.record_live_glass_rect(r_sc);
-                    }
                     return;
                 }
             }
@@ -608,31 +647,6 @@ impl D2DRenderer {
                 }
             }
             used_live_backdrop = self.draw_frosted_backdrop_only(r_unscaled, rad_unscaled, 1.0);
-            if used_live_backdrop {
-                if self.light_mode {
-                    self.draw_light_ambient_shadow(
-                        r_unscaled,
-                        rad_unscaled,
-                        hover_t * 0.5,
-                        press_t,
-                        self.glass_shadow_scale * 0.72,
-                    );
-                } else {
-                    let sh_s = self.glass_shadow_scale.clamp(0.0, 1.2);
-                    if sh_s > 0.01 {
-                        self.draw_exterior_glass_shadow(
-                            r_unscaled,
-                            rad_unscaled,
-                            (0.14 + hover_t * 0.05) * sh_s,
-                            (0.06 + hover_t * 0.03) * sh_s,
-                            1.5 + hover_t * 0.6,
-                        );
-                    }
-                }
-                if !matches!(variant, GlassBtnVariant::ProminentLight) {
-                    self.record_live_glass_rect(r_unscaled);
-                }
-            }
             if use_xf {
                 unsafe {
                     self.dc.SetTransform(&prev_xf);
@@ -3667,18 +3681,11 @@ impl D2DRenderer {
             if self.liquid_glass_gpu.is_some() {
                 let s = self.dpi_scale.max(1.0);
                 let glaze_base = if self.light_mode {
-                    Theme::bg_elevated().with_alpha(0.56)
+                    Theme::bg_elevated().with_alpha(self.frosted_fill_alpha(0.95, 0.0))
                 } else {
-                    Theme::bg_elevated().lerp(Theme::bg_tertiary(), 0.25).with_alpha(0.54)
-                };
-                let (sh_close, sh_far, sh_dy) = if rad > 2.0 && sh_s > 0.01 {
-                    if self.light_mode {
-                        (0.030 * sh_s, 0.045 * sh_s, 2.4 * (0.45 + 0.55 * sh_s))
-                    } else {
-                        (0.20 * sh_s, 0.09 * sh_s, 3.0 * (0.45 + 0.55 * sh_s))
-                    }
-                } else {
-                    (0.0, 0.0, 0.0)
+                    Theme::bg_elevated()
+                        .lerp(Theme::bg_tertiary(), 0.25)
+                        .with_alpha(self.frosted_fill_alpha(0.92, 0.0))
                 };
                 let params = GlassSurfaceParams {
                     rect_px: RectF::new(
@@ -3697,9 +3704,9 @@ impl D2DRenderer {
                     press_t: 0.0,
                     caustic_px: (rect.center_x() * s, rect.center_y() * s),
                     caustic_strength: 0.0,
-                    shadow_close_a: sh_close,
-                    shadow_far_a: sh_far,
-                    shadow_dy_dip: sh_dy,
+                    shadow_close_a: 0.0,
+                    shadow_far_a: 0.0,
+                    shadow_dy_dip: 0.0,
                     is_button: false,
                     is_prominent_light: false,
                     solid_bg: None,
@@ -3709,33 +3716,26 @@ impl D2DRenderer {
                     frosted_only: true,
                 };
                 if self.try_draw_gpu_liquid_glass_surface(params, fade_op) {
-                    self.record_live_glass_rect(rect);
                     return;
                 }
             }
-            if rad > 2.0 && sh_s > 0.01 {
-                if self.light_mode {
-                    self.draw_light_ambient_shadow(rect, rad, 0.0, 0.0, fade_op * sh_s * 0.78);
-                } else {
-                    self.draw_exterior_glass_shadow(
-                        rect,
-                        rad,
-                        0.20 * sh_s * fade_op,
-                        0.09 * sh_s * fade_op,
-                        3.0 * (0.45 + 0.55 * sh_s),
-                    );
-                }
-            }
             let frosted_drawn = self.draw_frosted_backdrop_only(rect, rad, fade_op);
-            if frosted_drawn {
-                self.record_live_glass_rect(rect);
-            }
             let glaze_base = if self.light_mode {
                 let c = Theme::bg_elevated();
-                c.with_alpha((if frosted_drawn { 0.62 } else { 0.90 }) * fade_op)
+                let a = if frosted_drawn {
+                    self.frosted_fill_alpha(1.0, 0.0)
+                } else {
+                    self.frosted_fill_alpha(1.0, 0.24).clamp(0.40, 0.97)
+                };
+                c.with_alpha(a * fade_op)
             } else {
                 let c = Theme::bg_elevated().lerp(Theme::bg_tertiary(), 0.25);
-                c.with_alpha((if frosted_drawn { 0.58 } else { 0.88 }) * fade_op)
+                let a = if frosted_drawn {
+                    self.frosted_fill_alpha(0.95, 0.0)
+                } else {
+                    self.frosted_fill_alpha(0.95, 0.24).clamp(0.38, 0.97)
+                };
+                c.with_alpha(a * fade_op)
             };
             let glaze = match self.glass_tuning.user_tint {
                 Some(t) => t.glaze_color(glaze_base),
@@ -4093,6 +4093,11 @@ impl D2DRenderer {
             (0.14, 0.11, 0.036)
         };
 
+        let sb_global_alpha = if self.surface_style == UiSurfaceStyle::FrostedGlass {
+            self.frosted_fill_alpha(1.0, 0.0)
+        } else {
+            1.0
+        };
         let params = DitherAmbientParams {
             width_px: w_px,
             height_px: h_px,
@@ -4115,13 +4120,13 @@ impl D2DRenderer {
             top_sheen_h_px: 88.0 * s,
             top_sheen_alpha: sheen_a,
             dither_amp_lsb: 1.25,
-            global_alpha: 1.0,
+            global_alpha: sb_global_alpha,
             origin_geom_px: [0.0; 4],
             expand_params: [0.0; 4],
         };
 
         if !self.draw_dithered_surface_to_rect(DitherSurfaceSlot::Sidebar, sb, params) {
-            self.fill_rect(sb, base_color);
+            self.fill_rect(sb, base_color.with_alpha(base_color.a * sb_global_alpha));
             self.push_clip(sb);
             self.fill_radial_glow(
                 sb.x + sb.w * 0.20,
@@ -4698,6 +4703,13 @@ impl D2DRenderer {
                 0.034f32,
             )
         };
+        let frosted_sb_active =
+            !reduce_transparency && self.surface_style == UiSurfaceStyle::FrostedGlass;
+        let sb_base_alpha = if frosted_sb_active {
+            self.frosted_fill_alpha(1.0, 0.0)
+        } else {
+            1.0
+        };
         let drew_dithered_base = if !is_floating_card && rad <= 0.25 {
             let w_px = (sb_rect.w * s).ceil().clamp(2.0, 4096.0) as u32;
             let h_px = (sb_rect.h * s).ceil().clamp(2.0, 4096.0) as u32;
@@ -4713,7 +4725,7 @@ impl D2DRenderer {
                 top_sheen_h_px: 96.0 * s,
                 top_sheen_alpha: top_sheen_a,
                 dither_amp_lsb: 1.25,
-                global_alpha: 1.0,
+                global_alpha: sb_base_alpha,
                 origin_geom_px: [0.0; 4],
                 expand_params: [0.0; 4],
             };
@@ -4729,13 +4741,18 @@ impl D2DRenderer {
                 sb_rect.y,
                 sb_rect.x,
                 sb_rect.bottom(),
-                base_top,
-                base_bot,
+                base_top.with_alpha(sb_base_alpha),
+                base_bot.with_alpha(sb_base_alpha),
             );
         }
 
         // 3. Composite pre-baked mirrored+masked reflection onto `sb_rect` (0 full-res PushLayer
         //    when docked; single squircle geometric mask only when `is_floating_card`).
+        let refl_draw_op = if frosted_sb_active {
+            (1.22 - 0.65 * sb_base_alpha).clamp(0.40, 1.0)
+        } else {
+            1.0
+        };
         if reflection_ready {
             if let Some(baked_bmp) = self.sidebar_reflect_baked_bmp.clone() {
                 unsafe {
@@ -4759,7 +4776,7 @@ impl D2DRenderer {
                             self.dc.DrawBitmap(
                                 &baked_bmp,
                                 Some(&dst_rc),
-                                1.0,
+                                refl_draw_op,
                                 D2D1_INTERPOLATION_MODE_LINEAR,
                                 None,
                                 None,
@@ -4772,7 +4789,7 @@ impl D2DRenderer {
                         self.dc.DrawBitmap(
                             &baked_bmp,
                             Some(&dst_rc),
-                            1.0,
+                            refl_draw_op,
                             D2D1_INTERPOLATION_MODE_LINEAR,
                             None,
                             None,
@@ -4785,7 +4802,13 @@ impl D2DRenderer {
         // 4. Frosted glass top diffusion glaze (guarantees >= 4.5:1 WCAG AA contrast even beside
         //    pure white/yellow/cyan cards in Dark Mode or pure black cards in Light Mode) + crisp
         //    1 DIP right-edge specular / hairline divider.
-        let glaze_col = if is_light {
+        let glaze_col = if frosted_sb_active {
+            frosted_tint.with_alpha(if is_light {
+                (0.24 * sb_base_alpha).clamp(0.05, 0.30)
+            } else {
+                (0.30 * sb_base_alpha).clamp(0.06, 0.36)
+            })
+        } else if is_light {
             frosted_tint.with_alpha(0.14)
         } else {
             frosted_tint.with_alpha(0.18)
@@ -5187,7 +5210,27 @@ impl D2DRenderer {
 
         // Translucent frosted glass diffusion veil preserving WCAG AA contrast while letting
         // the full-window custom background flow seamlessly underneath the sidebar.
-        let (veil_top, veil_bot) = if is_solid_custom_bg {
+        let (veil_top, veil_bot) = if self.surface_style == UiSurfaceStyle::FrostedGlass {
+            let op = self.frosted_fill_alpha(1.0, 0.0);
+            let (ta, ba) = if is_solid_custom_bg {
+                ((op * 0.72).clamp(0.12, 0.94), (op * 0.84).clamp(0.14, 0.96))
+            } else if drew_live_blur {
+                ((op * 0.92).clamp(0.14, 0.95), (op * 1.04).clamp(0.16, 0.97))
+            } else {
+                ((op * 0.98).clamp(0.15, 0.96), (op * 1.08).clamp(0.18, 0.97))
+            };
+            if is_light {
+                (
+                    Color::rgba(248, 250, 253, ta),
+                    Color::rgba(238, 242, 248, ba),
+                )
+            } else {
+                (
+                    Color::rgba(16, 17, 23, ta),
+                    Color::rgba(11, 12, 17, ba),
+                )
+            }
+        } else if is_solid_custom_bg {
             if is_light {
                 (
                     Color::rgba(255, 255, 255, 0.42),
@@ -5517,7 +5560,16 @@ impl D2DRenderer {
             dither_amp_lsb: 1.25,
             global_alpha: eff_alpha,
             origin_geom_px: [sheet_cx_px, sheet_cy_px, sheet_hw_px, sheet_hh_px],
-            expand_params: [t, r_dip * s, 0.0, 0.0],
+            expand_params: [
+                t,
+                r_dip * s,
+                if self.surface_style == UiSurfaceStyle::FrostedGlass {
+                    1.0
+                } else {
+                    0.0
+                },
+                0.0,
+            ],
         };
 
         if self.draw_dithered_surface_to_rect(DitherSurfaceSlot::AmbientExpand, area, params) {
@@ -5547,6 +5599,9 @@ impl D2DRenderer {
         spread_dip: f32,
         alpha: f32,
     ) {
+        if self.surface_style == UiSurfaceStyle::FrostedGlass {
+            return;
+        }
         if cover_rect.w <= 2.0 || cover_rect.h <= 2.0 || alpha <= 0.002 {
             return;
         }

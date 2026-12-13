@@ -780,29 +780,48 @@ float4 main(PSIn i) : SV_Target {
     float lightMode = step(0.5, uBackdropBounds.w - 2.0 * frostedFlag);
     float3 shadowCol = lerp(float3(0.0, 0.0, 0.0), float3(0.059, 0.090, 0.165), lightMode);
 
+    // FrostedGlass suppresses ALL drop/exterior shadows strictly (zero darkening outside shape).
+    if (frostedFlag > 0.5) {
+        shadowA = 0.0;
+    }
+
     // Exterior shadow early-out BEFORE analytical normals, pow(), opticalNormal, lensShift & chroma!
     if (d > 2.2 * edgeAA) {
         float sa = (shadowA > 0.002) ? saturate(shadowA + dither * 0.65) : 0.0;
         return float4(shadowCol * sa, sa);
     }
 
-    // Rebuilt FrostedGlass fast path: single shared Gaussian mip-pyramid tap, crisp dark outer rim,
-    // subtle inner bevel, and directional cursor-tracking hover border gradient highlight.
-    // Skips 100% of lens refraction, opticalNormal, chromatic RGB dispersion & caustic math!
+    // Rebuilt FrostedGlass fast path: single shared Gaussian mip-pyramid tap, zero shadows,
+    // crisp dark outer rim, subtle inner bevel, and strictly uniform non-directional hover highlight.
+    // Skips 100% of lens refraction, opticalNormal, chromatic RGB dispersion & cursor caustic math!
     [branch]
     if (frostedFlag > 0.5) {
         float cov = 1.0 - smoothstep(-edgeAA, edgeAA, d);
         float2 uv = pt / res;
         float blurR = max(uOptics1.y, 12.0 * dpr);
         float3 frostedBg = softBackdropLite(uv, blurR);
-        // Subtle frosted contrast softening + translucent glaze tint
+        // Subtle frosted contrast softening + user-adjustable translucent glaze tint
         float3 col = lerp(frostedBg, uTint.rgb, saturate(uTint.a));
 
-        // Subtle inner bevel hairline (1.0..2.2 DIP inside edge)
+        float hoverT = saturate(uShapeParams.z);
+        float pressT = saturate(uShapeParams.w);
+        float hStrength = hoverT * (1.0 - 0.25 * pressT);
+
+        // Strictly uniform, cursor-independent interior lift on hover / gentle darken on press
+        if (hStrength > 0.005) {
+            float liftA = lerp(0.055, 0.12, lightMode) * hStrength;
+            col = lerp(col, float3(1.0, 1.0, 1.0), liftA);
+        }
+        if (pressT > 0.005) {
+            float pressA = lerp(0.08, 0.05, lightMode) * pressT;
+            col = lerp(col, float3(0.0, 0.0, 0.0), pressA);
+        }
+
+        // Subtle inner bevel hairline (1.0..2.2 DIP inside edge), gently boosted evenly on hover
         float innerMask = smoothstep(-2.4 * dpr, -1.2 * dpr, d)
             * (1.0 - smoothstep(-1.1 * dpr, -0.15 * dpr, d));
-        float innerA = lerp(0.11, 0.54, lightMode);
-        col = lerp(col, float3(1.0, 1.0, 1.0), innerMask * innerA);
+        float innerA = lerp(0.11, 0.54, lightMode) + lerp(0.16, 0.24, lightMode) * hStrength;
+        col = lerp(col, float3(1.0, 1.0, 1.0), saturate(innerMask * innerA));
 
         // Crisp dark outer perimeter rim (`rgba(0,0,0,0.44)` Dark / `rgba(15,23,42,0.24)` Light)
         float rimBand = smoothstep(-1.55 * dpr, -0.45 * dpr, d)
@@ -811,36 +830,17 @@ float4 main(PSIn i) : SV_Target {
         float darkRimA = lerp(0.46, 0.25, lightMode);
         col = lerp(col, darkRimCol, rimBand * darkRimA);
 
-        // Directional cursor-tracking hover border gradient highlight along the perimeter
-        float hoverT = saturate(uShapeParams.z);
-        float pressT = saturate(uShapeParams.w);
-        [branch]
-        if (hoverT > 0.005) {
-            float2 cVec = uLightCaustic.zw - uShapeGeom.xy;
-            float cLen = length(cVec);
-            float2 cDir = (cLen > 1.0) ? (cVec / cLen) : float2(0.0, -1.0);
-            float2 pVec = pt - uShapeGeom.xy;
-            float pLen = length(pVec);
-            float2 pDir = (pLen > 1.0) ? (pVec / pLen) : cDir;
-            float dirW = pow(saturate(dot(pDir, cDir) * 0.5 + 0.5), 1.65);
-            float2 deltaC = pt - uLightCaustic.zw;
-            float spotVar = max(dot(uShapeGeom.zw, uShapeGeom.zw) * 0.34, 4200.0 * dpr * dpr);
-            float distProx = exp(-dot(deltaC, deltaC) / spotVar);
-            float gradW = saturate(dirW * 0.52 + distProx * 0.68);
-            float hBand = smoothstep(-2.1 * dpr, -0.55 * dpr, d)
-                * (1.0 - smoothstep(0.30 * dpr, 1.25 * dpr, d));
-            float hStrength = hoverT * (1.0 - 0.22 * pressT);
+        // Strictly uniform, symmetric perimeter highlight around ALL edges (ZERO cursor dependence)
+        if (hStrength > 0.005) {
+            float hBand = smoothstep(-2.0 * dpr, -0.50 * dpr, d)
+                * (1.0 - smoothstep(0.25 * dpr, 1.15 * dpr, d));
             float3 hiCol = lerp(float3(1.0, 1.0, 1.0), float3(0.118, 0.161, 0.231), lightMode);
-            float hiPeak = lerp(0.90, 0.54, lightMode);
-            float hiTail = lerp(0.16, 0.10, lightMode);
-            float hiA = (hiTail + (hiPeak - hiTail) * gradW) * hStrength * hBand;
+            float hiA = lerp(0.44, 0.30, lightMode) * hStrength * hBand;
             col = lerp(col, hiCol, saturate(hiA));
         }
 
         col = saturate(col + dither);
-        float outA = saturate(cov + shadowA * (1.0 - cov));
-        float3 outRgb = col * cov + shadowCol * (shadowA * (1.0 - cov));
-        return float4(outRgb, outA);
+        return float4(col * cov, cov);
     }
 
     float2 center = uShapeGeom.xy;
@@ -1203,12 +1203,14 @@ float4 main(PSIn i) : SV_Target {
         float aa = max(fwidth(sd), 0.75);
         float sheetMask = 1.0 - smoothstep(-0.45 * aa, 0.85 * aa, sd);
 
-        // Soft floating elevation halo ONLY while sheet is mid-transition (vanishes at full bleed!)
+        // Soft floating elevation halo ONLY while sheet is mid-transition (vanishes at full bleed,
+        // and strictly suppressed when `uExpandParams.z >= 0.5` for shadow-free FrostedGlass!).
         float roundFrac = saturate(rad / max(18.0 * dpr, 1.0));
+        float shadowAllow = 1.0 - step(0.5, uExpandParams.z);
         float shSpread = max(11.0 * dpr, 6.0);
         float dPos = max(sd, 0.0);
         float extShadow = exp(-0.5 * (dPos * dPos) / (shSpread * shSpread))
-            * 0.24 * roundFrac * alpha * smoothstep(-0.2, 1.0, sd);
+            * 0.24 * roundFrac * alpha * smoothstep(-0.2, 1.0, sd) * shadowAllow;
         if (sd > 2.0 * aa) {
             float sa = (extShadow > 0.002) ? saturate(extShadow + dither * 0.65) : 0.0;
             return float4(0.0, 0.0, 0.0, sa);
@@ -2698,7 +2700,8 @@ impl LiquidGlassGpu {
         let dpr = params.dpr.max(1.0);
         let rw = params.rect_px.w.max(2.0);
         let rh = params.rect_px.h.max(2.0);
-        let has_shadow = params.shadow_close_a > 0.005 || params.shadow_far_a > 0.005;
+        let has_shadow = !params.frosted_only
+            && (params.shadow_close_a > 0.005 || params.shadow_far_a > 0.005);
         let pad_xy = if has_shadow {
             // Light Mode uses a wider ambient spread (`9 DIP`), so its tile pad grows to keep the
             // Gaussian tail fully inside the window (`padLim = spread * 2.4`).
@@ -2843,18 +2846,26 @@ impl LiquidGlassGpu {
                     opt.tint_opacity,
                 ]
             },
-            light_caustic: [
-                light_dir[0],
-                light_dir[1],
-                params.caustic_px.0 - bg_ox,
-                params.caustic_px.1 - bg_oy,
-            ],
-            shadow: [
-                params.shadow_close_a.clamp(0.0, 0.8),
-                params.shadow_far_a.clamp(0.0, 0.6),
-                params.shadow_dy_dip.max(0.0) * dpr,
-                (if params.light_mode { 9.0 } else { 5.5 } * dpr).max(2.0),
-            ],
+            light_caustic: if params.frosted_only {
+                [light_dir[0], light_dir[1], shape_cx_local, shape_cy_local]
+            } else {
+                [
+                    light_dir[0],
+                    light_dir[1],
+                    params.caustic_px.0 - bg_ox,
+                    params.caustic_px.1 - bg_oy,
+                ]
+            },
+            shadow: if params.frosted_only {
+                [0.0, 0.0, 0.0, 2.0]
+            } else {
+                [
+                    params.shadow_close_a.clamp(0.0, 0.8),
+                    params.shadow_far_a.clamp(0.0, 0.6),
+                    params.shadow_dy_dip.max(0.0) * dpr,
+                    (if params.light_mode { 9.0 } else { 5.5 } * dpr).max(2.0),
+                ]
+            },
             solid_bg: solid_vec,
             extra: [
                 params.caustic_strength.clamp(0.0, 0.45),

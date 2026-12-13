@@ -145,7 +145,7 @@ impl AppUi {
 
     pub(in crate::app_ui) fn draw_ipad_card_box(r: &mut D2DRenderer, rect: RectF, single_row: bool) {
         let rad = if single_row { 18.0 } else { 16.0 };
-        if Theme::is_light() {
+        if Theme::is_light() && r.surface_style() != UiSurfaceStyle::FrostedGlass {
             r.draw_light_ambient_shadow(rect, rad, 0.0, 0.0, 0.72);
         }
         r.fill_rounded_rect(rect, rad, Theme::card_surface());
@@ -313,11 +313,13 @@ impl AppUi {
             let hov_t = self.eval_hover_alpha(seg_key, !sel && hov);
             if sel {
                 if is_light {
-                    r.fill_rounded_rect(
-                        RectF::new(sr.x, sr.y + 1.0, sr.w, sr.h),
-                        7.2,
-                        Color::rgba(0, 0, 0, 0.08),
-                    );
+                    if r.surface_style() != UiSurfaceStyle::FrostedGlass {
+                        r.fill_rounded_rect(
+                            RectF::new(sr.x, sr.y + 1.0, sr.w, sr.h),
+                            7.2,
+                            Color::rgba(0, 0, 0, 0.08),
+                        );
+                    }
                     r.fill_rounded_rect(sr, 7.2, Color::rgb(255, 255, 255));
                     r.stroke_rounded_rect(sr, 7.2, Color::rgba(0, 0, 0, 0.08), 0.75);
                 } else {
@@ -424,12 +426,14 @@ impl AppUi {
         let cx = bar.x + bar.w * n;
         let cy = bar.center_y();
         let rad = 8.0 + 1.2 * hov_t;
-        r.fill_circle(
-            cx,
-            cy + 1.2,
-            rad + 0.8,
-            Color::rgba(0, 0, 0, if is_light { 0.08 } else { 0.34 }),
-        );
+        if r.surface_style() != UiSurfaceStyle::FrostedGlass {
+            r.fill_circle(
+                cx,
+                cy + 1.2,
+                rad + 0.8,
+                Color::rgba(0, 0, 0, if is_light { 0.08 } else { 0.34 }),
+            );
+        }
         r.fill_circle(cx, cy, rad, Color::rgb(255, 255, 255));
         if is_light {
             r.stroke_rounded_rect(
@@ -440,6 +444,59 @@ impl AppUi {
             );
         }
         self.hit_regions.push(HitRegion { rect: hit, action });
+    }
+
+    pub(in crate::app_ui) const FROSTED_GLASS_OPACITY_ROW_H: f32 = 62.0;
+
+    /// Standalone Appearance slider row for user-adjustable FrostedGlass opacity (`15%..=95%`),
+    /// composable into both the Appearance card and secondary Appearance sub-pages.
+    pub(in crate::app_ui) fn draw_frosted_glass_opacity_slider_row(
+        &mut self,
+        r: &mut D2DRenderer,
+        cx: f32,
+        py: f32,
+        cw: f32,
+    ) -> f32 {
+        let cur_op = clamp_frosted_glass_opacity(self.settings.frosted_glass_opacity);
+        let muted_56 = if Theme::is_light() {
+            Theme::text_secondary()
+        } else {
+            Color::rgba(255, 255, 255, 0.56)
+        };
+        r.draw_text(
+            "毛玻璃不透明度",
+            RectF::new(cx + 18.0, py + 9.0, 220.0, 22.0),
+            14.0,
+            400,
+            Theme::text_primary(),
+            TextAlign::Left,
+            true,
+            false,
+        );
+        r.draw_mono_text(
+            &format!("{:.0}%", cur_op * 100.0),
+            RectF::new(cx + cw - 92.0, py + 9.0, 74.0, 22.0),
+            12.8,
+            500,
+            muted_56,
+            TextAlign::Right,
+            true,
+        );
+        let span = (d2d_renderer::MAX_FROSTED_GLASS_OPACITY
+            - d2d_renderer::MIN_FROSTED_GLASS_OPACITY)
+            .max(0.01);
+        let norm = ((cur_op - d2d_renderer::MIN_FROSTED_GLASS_OPACITY) / span).clamp(0.0, 1.0);
+        let op_bar = RectF::new(cx + 22.0, py + 41.0, (cw - 44.0).max(120.0), 4.0);
+        let op_hit = RectF::new(op_bar.x - 6.0, py + 28.0, op_bar.w + 12.0, 30.0);
+        self.draw_ipad_slider(
+            r,
+            op_bar,
+            op_hit,
+            norm,
+            matches!(self.active_drag, Some(ActiveDrag::FrostedGlassOpacity(_))),
+            UiAction::ScrubFrostedGlassOpacity(op_bar),
+        );
+        py + Self::FROSTED_GLASS_OPACITY_ROW_H
     }
 
     pub(in crate::app_ui) fn draw_ipad_toggle_row(
@@ -548,12 +605,14 @@ impl AppUi {
 
         let knob_x = sw.x + 14.0 + pos * (sw.w - 28.0);
         let knob_y = sw.center_y();
-        r.fill_circle(
-            knob_x,
-            knob_y + 1.0,
-            11.8,
-            Color::rgba(0, 0, 0, if is_light { 0.07 } else { 0.24 }),
-        );
+        if r.surface_style() != UiSurfaceStyle::FrostedGlass {
+            r.fill_circle(
+                knob_x,
+                knob_y + 1.0,
+                11.8,
+                Color::rgba(0, 0, 0, if is_light { 0.07 } else { 0.24 }),
+            );
+        }
         r.fill_circle(knob_x, knob_y, 11.5, Color::rgb(255, 255, 255));
 
         self.hit_regions.push(HitRegion { rect, action });

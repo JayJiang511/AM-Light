@@ -161,6 +161,21 @@ pub(in crate::app_ui) fn default_liquid_glass_tint_alpha() -> f32 {
     GlassUserTint::DEFAULT_ALPHA
 }
 
+pub(in crate::app_ui) fn default_frosted_glass_opacity() -> f32 {
+    d2d_renderer::DEFAULT_FROSTED_GLASS_OPACITY
+}
+
+pub(in crate::app_ui) fn clamp_frosted_glass_opacity(v: f32) -> f32 {
+    if v.is_finite() {
+        v.clamp(
+            d2d_renderer::MIN_FROSTED_GLASS_OPACITY,
+            d2d_renderer::MAX_FROSTED_GLASS_OPACITY,
+        )
+    } else {
+        default_frosted_glass_opacity()
+    }
+}
+
 /// Curated accent presets (`全局主题色`): Apple system hues tuned to read on both canvases.
 pub(in crate::app_ui) const ACCENT_SWATCHES: [([u8; 3], &str); 8] = [
     ([250, 45, 72], "Apple Red"),
@@ -730,6 +745,9 @@ pub struct AppSettings {
     /// Synchronized cleanly with legacy `liquid_glass_enabled` & `reduce_transparency`.
     #[serde(default)]
     pub ui_surface_style: UiSurfaceStyle,
+    /// User-configurable frosted glass fill opacity (`0.15..=0.95`, default `0.62`).
+    #[serde(default = "default_frosted_glass_opacity")]
+    pub frosted_glass_opacity: f32,
     #[serde(default)]
     pub liquid_glass_v2_migrated: bool,
     #[serde(default)]
@@ -1004,6 +1022,7 @@ impl<'de> serde::Deserialize<'de> for AppSettings {
         } else {
             default_custom_bg_gradient_angle_deg()
         };
+        s.frosted_glass_opacity = clamp_frosted_glass_opacity(s.frosted_glass_opacity);
         s.desktop_lyrics_font_size =
             crate::desktop_lyrics::clamp_font_size(s.desktop_lyrics_font_size);
         s.desktop_lyrics_opacity = crate::desktop_lyrics::clamp_opacity(s.desktop_lyrics_opacity);
@@ -1062,6 +1081,7 @@ impl Default for AppSettings {
             window_corner_radius: 12.0,
             liquid_glass_enabled: true,
             ui_surface_style: UiSurfaceStyle::LiquidGlass,
+            frosted_glass_opacity: default_frosted_glass_opacity(),
             liquid_glass_v2_migrated: true,
             liquid_glass_style: LiquidGlassStyle::Auto,
             liquid_glass_refraction: default_liquid_glass_refraction(),
@@ -1387,6 +1407,7 @@ impl AppSettings {
             default_custom_bg_blur()
         };
         s.liquid_glass_tint_alpha = GlassUserTint::clamped_alpha(s.liquid_glass_tint_alpha);
+        s.frosted_glass_opacity = clamp_frosted_glass_opacity(s.frosted_glass_opacity);
         if !s.liquid_glass_v2_migrated {
             if s.ui_surface_style != UiSurfaceStyle::Solid {
                 s.set_surface_style(UiSurfaceStyle::LiquidGlass);
@@ -1432,6 +1453,7 @@ impl AppSettings {
             default_custom_bg_blur()
         };
         s.liquid_glass_tint_alpha = GlassUserTint::clamped_alpha(s.liquid_glass_tint_alpha);
+        s.frosted_glass_opacity = clamp_frosted_glass_opacity(s.frosted_glass_opacity);
         s.viz_custom_fps = s.viz_custom_fps.clamp(30, 360);
         s.lyrics_custom_fps = s.lyrics_custom_fps.clamp(30, 360);
         s.playback_volume = if s.playback_volume.is_finite() {
@@ -1482,6 +1504,7 @@ impl AppSettings {
             default_custom_bg_blur()
         };
         s.liquid_glass_tint_alpha = GlassUserTint::clamped_alpha(s.liquid_glass_tint_alpha);
+        s.frosted_glass_opacity = clamp_frosted_glass_opacity(s.frosted_glass_opacity);
         s.viz_custom_fps = s.viz_custom_fps.clamp(30, 360);
         s.lyrics_custom_fps = s.lyrics_custom_fps.clamp(30, 360);
         s.playback_volume = if s.playback_volume.is_finite() {

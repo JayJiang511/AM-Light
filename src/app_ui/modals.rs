@@ -215,7 +215,7 @@ impl AppUi {
                 },
             );
             let knob_x = if is_on { sw.right() - 11.0 } else { sw.x + 11.0 };
-            if is_light {
+            if is_light && r.surface_style() != UiSurfaceStyle::FrostedGlass {
                 r.fill_circle(knob_x, sw.center_y() + 0.8, 8.7, Color::rgba(0, 0, 0, 0.07));
             }
             r.fill_circle(knob_x, sw.center_y(), 8.4, Color::rgb(255, 255, 255));

@@ -14404,3 +14404,975 @@ fn scroll_loading_az_offscreen_d2d_visual_proof_zero_errors() {
     drop(renderer);
     destroy_offscreen_test_window(hwnd, com_init);
 }
+
+#[test]
+fn frosted_glass_opacity_serde_clamp_actions_and_slider_hit_region() {
+    let default_s = AppSettings::default();
+    assert!(
+        (default_s.frosted_glass_opacity - 0.62).abs() < 1e-5,
+        "default frosted_glass_opacity should be 0.62, got {}",
+        default_s.frosted_glass_opacity
+    );
+
+    // Backward compatibility: legacy JSON without `frosted_glass_opacity` defaults to 0.62
+    let legacy_json = r#"{"ui_surface_style":"FrostedGlass"}"#;
+    let legacy_s: AppSettings = serde_json::from_str(legacy_json).expect("parse legacy json");
+    assert_eq!(legacy_s.effective_surface_style(), UiSurfaceStyle::FrostedGlass);
+    assert!((legacy_s.frosted_glass_opacity - 0.62).abs() < 1e-5);
+
+    // Out-of-range values clamp cleanly to 0.15..=0.95
+    let low_s: AppSettings =
+        serde_json::from_str(r#"{"frosted_glass_opacity": 0.02}"#).expect("parse low");
+    assert!((low_s.frosted_glass_opacity - 0.15).abs() < 1e-5);
+    let high_s: AppSettings =
+        serde_json::from_str(r#"{"frosted_glass_opacity": 1.80}"#).expect("parse high");
+    assert!((high_s.frosted_glass_opacity - 0.95).abs() < 1e-5);
+
+    // Actions & roundtrip
+    let mut ui = AppUi::new(0);
+    ui.execute_action(UiAction::SetUiSurfaceStyle(UiSurfaceStyle::FrostedGlass));
+    ui.execute_action(UiAction::SetFrostedGlassOpacity(0.28));
+    assert!((ui.settings.frosted_glass_opacity - 0.28).abs() < 1e-5);
+    let serialized = serde_json::to_string(&ui.settings).expect("serialize settings");
+    let reloaded: AppSettings = serde_json::from_str(&serialized).expect("reload settings");
+    assert!((reloaded.frosted_glass_opacity - 0.28).abs() < 1e-5);
+
+    // Clamping via SetFrostedGlassOpacity & ScrubFrostedGlassOpacity
+    ui.execute_action(UiAction::SetFrostedGlassOpacity(f32::NAN));
+    assert!((ui.settings.frosted_glass_opacity - 0.62).abs() < 1e-5);
+    ui.execute_action(UiAction::SetFrostedGlassOpacity(0.01));
+    assert!((ui.settings.frosted_glass_opacity - 0.15).abs() < 1e-5);
+    ui.execute_action(UiAction::SetFrostedGlassOpacity(2.0));
+    assert!((ui.settings.frosted_glass_opacity - 0.95).abs() < 1e-5);
+
+    let bar = RectF::new(100.0, 200.0, 200.0, 4.0);
+    ui.mouse_pos = (150.0, 202.0); // t = 0.25 -> 0.15 + 0.25 * 0.80 = 0.35
+    ui.execute_action(UiAction::ScrubFrostedGlassOpacity(bar));
+    assert!(
+        (ui.settings.frosted_glass_opacity - 0.35).abs() < 0.015,
+        "scrub at 25% expected ~0.35, got {}",
+        ui.settings.frosted_glass_opacity
+    );
+
+    // Drag scrub via ActiveDrag::FrostedGlassOpacity
+    ui.active_drag = Some(ActiveDrag::FrostedGlassOpacity(bar));
+    ui.apply_drag_at(250.0, false); // t = 0.75 -> 0.15 + 0.75 * 0.80 = 0.75
+    assert!(
+        (ui.settings.frosted_glass_opacity - 0.75).abs() < 0.015,
+        "drag at 75% expected ~0.75, got {}",
+        ui.settings.frosted_glass_opacity
+    );
+    ui.active_drag = None;
+
+    // Verify slider row renders & registers ScrubFrostedGlassOpacity hit region ONLY under FrostedGlass
+    let prev_light = Theme::is_light();
+    Theme::reset_custom_palettes();
+    let (hwnd, com_init, mut renderer) =
+        create_offscreen_test_renderer(windows::core::w!("AMLightFrostedSliderTest"));
+    renderer.resize(1280, 820, 1.0);
+    ui.route = PageRoute::Settings;
+    ui.route_trans = 1.0;
+    ui.settings.set_surface_style(UiSurfaceStyle::FrostedGlass);
+    // Scroll to Appearance section so Row 2 + FrostedGlass opacity slider are in viewport
+    ui.scroll_y = 0.0;
+    ui.scroll_target_y = 0.0;
+    ui.step_and_render_ex(&mut renderer, 0.016, false);
+    let app_off = ui.settings_nav.section_offsets_y
+        [settings_nav::SettingsSectionId::Appearance.index()];
+    ui.scroll_y = (app_off + 240.0).max(0.0);
+    ui.scroll_target_y = ui.scroll_y;
+    ui.step_and_render_ex(&mut renderer, 0.016, false);
+    assert!(
+        ui.hit_regions
+            .iter()
+            .any(|hr| matches!(hr.action, UiAction::ScrubFrostedGlassOpacity(_))),
+        "FrostedGlass opacity slider must register ScrubFrostedGlassOpacity hit region when FrostedGlass is active"
+    );
+
+    ui.settings.set_surface_style(UiSurfaceStyle::LiquidGlass);
+    ui.step_and_render_ex(&mut renderer, 0.016, false);
+    assert!(
+        !ui.hit_regions
+            .iter()
+            .any(|hr| matches!(hr.action, UiAction::ScrubFrostedGlassOpacity(_))),
+        "FrostedGlass opacity slider must NOT appear when LiquidGlass is active"
+    );
+    assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+    Theme::set_light_mode(prev_light);
+    drop(renderer);
+    destroy_offscreen_test_window(hwnd, com_init);
+}
+
+#[test]
+fn frosted_glass_zero_shadows_and_cursor_independent_hover_pixel_proof() {
+    let prev_light = Theme::is_light();
+    Theme::reset_custom_palettes();
+    let (hwnd, com_init, mut renderer) =
+        create_offscreen_test_renderer(windows::core::w!("AMLightFrostedZeroShadowTest"));
+    renderer.resize(640, 420, 1.0);
+
+    // 1. ZERO shadows emitted by FrostedGlass in BOTH Light & Dark mode
+    //    Use a mid-tone solid canvas in Dark mode (RGB 44,48,60) and Light mode (RGB 247,249,252)
+    //    so ANY black/slate drop shadow pixel outside the surface boundary is immediately detectable!
+    for is_light in [true, false] {
+        Theme::set_light_mode(is_light);
+        renderer.set_light_mode(is_light);
+        let canvas = if is_light {
+            Color::rgb(247, 249, 252)
+        } else {
+            Color::rgb(44, 48, 60)
+        };
+        let exp_b = (canvas.b * 255.0).round() as i32;
+        let exp_g = (canvas.g * 255.0).round() as i32;
+        let exp_r = (canvas.r * 255.0).round() as i32;
+
+        renderer.set_surface_style(UiSurfaceStyle::FrostedGlass);
+        renderer.set_frosted_glass_opacity(0.62);
+        renderer.set_glass_refraction_blend(1.0);
+        renderer.set_glass_shadow_scale(1.0);
+        renderer.step_glass_animations(1.0);
+
+        renderer.begin_draw(canvas);
+        renderer.begin_glass_backdrop_snapshot(false);
+
+        let r_float = RectF::new(40.0, 40.0, 240.0, 56.0);
+        renderer.draw_liquid_glass_floating_button(
+            r_float,
+            18.0,
+            GlassBtnVariant::Regular,
+            false,
+            false,
+            (0.0, 0.0),
+            false,
+        );
+
+        let r_inline = RectF::new(340.0, 40.0, 240.0, 56.0);
+        renderer.draw_liquid_glass_button(
+            r_inline,
+            18.0,
+            GlassBtnVariant::Regular,
+            false,
+            false,
+            (0.0, 0.0),
+            false,
+        );
+
+        let r_capsule = RectF::new(40.0, 150.0, 240.0, 72.0);
+        renderer.draw_liquid_glass_ex(
+            r_capsule,
+            22.0,
+            18.0,
+            Theme::glass_regular_fill(),
+            Theme::glass_rim_light(),
+            1.0,
+            1.0,
+            0.0,
+            false,
+        );
+
+        let r_card = RectF::new(340.0, 150.0, 240.0, 72.0);
+        AppUi::draw_ipad_card_box(&mut renderer, r_card, false);
+        renderer.draw_light_ambient_shadow(r_card, 16.0, 0.5, 0.0, 1.0);
+        renderer.draw_ambient_shadow(r_card, 16.0, Color::rgb(0, 0, 0), 0.30, 4.0, 10.0);
+
+        renderer.end_glass_backdrop_snapshot();
+        renderer.end_window_draw_and_present(0.0, true, 0);
+
+        let (bw, bh, px) = renderer.readback_backbuffer_bgra().expect("readback frosted zero shadow");
+        assert_eq!((bw, bh), (640, 420));
+
+        // Sample exterior halo zone (`3..=16` px below each of the 4 FrostedGlass surfaces)
+        for (name, rc) in [
+            ("floating_btn", r_float),
+            ("inline_btn", r_inline),
+            ("capsule_ex", r_capsule),
+            ("card_box", r_card),
+        ] {
+            let mut max_diff = 0i32;
+            for dy in 3..=16usize {
+                let y = (rc.bottom().ceil() as usize) + dy;
+                for x in ((rc.x as usize) + 12)..((rc.right() as usize) - 12) {
+                    let i = (y * (bw as usize) + x) * 4;
+                    let db = (px[i] as i32 - exp_b).abs();
+                    let dg = (px[i + 1] as i32 - exp_g).abs();
+                    let dr = (px[i + 2] as i32 - exp_r).abs();
+                    max_diff = max_diff.max(db).max(dg).max(dr);
+                }
+            }
+            assert_eq!(
+                max_diff, 0,
+                "FrostedGlass (light={is_light}) {name} must emit ZERO exterior shadows (max_diff={max_diff})"
+            );
+        }
+
+        // Sanity check: LiquidGlass & Solid STILL emit exterior shadows on the exact same canvas!
+        for shadow_style in [UiSurfaceStyle::LiquidGlass, UiSurfaceStyle::Solid] {
+            renderer.set_surface_style(shadow_style);
+            renderer.begin_draw(canvas);
+            renderer.begin_glass_backdrop_snapshot(false);
+            let r_test = RectF::new(40.0, 150.0, 240.0, 72.0);
+            renderer.draw_liquid_glass_ex(
+                r_test,
+                22.0,
+                18.0,
+                Theme::glass_regular_fill(),
+                Theme::glass_rim_light(),
+                1.0,
+                1.0,
+                0.0,
+                shadow_style == UiSurfaceStyle::Solid,
+            );
+            renderer.end_glass_backdrop_snapshot();
+            renderer.end_window_draw_and_present(0.0, true, 0);
+            let (_, _, spx) = renderer.readback_backbuffer_bgra().expect("readback shadow control");
+            let mut shadow_delta = 0i32;
+            for dy in 1..=10usize {
+                let y = (r_test.bottom().ceil() as usize) + dy;
+                let x = r_test.center_x() as usize;
+                let i = (y * (bw as usize) + x) * 4;
+                shadow_delta = shadow_delta.max(exp_r - spx[i + 2] as i32);
+            }
+            assert!(
+                shadow_delta >= 3,
+                "{shadow_style:?} (light={is_light}) must keep exterior elevation shadows intact (delta={shadow_delta})"
+            );
+        }
+    }
+
+    // 2. STRICTLY cursor-independent hover on FrostedGlass (`left` vs `right` mouse pos => max_channel_diff == 0)
+    //    Tested on BOTH GPU HLSL floating button AND inline D2D button + MiniPlayer capsule in Light & Dark!
+    for is_light in [true, false] {
+        Theme::set_light_mode(is_light);
+        renderer.set_light_mode(is_light);
+        renderer.set_surface_style(UiSurfaceStyle::FrostedGlass);
+        renderer.set_frosted_glass_opacity(0.62);
+        renderer.set_glass_refraction_blend(1.0);
+
+        let r_float = RectF::new(40.0, 40.0, 260.0, 62.0);
+        let r_inline = RectF::new(40.0, 140.0, 260.0, 62.0);
+        let r_pill = RectF::new(40.0, 240.0, 260.0, 62.0);
+
+        let render_scene = |r: &mut D2DRenderer, hovered: bool, cursor_x_frac: f32| -> Vec<u8> {
+            // Settle glass hover/scale spring cleanly (`dt >= 0.5` snaps immediately)
+            for _ in 0..2 {
+                r.step_glass_animations(1.0);
+                let bg = if is_light {
+                    Color::rgb(240, 243, 250)
+                } else {
+                    Color::rgb(20, 22, 30)
+                };
+                r.begin_draw(bg);
+                // Uniform colorful stripes underneath so blurred frosted glass is non-trivial
+                r.fill_rounded_rect(RectF::new(20.0, 20.0, 140.0, 340.0), 12.0, Color::rgb(48, 126, 232));
+                r.fill_rounded_rect(RectF::new(172.0, 20.0, 150.0, 340.0), 12.0, Color::rgb(228, 102, 78));
+                r.begin_glass_backdrop_snapshot(false);
+
+                let m_float = (r_float.x + r_float.w * cursor_x_frac, r_float.center_y());
+                r.draw_liquid_glass_floating_button(
+                    r_float,
+                    20.0,
+                    GlassBtnVariant::Regular,
+                    hovered,
+                    false,
+                    m_float,
+                    false,
+                );
+
+                let m_inline = (r_inline.x + r_inline.w * cursor_x_frac, r_inline.center_y());
+                r.draw_liquid_glass_button(
+                    r_inline,
+                    20.0,
+                    GlassBtnVariant::Regular,
+                    hovered,
+                    false,
+                    m_inline,
+                    false,
+                );
+
+                let m_pill = (r_pill.x + r_pill.w * cursor_x_frac, r_pill.center_y());
+                r.draw_liquid_glass(
+                    r_pill,
+                    24.0,
+                    18.0,
+                    Theme::glass_regular_fill(),
+                    Theme::glass_rim_light(),
+                    false,
+                );
+                r.draw_surface_hover_border_highlight(r_pill, 24.0, hovered, false, m_pill);
+
+                r.end_glass_backdrop_snapshot();
+                r.end_window_draw_and_present(0.0, true, 0);
+            }
+            r.readback_backbuffer_bgra().expect("readback hover uniformity").2
+        };
+
+        let px_rest = render_scene(&mut renderer, false, 0.50);
+        let px_left = render_scene(&mut renderer, true, 0.08);
+        let px_right = render_scene(&mut renderer, true, 0.92);
+
+        let mut max_lr_diff = 0u8;
+        for (a, b) in px_left.iter().zip(px_right.iter()) {
+            max_lr_diff = max_lr_diff.max(a.abs_diff(*b));
+        }
+        assert_eq!(
+            max_lr_diff, 0,
+            "FrostedGlass (light={is_light}) hover with cursor at left vs right edge MUST yield IDENTICAL pixels (max_channel_diff={max_lr_diff})"
+        );
+
+        // Verify hover visibly activates on every one of the 3 frosted surfaces (not a silent no-op!)
+        for (name, rc) in [
+            ("floating_btn", r_float),
+            ("inline_btn", r_inline),
+            ("pill_surface", r_pill),
+        ] {
+            let mut hover_delta = 0u64;
+            for y in (rc.y as usize)..(rc.bottom() as usize) {
+                for x in (rc.x as usize)..(rc.right() as usize) {
+                    let i = (y * 640 + x) * 4;
+                    hover_delta += px_rest[i].abs_diff(px_left[i]) as u64
+                        + px_rest[i + 1].abs_diff(px_left[i + 1]) as u64
+                        + px_rest[i + 2].abs_diff(px_left[i + 2]) as u64;
+                }
+            }
+            assert!(
+                hover_delta > 2_000,
+                "FrostedGlass (light={is_light}) {name} hover must produce visible uniform highlight (delta={hover_delta})"
+            );
+        }
+    }
+
+    assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+    Theme::set_light_mode(prev_light);
+    drop(renderer);
+    destroy_offscreen_test_window(hwnd, com_init);
+}
+
+#[test]
+fn frosted_glass_opacity_monotonic_alpha_pixel_proof() {
+    let prev_light = Theme::is_light();
+    Theme::reset_custom_palettes();
+    let (hwnd, com_init, mut renderer) =
+        create_offscreen_test_renderer(windows::core::w!("AMLightFrostedOpacityTest"));
+    renderer.resize(640, 360, 1.0);
+
+    // Vivid royal blue backdrop (`RGB(24, 118, 244)`) makes frosted glaze opacity unmistakably
+    // measurable: higher `frosted_glass_opacity` pulls interior blue channel closer to neutral tint!
+    let vivid_bg = Color::rgb(24, 118, 244);
+
+    for is_light in [true, false] {
+        Theme::set_light_mode(is_light);
+        renderer.set_light_mode(is_light);
+        renderer.set_surface_style(UiSurfaceStyle::FrostedGlass);
+        renderer.set_glass_refraction_blend(1.0);
+
+        let mut capsule_bmr = Vec::new();
+        let mut btn_bmr = Vec::new();
+        let mut sb_bmr = Vec::new();
+
+        for &op in &[0.20f32, 0.62, 0.90] {
+            renderer.set_frosted_glass_opacity(op);
+            renderer.step_glass_animations(1.0);
+            renderer.begin_draw(vivid_bg);
+            renderer.fill_rect(RectF::new(0.0, 0.0, 640.0, 360.0), vivid_bg);
+
+            // Frosted custom-bg sidebar on left `0..180`
+            renderer.draw_frosted_custom_bg_sidebar(
+                RectF::new(0.0, 0.0, 180.0, 360.0),
+                is_light,
+                Theme::sidebar_glass(),
+                false,
+                VisualRenderTier::Balanced,
+                true,
+                false,
+            );
+
+            renderer.begin_glass_backdrop_snapshot(false);
+            let r_cap = RectF::new(220.0, 40.0, 360.0, 110.0);
+            renderer.draw_liquid_glass(
+                r_cap,
+                24.0,
+                18.0,
+                Theme::glass_regular_fill(),
+                Theme::glass_rim_light(),
+                false,
+            );
+            let r_btn = RectF::new(220.0, 190.0, 360.0, 110.0);
+            renderer.draw_liquid_glass_floating_button(
+                r_btn,
+                22.0,
+                GlassBtnVariant::Regular,
+                false,
+                false,
+                (0.0, 0.0),
+                false,
+            );
+            renderer.end_glass_backdrop_snapshot();
+            renderer.end_window_draw_and_present(0.0, true, 0);
+
+            let (_, _, px) = renderer.readback_backbuffer_bgra().expect("readback opacity");
+            let avg_b_minus_r = |rc: RectF| -> f32 {
+                let mut acc = 0.0f64;
+                let mut n = 0u64;
+                for y in ((rc.y as usize) + 20)..((rc.bottom() as usize) - 20) {
+                    for x in ((rc.x as usize) + 20)..((rc.right() as usize) - 20) {
+                        let i = (y * 640 + x) * 4;
+                        acc += (px[i] as f64) - (px[i + 2] as f64);
+                        n += 1;
+                    }
+                }
+                (acc / (n.max(1) as f64)) as f32
+            };
+            // Over vivid blue (B - R = 220), neutral frosted tint has B - R ≈ 0:
+            // higher opacity MUST monotonically reduce `(B - R)` toward 0!
+            capsule_bmr.push(avg_b_minus_r(r_cap));
+            btn_bmr.push(avg_b_minus_r(r_btn));
+            sb_bmr.push(avg_b_minus_r(RectF::new(10.0, 40.0, 150.0, 280.0)));
+        }
+
+        assert!(
+            capsule_bmr[0] > capsule_bmr[1] + 25.0 && capsule_bmr[1] > capsule_bmr[2] + 20.0,
+            "FrostedGlass capsule (light={is_light}) opacity must progress strictly monotonically across 0.20/0.62/0.90, got B-R={capsule_bmr:?}"
+        );
+        assert!(
+            btn_bmr[0] > btn_bmr[1] + 25.0 && btn_bmr[1] > btn_bmr[2] + 20.0,
+            "FrostedGlass floating button (light={is_light}) opacity must progress strictly monotonically across 0.20/0.62/0.90, got B-R={btn_bmr:?}"
+        );
+        assert!(
+            sb_bmr[0] > sb_bmr[1] + 20.0 && sb_bmr[1] > sb_bmr[2] + 15.0,
+            "FrostedGlass sidebar (light={is_light}) opacity must progress strictly monotonically across 0.20/0.62/0.90, got B-R={sb_bmr:?}"
+        );
+    }
+
+    assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+    Theme::set_light_mode(prev_light);
+    drop(renderer);
+    destroy_offscreen_test_window(hwnd, com_init);
+}
+
+#[test]
+fn album_open_and_close_backdrop_zorder_and_proof_shots() {
+    use crate::backends::{HomeSection, HomeSectionLayout, PlatformCard, ShelfMoreTarget};
+    use crate::d2d_renderer::DecodedArtworkCpu;
+
+    let prev_light = Theme::is_light();
+    Theme::reset_custom_palettes();
+    let proof_dir = std::env::var_os("AM_LIGHT_GLASS_MOTION_PROOF_DIR").map(PathBuf::from);
+    if let Some(ref dir) = proof_dir {
+        let _ = std::fs::create_dir_all(dir);
+    }
+
+    let (hwnd, com_init, mut renderer) =
+        create_offscreen_test_renderer(windows::core::w!("AMLightAlbumZOrderProof"));
+    renderer.resize(1280, 820, 1.0);
+
+    let make_art = |c0: (u8, u8, u8), c1: (u8, u8, u8)| -> DecodedArtworkCpu {
+        let mut pixels = vec![0u8; 64 * 64 * 4];
+        for y in 0..64usize {
+            let fy = y as f32 / 63.0;
+            for x in 0..64usize {
+                let fx = x as f32 / 63.0;
+                let t = (fx * 0.5 + fy * 0.5).clamp(0.0, 1.0);
+                let r = (c0.0 as f32 * (1.0 - t) + c1.0 as f32 * t).round() as u8;
+                let g = (c0.1 as f32 * (1.0 - t) + c1.1 as f32 * t).round() as u8;
+                let b = (c0.2 as f32 * (1.0 - t) + c1.2 as f32 * t).round() as u8;
+                let i = (y * 64 + x) * 4;
+                pixels[i] = b;
+                pixels[i + 1] = g;
+                pixels[i + 2] = r;
+                pixels[i + 3] = 255;
+            }
+        }
+        let col0 = Color::rgb(c0.0, c0.1, c0.2);
+        let col1 = Color::rgb(c1.0, c1.1, c1.2);
+        DecodedArtworkCpu {
+            pixels,
+            width: 64,
+            height: 64,
+            palette: [col0, col1, col0.lerp(col1, 0.5), col1],
+        }
+    };
+
+    let emerald_url = "https://example.test/gm_emerald.jpg".to_string();
+    let gold_url = "https://example.test/gm_gold.jpg".to_string();
+    let coral_url = "https://example.test/gm_coral.jpg".to_string();
+    let cobalt_url = "https://example.test/gm_cobalt.jpg".to_string();
+    for (url, c0, c1) in [
+        (&emerald_url, (22, 198, 128), (14, 118, 84)),
+        (&gold_url, (248, 210, 44), (242, 162, 22)),
+        (&coral_url, (244, 84, 72), (186, 36, 62)),
+        (&cobalt_url, (42, 118, 246), (26, 64, 178)),
+    ] {
+        assert!(renderer.upload_decoded_artwork(url.clone(), make_art(c0, c1), false));
+        assert!(renderer.upload_decoded_artwork(url.clone(), make_art(c0, c1), true));
+    }
+    // Wait for the 180ms artwork upload fade-in so all covers render at 100% full opacity
+    std::thread::sleep(std::time::Duration::from_millis(210));
+
+    let make_card = |id: &str, title: &str, sub: &str, url: &str| PlatformCard {
+        id: id.to_string(),
+        kind: "albums".to_string(),
+        title: title.to_string(),
+        subtitle: sub.to_string(),
+        artwork_url: Some(url.to_string()),
+        description: String::new(),
+        badge: None,
+        track_input: None,
+        play_count: None,
+        item_count: Some(10),
+        motion_video_url: None,
+        motion_tall_video_url: None,
+    };
+
+    let mut ui = AppUi::new(0);
+    ui.settings.theme_mode = AppThemeMode::Dark;
+    ui.settings.reduce_motion = false;
+    ui.settings.set_surface_style(UiSurfaceStyle::FrostedGlass);
+    ui.settings.frosted_glass_opacity = 0.62;
+    ui.settings.visual_render_tier = VisualRenderTier::Balanced;
+    ui.route = PageRoute::Home;
+    ui.route_trans = 1.0;
+
+    ui.home_sections = vec![HomeSection {
+        id: "recent".to_string(),
+        title: "最近播放".to_string(),
+        subtitle: String::new(),
+        layout: HomeSectionLayout::SquareShelf,
+        items: vec![
+            make_card("alb-gold", "Golden Sun", "Hi-Res Mastering", &gold_url),
+            make_card("alb-emerald", "Emerald Drift", "Studio Edition", &emerald_url),
+            make_card("alb-coral", "Crimson Tide", "Spatial Audio", &coral_url),
+            make_card("alb-cobalt", "Cobalt Echo", "24-bit / 192 kHz", &cobalt_url),
+        ],
+        tracks: Vec::new(),
+        more: ShelfMoreTarget::None,
+    }];
+    ui.smtc.title = "Emerald Drift".to_string();
+    ui.smtc.artist = "Studio Ensemble".to_string();
+    ui.smtc.album = "Emerald Drift (Deluxe)".to_string();
+    ui.smtc.status = "Playing".to_string();
+    ui.smtc.duration_sec = 240.0;
+    ui.smtc.position_sec = 82.0;
+    ui.smtc.artwork_url = Some(emerald_url.clone());
+
+    // Render baseline Home frame to capture bright golden card pixels (card #0 at x ~ 272..480)
+    for _ in 0..4 {
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+    }
+    let (_, _, home_baseline_px) = renderer.readback_backbuffer_bgra().expect("readback home baseline");
+
+    // Locate a bright yellow/gold pixel solidly inside card #0's artwork interior (away from AA border)
+    let mut gold_sample_xy: Option<(usize, usize, (u8, u8, u8))> = None;
+    for y in 120..480usize {
+        for x in 260..520usize {
+            let i = (y * 1280 + x) * 4;
+            let (b, g, r) = (home_baseline_px[i], home_baseline_px[i + 1], home_baseline_px[i + 2]);
+            if r > 220 && g > 160 && b < 80 {
+                let ix = x + 28;
+                let iy = y + 28;
+                let ii = (iy * 1280 + ix) * 4;
+                let (ib, ig, ir) = (home_baseline_px[ii], home_baseline_px[ii + 1], home_baseline_px[ii + 2]);
+                if ir > 220 && ig > 160 && ib < 80 {
+                    gold_sample_xy = Some((ix, iy, (ir, ig, ib)));
+                    break;
+                }
+            }
+        }
+        if gold_sample_xy.is_some() {
+            break;
+        }
+    }
+    let (gx, gy, (base_r, base_g, base_b)) =
+        gold_sample_xy.expect("must find bright gold card #0 artwork pixel on Home");
+
+    // --- PART A: Album OPENING mid-transition (`expand_t = 0.45`) ---
+    // Open Emerald album from a lower-right card rect `(780, 460, 180, 180)` so at `expand_t = 0.45`
+    // the expanding velvet sheet covers only the middle-right region and does NOT yet reach the
+    // top-left hero text/controls (`x=528, y=98`), proving hero content is NEVER clipped/obscured!
+    let origin_card = RectF::new(780.0, 460.0, 180.0, 180.0);
+    ui.execute_action(UiAction::OpenContainerFromCard {
+        kind: "albums".to_string(),
+        id: "alb-emerald".to_string(),
+        title_hint: "Emerald Drift".to_string(),
+        artwork_url: Some(emerald_url.clone()),
+        motion_video_url: None,
+        card_rect: origin_card,
+        card_radius: 14.0,
+    });
+    ui.detail_loading = false;
+    let make_track = |idx: u32, name: &str| AgentTrackInput {
+        id: format!("tr-{idx}"),
+        catalog_id: Some(format!("tr-{idx}")),
+        kind: Some("songs".to_string()),
+        name: name.to_string(),
+        artist_name: "Studio Ensemble".to_string(),
+        album_name: "Emerald Drift".to_string(),
+        artwork_url: Some(emerald_url.clone()),
+        duration_sec: 210.0,
+        audio_traits: vec!["lossless".to_string()],
+    };
+    ui.detail_data = Some(ContainerDetailData {
+        id: "alb-emerald".to_string(),
+        kind: "albums".to_string(),
+        title: "Emerald Drift".to_string(),
+        subtitle: "Studio Ensemble · 2026".to_string(),
+        description: "Recorded live in spatial lossless mastering.".to_string(),
+        artwork_url: Some(emerald_url.clone()),
+        motion_video_url: None,
+        tracks: vec![
+            make_track(1, "Opening Resonance"),
+            make_track(2, "Glass Canopy"),
+            make_track(3, "Velvet Horizon"),
+            make_track(4, "Quiet Meridian"),
+            make_track(5, "Final Light"),
+        ],
+        related_albums: Vec::new(),
+        release_sections: Vec::new(),
+    });
+    // Pin spring at exact mid-transition `expand_t = 0.45` (zero dt advance)
+    ui.album_bg_expand_spring.snap(0.45);
+    ui.album_bg_expand_spring.target = 0.45;
+    ui.step_and_render_ex(&mut renderer, 0.001, false);
+    assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+    let (_, _, open_mid_px) = renderer.readback_backbuffer_bgra().expect("readback open mid");
+
+    // 1) Verify hero title text region `(x = 528..740, y = 80..126)` (OUTSIDE partial expanding sheet!)
+    //    contains bright crisp white glyphs (NEVER clipped off by the partial expanding backdrop sheet!)
+    let (sheet_open, _) =
+        D2DRenderer::compute_album_expand_sheet_rect(RectF::new(0.0, 0.0, 1280.0, 820.0), origin_card, 0.45);
+    assert!(
+        sheet_open.y > 140.0,
+        "test geometry requires hero title row (y~98) above partial expanding sheet top ({})",
+        sheet_open.y
+    );
+    let mut hero_bright_px = 0u32;
+    for y in 84..128usize {
+        for x in 528..740usize {
+            let i = (y * 1280 + x) * 4;
+            if open_mid_px[i] > 140 && open_mid_px[i + 1] > 140 && open_mid_px[i + 2] > 140 {
+                hero_bright_px += 1;
+            }
+        }
+    }
+    assert!(
+        hero_bright_px >= 120,
+        "Hero title text outside partial expanding sheet MUST remain unclipped and crisp on top (got {hero_bright_px} bright glyph px)"
+    );
+
+    // 2) Verify flying cover center renders crisp emerald cover art strictly above the expanding backdrop
+    let art_target = RectF::new(272.0, 74.0, 228.0, 228.0);
+    let fly_cx = (origin_card.x + (art_target.x - origin_card.x) * 0.45
+        + (origin_card.w + (art_target.w - origin_card.w) * 0.45) * 0.5) as usize;
+    let fly_cy = (origin_card.y + (art_target.y - origin_card.y) * 0.45
+        + (origin_card.h + (art_target.h - origin_card.h) * 0.45) * 0.5) as usize;
+    let fi = (fly_cy * 1280 + fly_cx) * 4;
+    let (fb, fg, fr) = (open_mid_px[fi], open_mid_px[fi + 1], open_mid_px[fi + 2]);
+    assert!(
+        fg > 120 && fg > fr.saturating_add(60),
+        "Flying album cover at mid-open ({fly_cx},{fly_cy}) must render crisp emerald artwork on top of backdrop, got RGB=({fr},{fg},{fb})"
+    );
+
+    if let Some(ref dir) = proof_dir {
+        renderer
+            .save_backbuffer_to_png(&dir.join("05_album_open_mid_transition_zorder_1280x820.png"))
+            .expect("save shot 05");
+    }
+
+    // --- PART B: Album CLOSING mid-transition (`ab.is_closing = true`, `expand_t = 0.62`) ---
+    // Navigate back to Home while retracting crimson backdrop spans directly over bright gold card #0!
+    ui.album_bg_expand_spring.snap(1.0);
+    ui.album_bg_expand_spring.target = 1.0;
+    ui.navigate_to(PageRoute::Home);
+    if let Some(ref mut ab) = ui.album_bg_expand {
+        ab.is_closing = true;
+        ab.origin_rect = RectF::new(500.0, 180.0, 180.0, 180.0);
+        ab.palette = [
+            Color::rgb(210, 28, 42),
+            Color::rgb(160, 18, 56),
+            Color::rgb(120, 16, 38),
+            Color::rgb(220, 48, 66),
+        ];
+    }
+    ui.album_bg_expand_spring.snap(0.62);
+    ui.album_bg_expand_spring.target = 0.62;
+    ui.step_and_render_ex(&mut renderer, 0.001, false);
+    assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+    let (_, _, close_mid_px) = renderer.readback_backbuffer_bgra().expect("readback close mid");
+
+    // Verify bright gold card #0 artwork pixel `(gx, gy)` is INSIDE the retracting crimson sheet rect,
+    // AND yet retains its crisp untouched golden RGB (NOT covered by the retracting crimson backdrop!)
+    let (sheet_close, _) = D2DRenderer::compute_album_expand_sheet_rect(
+        RectF::new(0.0, 0.0, 1280.0, 820.0),
+        RectF::new(500.0, 180.0, 180.0, 180.0),
+        0.62,
+    );
+    assert!(
+        sheet_close.contains(gx as f32, gy as f32),
+        "gold card sample ({gx},{gy}) must lie inside retracting sheet {sheet_close:?}"
+    );
+    let ci = (gy * 1280 + gx) * 4;
+    let (cb, cg, cr) = (close_mid_px[ci], close_mid_px[ci + 1], close_mid_px[ci + 2]);
+    let card_diff = cr.abs_diff(base_r).max(cg.abs_diff(base_g)).max(cb.abs_diff(base_b));
+    assert!(
+        card_diff <= 2,
+        "Closing retract backdrop MUST render strictly BELOW Home card artwork! Expected gold RGB=({base_r},{base_g},{base_b}), got RGB=({cr},{cg},{cb}) (diff={card_diff})"
+    );
+    // And verify empty canvas inside `sheet_close` (e.g. lower area `(640, 560)`) DOES show the warm crimson retracting backdrop!
+    let ei = (560usize * 1280 + 640usize) * 4;
+    let (eb, eg, er) = (close_mid_px[ei], close_mid_px[ei + 1], close_mid_px[ei + 2]);
+    assert!(
+        er > 24 && er > eb.saturating_add(8),
+        "Retracting crimson backdrop must still be visible in empty canvas gap (640,560) behind cards, got RGB=({er},{eg},{eb})"
+    );
+
+    if let Some(ref dir) = proof_dir {
+        renderer
+            .save_backbuffer_to_png(&dir.join("06_album_close_mid_transition_zorder_1280x820.png"))
+            .expect("save shot 06");
+    }
+
+    // --- PART C: Additional 1280x820 Visual Proof Shots (only saved when proof_dir env is set) ---
+    if let Some(ref dir) = proof_dir {
+        // Shot 01: FrostedGlass Light & Dark — Zero Shadows + Opacity 0.25 vs 0.62 vs 0.88 Comparison
+        renderer.step_glass_animations(1.0);
+        renderer.begin_draw(Theme::LIGHT_BG_PRIMARY);
+        for (half_idx, is_light) in [(0usize, true), (1usize, false)] {
+            let y0 = half_idx as f32 * 410.0;
+            Theme::set_light_mode(is_light);
+            renderer.set_light_mode(is_light);
+            let canvas = if is_light {
+                Color::rgb(244, 246, 250)
+            } else {
+                Color::rgb(28, 31, 40)
+            };
+            renderer.fill_rect(RectF::new(0.0, y0, 1280.0, 410.0), canvas);
+            renderer.draw_text(
+                if is_light {
+                    "Light Mode · FrostedGlass Zero-Shadow & Opacity Comparison (25% / 62% / 88% vs LiquidGlass)"
+                } else {
+                    "Dark Mode · FrostedGlass Zero-Shadow & Opacity Comparison (25% / 62% / 88% vs LiquidGlass)"
+                },
+                RectF::new(36.0, y0 + 18.0, 1208.0, 26.0),
+                15.5,
+                600,
+                Theme::text_primary(),
+                TextAlign::Left,
+                true,
+                false,
+            );
+            let cols: [(&str, UiSurfaceStyle, f32); 4] = [
+                ("Frosted 25% (0 Shadow)", UiSurfaceStyle::FrostedGlass, 0.25),
+                ("Frosted 62% (Default)", UiSurfaceStyle::FrostedGlass, 0.62),
+                ("Frosted 88% (Thick)", UiSurfaceStyle::FrostedGlass, 0.88),
+                ("LiquidGlass (Ref Shadow)", UiSurfaceStyle::LiquidGlass, 0.62),
+            ];
+            for (ci_col, (lbl, style, op)) in cols.into_iter().enumerate() {
+                let bx = 36.0 + ci_col as f32 * 306.0;
+                let tile = RectF::new(bx, y0 + 56.0, 290.0, 326.0);
+                renderer.fill_rounded_rect(
+                    tile,
+                    18.0,
+                    if is_light {
+                        Color::rgb(247, 249, 252)
+                    } else {
+                        Color::rgb(38, 42, 54)
+                    },
+                );
+                // Top half of tile: vibrant color stripes behind capsule to prove opacity modulation
+                renderer.fill_rounded_rect(RectF::new(bx + 18.0, y0 + 74.0, 120.0, 128.0), 12.0, Color::rgb(46, 124, 240));
+                renderer.fill_rounded_rect(RectF::new(bx + 148.0, y0 + 74.0, 124.0, 128.0), 12.0, Color::rgb(242, 108, 76));
+
+                renderer.set_surface_style(style);
+                renderer.set_frosted_glass_opacity(op);
+                renderer.set_glass_refraction_blend(1.0);
+                renderer.begin_glass_backdrop_snapshot(false);
+
+                let cap_art = RectF::new(bx + 26.0, y0 + 104.0, 238.0, 68.0);
+                renderer.draw_liquid_glass(
+                    cap_art,
+                    22.0,
+                    18.0,
+                    Theme::glass_regular_fill(),
+                    Theme::glass_rim_light(),
+                    false,
+                );
+                renderer.draw_text(
+                    lbl,
+                    cap_art,
+                    13.0,
+                    600,
+                    Theme::text_primary(),
+                    TextAlign::Center,
+                    true,
+                    false,
+                );
+
+                // Bottom half of tile: clean flat canvas behind floating button to prove ZERO exterior shadow!
+                let btn_clean = RectF::new(bx + 26.0, y0 + 252.0, 238.0, 56.0);
+                renderer.draw_liquid_glass_floating_button(
+                    btn_clean,
+                    18.0,
+                    GlassBtnVariant::Regular,
+                    false,
+                    false,
+                    (0.0, 0.0),
+                    false,
+                );
+                renderer.draw_text(
+                    if style == UiSurfaceStyle::FrostedGlass {
+                        "Zero Drop Shadow"
+                    } else {
+                        "Elevation Shadow"
+                    },
+                    btn_clean,
+                    12.8,
+                    500,
+                    Theme::text_primary(),
+                    TextAlign::Center,
+                    true,
+                    false,
+                );
+                renderer.end_glass_backdrop_snapshot();
+            }
+        }
+        renderer.end_window_draw_and_present(0.0, true, 0);
+        renderer
+            .save_backbuffer_to_png(&dir.join("01_frosted_light_dark_opacity_and_zero_shadow_1280x820.png"))
+            .expect("save shot 01");
+
+        // Shot 02: FrostedGlass Hover Uniformity Proof (Rest vs Cursor Left vs Cursor Right — max_diff == 0)
+        for pass in 0..2 {
+            let is_final = pass == 1;
+            renderer.step_glass_animations(1.0);
+            renderer.begin_draw(Theme::LIGHT_BG_PRIMARY);
+            for (half_idx, is_light) in [(0usize, true), (1usize, false)] {
+                let y0 = half_idx as f32 * 410.0;
+                Theme::set_light_mode(is_light);
+                renderer.set_light_mode(is_light);
+                renderer.set_surface_style(UiSurfaceStyle::FrostedGlass);
+                renderer.set_frosted_glass_opacity(0.62);
+                renderer.set_glass_refraction_blend(1.0);
+                renderer.fill_rect(
+                    RectF::new(0.0, y0, 1280.0, 410.0),
+                    if is_light {
+                        Color::rgb(242, 245, 251)
+                    } else {
+                        Color::rgb(18, 20, 26)
+                    },
+                );
+                renderer.draw_text(
+                    if is_light {
+                        "Light Mode · FrostedGlass Non-Directional Hover (Rest vs Cursor Left vs Cursor Right · diff = 0)"
+                    } else {
+                        "Dark Mode · FrostedGlass Non-Directional Hover (Rest vs Cursor Left vs Cursor Right · diff = 0)"
+                    },
+                    RectF::new(40.0, y0 + 20.0, 1200.0, 26.0),
+                    15.5,
+                    600,
+                    Theme::text_primary(),
+                    TextAlign::Left,
+                    true,
+                    false,
+                );
+                for (col_idx, (lbl, hovered, frac_x)) in [
+                    ("Resting (hover_t = 0.0)", false, 0.50f32),
+                    ("Hovered · Cursor at Left Edge", true, 0.08f32),
+                    ("Hovered · Cursor at Right Edge", true, 0.92f32),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let bx = 40.0 + col_idx as f32 * 408.0;
+                    renderer.fill_rounded_rect(
+                        RectF::new(bx, y0 + 60.0, 384.0, 316.0),
+                        20.0,
+                        if is_light {
+                            Color::rgb(235, 240, 248)
+                        } else {
+                            Color::rgb(26, 29, 38)
+                        },
+                    );
+                    renderer.fill_rounded_rect(RectF::new(bx + 24.0, y0 + 86.0, 160.0, 264.0), 14.0, Color::rgb(46, 126, 238));
+                    renderer.fill_rounded_rect(RectF::new(bx + 196.0, y0 + 86.0, 164.0, 264.0), 14.0, Color::rgb(42, 182, 138));
+                    renderer.begin_glass_backdrop_snapshot(false);
+
+                    let b1 = RectF::new(bx + 36.0, y0 + 122.0, 312.0, 68.0);
+                    let m1 = (b1.x + b1.w * frac_x, b1.center_y());
+                    renderer.draw_liquid_glass_floating_button(
+                        b1,
+                        22.0,
+                        GlassBtnVariant::Regular,
+                        hovered,
+                        false,
+                        m1,
+                        false,
+                    );
+                    renderer.draw_text(lbl, b1, 13.5, 600, Theme::text_primary(), TextAlign::Center, true, false);
+
+                    let b2 = RectF::new(bx + 36.0, y0 + 228.0, 312.0, 68.0);
+                    let m2 = (b2.x + b2.w * frac_x, b2.center_y());
+                    renderer.draw_liquid_glass(
+                        b2,
+                        24.0,
+                        18.0,
+                        Theme::glass_regular_fill(),
+                        Theme::glass_rim_light(),
+                        false,
+                    );
+                    renderer.draw_surface_hover_border_highlight(b2, 24.0, hovered, false, m2);
+                    renderer.draw_text(
+                        if hovered { "Capsule Uniform Hover" } else { "Capsule Resting" },
+                        b2,
+                        13.5,
+                        600,
+                        Theme::text_primary(),
+                        TextAlign::Center,
+                        true,
+                        false,
+                    );
+                    renderer.end_glass_backdrop_snapshot();
+                }
+            }
+            renderer.end_window_draw_and_present(0.0, true, 0);
+            if is_final {
+                renderer
+                    .save_backbuffer_to_png(&dir.join("02_frosted_hover_uniformity_1280x820.png"))
+                    .expect("save shot 02");
+            }
+        }
+
+        // Shots 03 & 04: Real AppUi Settings Appearance with FrostedGlass Opacity Slider (Dark & Light)
+        ui.album_bg_expand = None;
+        ui.album_bg_expand_spring.snap(0.0);
+        ui.route = PageRoute::Settings;
+        ui.route_trans = 1.0;
+        ui.settings.set_surface_style(UiSurfaceStyle::FrostedGlass);
+        ui.settings.frosted_glass_opacity = 0.62;
+        ui.scroll_y = 0.0;
+        ui.scroll_target_y = 0.0;
+        ui.settings.theme_mode = AppThemeMode::Dark;
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+        let app_off = ui.settings_nav.section_offsets_y
+            [settings_nav::SettingsSectionId::Appearance.index()];
+        ui.scroll_y = (app_off + 240.0).max(0.0);
+        ui.scroll_target_y = ui.scroll_y;
+        for _ in 0..48 {
+            ui.step_and_render_ex(&mut renderer, 0.016, false);
+        }
+        renderer
+            .save_backbuffer_to_png(&dir.join("03_frosted_settings_opacity_slider_dark_1280x820.png"))
+            .expect("save shot 03");
+
+        ui.settings.theme_mode = AppThemeMode::Light;
+        for _ in 0..8 {
+            ui.step_and_render_ex(&mut renderer, 0.016, false);
+        }
+        renderer
+            .save_backbuffer_to_png(&dir.join("04_frosted_settings_opacity_slider_light_1280x820.png"))
+            .expect("save shot 04");
+    }
+
+    assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+    Theme::set_light_mode(prev_light);
+    drop(renderer);
+    destroy_offscreen_test_window(hwnd, com_init);
+}
