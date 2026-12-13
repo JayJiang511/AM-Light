@@ -4519,10 +4519,10 @@ impl D2DRenderer {
         let reach = spread * 2.15;
         let dy = dy.clamp(0.0, reach * 0.75);
         let sigma = spread * 0.52;
-        let rad = radius.min(rect.w * 0.5).min(rect.h * 0.5).max(0.0);
-        // 5 contiguous radial bands `[d0, d1]` covering `0 .. 2.15 * spread`.
-        // Each stroke is centered at `k_mid = (d0 + d1) / 2` with width `sw = d1 - d0` so its inner
-        // edge stays strictly at `d0 >= 0.0` (never enters `rect`), while bottom extends by `drift`.
+        let rad = squircle::clamp_continuous_radius(rect.w, rect.h, radius);
+        // 5 contiguous radial bands `[d0, d1]` covering `0 .. 2.15 * spread`, reusing the button's
+        // single cached unit squircle geometry via affine scaling (0 extra squircle cache builds,
+        // 0 COM allocations, 100% continuous-curvature silhouette).
         const BANDS: [(f32, f32); 5] = [
             (0.00, 0.28),
             (0.28, 0.64),
@@ -4531,6 +4531,55 @@ impl D2DRenderer {
             (1.58, 2.15),
         ];
         unsafe {
+            if squircle::is_exact_circle_rect(rect.w, rect.h, rad) {
+                for &(f0, f1) in &BANDS {
+                    let d0 = f0 * spread;
+                    let d1 = f1 * spread;
+                    let sw = (d1 - d0).max(0.75);
+                    let k_mid = (d0 + d1) * 0.5;
+                    let a = peak_a * (-(k_mid * k_mid) / (2.0 * sigma * sigma)).exp();
+                    if a < 0.002 {
+                        break;
+                    }
+                    let drift = dy * (k_mid / reach).min(1.0);
+                    let el = D2D1_ELLIPSE {
+                        point: pt2(rect.x + rect.w * 0.5, rect.y + rect.h * 0.5 + drift * 0.5),
+                        radiusX: rect.w * 0.5 + k_mid,
+                        radiusY: rect.h * 0.5 + k_mid + drift * 0.5,
+                    };
+                    self.dc.DrawEllipse(&el, self.brush(color.with_alpha(a)), sw + 0.08, None);
+                }
+                return;
+            }
+            if rad <= 0.25 {
+                for &(f0, f1) in &BANDS {
+                    let d0 = f0 * spread;
+                    let d1 = f1 * spread;
+                    let sw = (d1 - d0).max(0.75);
+                    let k_mid = (d0 + d1) * 0.5;
+                    let a = peak_a * (-(k_mid * k_mid) / (2.0 * sigma * sigma)).exp();
+                    if a < 0.002 {
+                        break;
+                    }
+                    let drift = dy * (k_mid / reach).min(1.0);
+                    let br = RectF::new(
+                        rect.x - k_mid,
+                        rect.y - k_mid,
+                        rect.w + k_mid * 2.0,
+                        rect.h + k_mid * 2.0 + drift,
+                    );
+                    self.dc
+                        .DrawRectangle(&to_d2d_rect(br), self.brush(color.with_alpha(a)), sw + 0.08, None);
+                }
+                return;
+            }
+            let Some((unit_geom, qw, qh)) =
+                self.get_or_create_unit_squircle_geometry(rect.w, rect.h, rad)
+            else {
+                return;
+            };
+            let mut saved_xf = Matrix3x2::identity();
+            self.dc.GetTransform(&mut saved_xf);
             for &(f0, f1) in &BANDS {
                 let d0 = f0 * spread;
                 let d1 = f1 * spread;
@@ -4541,97 +4590,114 @@ impl D2DRenderer {
                     break;
                 }
                 let drift = dy * (k_mid / reach).min(1.0);
-                let rr = D2D1_ROUNDED_RECT {
-                    rect: D2D_RECT_F {
-                        left: rect.x - k_mid,
-                        top: rect.y - k_mid,
-                        right: rect.x + rect.w + k_mid,
-                        bottom: rect.y + rect.h + k_mid + drift,
-                    },
-                    radiusX: rad + k_mid,
-                    radiusY: rad + k_mid,
-                };
-                self.dc
-                    .DrawRoundedRectangle(&rr, self.brush(color.with_alpha(a)), sw + 0.08, None);
+                let br = RectF::new(
+                    rect.x - k_mid,
+                    rect.y - k_mid,
+                    rect.w + k_mid * 2.0,
+                    rect.h + k_mid * 2.0 + drift,
+                );
+                let local_xf = squircle::unit_squircle_to_rect_matrix(br, qw, qh);
+                let avg_scale = ((local_xf.M11 + local_xf.M22) * 0.5).max(0.25);
+                let composed = mat3x2_mul(&local_xf, &saved_xf);
+                self.dc.SetTransform(&composed);
+                self.dc.DrawGeometry(
+                    &unit_geom,
+                    self.brush(color.with_alpha(a)),
+                    (sw + 0.08) / avg_scale,
+                    None,
+                );
             }
+            self.dc.SetTransform(&saved_xf);
         }
     }
 
     /// Draws a lightweight floating contact + ambient drop shadow STRICTLY OUTSIDE `rect` using
-    /// hardware `DrawRoundedRectangle` exterior bands (0 COM allocations, 0 `CombineWithGeometry`
-    /// tessellations, 0 `GetTransform`/`SetTransform`, even during continuous hover/press springs!).
+    /// the button's single cached continuous squircle geometry scaled across 3 exterior bands
+    /// (0 COM allocations, 0 `CombineWithGeometry` tessellations, 0 extra squircle cache builds).
     pub(in crate::d2d_renderer) fn draw_exterior_glass_shadow(&self, rect: RectF, radius: f32, close_a: f32, far_a: f32, dy: f32) {
         if rect.w <= 2.0 || rect.h <= 2.0 || (close_a <= 0.005 && far_a <= 0.005) {
             return;
         }
-        let rad = radius.min(rect.w * 0.5).min(rect.h * 0.5).max(0.0);
+        let rad = squircle::clamp_continuous_radius(rect.w, rect.h, radius);
         let dy_c = if dy.is_finite() { dy.clamp(0.0, 12.0) } else { 1.8 };
+        let mut bands = [(0.0f32, 0.0f32, 0.0f32, 0.0f32); 3];
+        let mut count = 0usize;
+        if far_a > 0.004 {
+            bands[count] = (
+                6.2,
+                3.4,
+                (dy_c * 1.65).clamp(0.8, 11.0),
+                (far_a * 0.42).clamp(0.0, 0.25),
+            );
+            count += 1;
+            bands[count] = (
+                3.1,
+                3.2,
+                (dy_c * 1.25).clamp(0.6, 8.0),
+                far_a.clamp(0.0, 0.45),
+            );
+            count += 1;
+        }
+        if close_a > 0.004 {
+            bands[count] = (
+                0.9,
+                1.8,
+                (dy_c * 0.55).clamp(0.4, 3.8),
+                close_a.clamp(0.0, 0.55),
+            );
+            count += 1;
+        }
         unsafe {
-            // Outer soft ambient feather (strictly exterior)
-            if far_a > 0.004 {
-                let sw_outer = 3.4;
-                let k_outer = 6.2;
-                let drift_outer = (dy_c * 1.65).clamp(0.8, 11.0);
-                let rr_outer = D2D1_ROUNDED_RECT {
-                    rect: D2D_RECT_F {
-                        left: rect.x - k_outer,
-                        top: rect.y - k_outer,
-                        right: rect.x + rect.w + k_outer,
-                        bottom: rect.y + rect.h + k_outer + drift_outer,
-                    },
-                    radiusX: rad + k_outer,
-                    radiusY: rad + k_outer,
-                };
-                self.dc.DrawRoundedRectangle(
-                    &rr_outer,
-                    self.brush(Color::rgba(0, 0, 0, (far_a * 0.42).clamp(0.0, 0.25))),
-                    sw_outer,
-                    None,
+            if squircle::is_exact_circle_rect(rect.w, rect.h, rad) {
+                for &(k, sw, drift, a) in &bands[..count] {
+                    let el = D2D1_ELLIPSE {
+                        point: pt2(rect.x + rect.w * 0.5, rect.y + rect.h * 0.5 + drift * 0.5),
+                        radiusX: rect.w * 0.5 + k,
+                        radiusY: rect.h * 0.5 + k + drift * 0.5,
+                    };
+                    self.dc.DrawEllipse(&el, self.brush(Color::rgba(0, 0, 0, a)), sw, None);
+                }
+                return;
+            }
+            if rad <= 0.25 {
+                for &(k, sw, drift, a) in &bands[..count] {
+                    let br = RectF::new(
+                        rect.x - k,
+                        rect.y - k,
+                        rect.w + k * 2.0,
+                        rect.h + k * 2.0 + drift,
+                    );
+                    self.dc
+                        .DrawRectangle(&to_d2d_rect(br), self.brush(Color::rgba(0, 0, 0, a)), sw, None);
+                }
+                return;
+            }
+            let Some((unit_geom, qw, qh)) =
+                self.get_or_create_unit_squircle_geometry(rect.w, rect.h, rad)
+            else {
+                return;
+            };
+            let mut saved_xf = Matrix3x2::identity();
+            self.dc.GetTransform(&mut saved_xf);
+            for &(k, sw, drift, a) in &bands[..count] {
+                let br = RectF::new(
+                    rect.x - k,
+                    rect.y - k,
+                    rect.w + k * 2.0,
+                    rect.h + k * 2.0 + drift,
                 );
-
-                let sw_far = 3.2;
-                let k_far = 3.1;
-                let drift_far = (dy_c * 1.25).clamp(0.6, 8.0);
-                let rr_far = D2D1_ROUNDED_RECT {
-                    rect: D2D_RECT_F {
-                        left: rect.x - k_far,
-                        top: rect.y - k_far,
-                        right: rect.x + rect.w + k_far,
-                        bottom: rect.y + rect.h + k_far + drift_far,
-                    },
-                    radiusX: rad + k_far,
-                    radiusY: rad + k_far,
-                };
-                self.dc.DrawRoundedRectangle(
-                    &rr_far,
-                    self.brush(Color::rgba(0, 0, 0, far_a.clamp(0.0, 0.45))),
-                    sw_far,
+                let local_xf = squircle::unit_squircle_to_rect_matrix(br, qw, qh);
+                let avg_scale = ((local_xf.M11 + local_xf.M22) * 0.5).max(0.25);
+                let composed = mat3x2_mul(&local_xf, &saved_xf);
+                self.dc.SetTransform(&composed);
+                self.dc.DrawGeometry(
+                    &unit_geom,
+                    self.brush(Color::rgba(0, 0, 0, a)),
+                    sw / avg_scale,
                     None,
                 );
             }
-
-            // Tight contact rim shadow (inner edge strictly at `d0 = 0.0`, downward drift on bottom)
-            if close_a > 0.004 {
-                let sw_close = 1.8;
-                let k_close = 0.9;
-                let drift_close = (dy_c * 0.55).clamp(0.4, 3.8);
-                let rr_close = D2D1_ROUNDED_RECT {
-                    rect: D2D_RECT_F {
-                        left: rect.x - k_close,
-                        top: rect.y - k_close,
-                        right: rect.x + rect.w + k_close,
-                        bottom: rect.y + rect.h + k_close + drift_close,
-                    },
-                    radiusX: rad + k_close,
-                    radiusY: rad + k_close,
-                };
-                self.dc.DrawRoundedRectangle(
-                    &rr_close,
-                    self.brush(Color::rgba(0, 0, 0, close_a.clamp(0.0, 0.55))),
-                    sw_close,
-                    None,
-                );
-            }
+            self.dc.SetTransform(&saved_xf);
         }
     }
 

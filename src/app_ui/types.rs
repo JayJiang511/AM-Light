@@ -879,7 +879,7 @@ impl ThemeColorTarget {
             Self::Canvas => Some(ThemeColorRole::Canvas),
             Self::Surface => Some(ThemeColorRole::Surface),
             Self::Text => Some(ThemeColorRole::Text),
-            Self::GlassTint => None,
+            Self::GlassTint | Self::DesktopLyricsSung | Self::DesktopLyricsUnsung => None,
         }
     }
 }

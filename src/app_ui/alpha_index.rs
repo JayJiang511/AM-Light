@@ -1067,6 +1067,8 @@ impl AppUi {
                     let upload_hov = is_ne_inline
                         && allow_page_hov
                         && up_btn.contains(self.mouse_pos.0, self.mouse_pos.1);
+                    let upload_hov_t = self.eval_hover_alpha(hov_key ^ 0x5550_4C44, upload_hov);
+                    let dots_hov_t = self.eval_hover_alpha(hov_key ^ 0x444F_5453, dots_hov);
 
                     Self::render_track_row_visuals(
                         r,
@@ -1082,8 +1084,8 @@ impl AppUi {
                         bars5,
                         show_source_badge,
                         reserve_upload_col,
-                        upload_hov,
-                        dots_hov,
+                        upload_hov_t,
+                        dots_hov_t,
                         self.mouse_down,
                         self.mouse_pos,
                         glass_off,

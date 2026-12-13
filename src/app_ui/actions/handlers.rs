@@ -2126,6 +2126,7 @@ impl AppUi {
     }
 
     pub(in crate::app_ui) fn active_theme_is_light(&self) -> bool {
+        match self.settings.theme_mode {
             AppThemeMode::Dark => false,
             AppThemeMode::Light => true,
             AppThemeMode::System => Theme::is_light(),
