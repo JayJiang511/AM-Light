@@ -408,10 +408,9 @@ impl AppUi {
                 self.search_playlists.len().hash(&mut h);
             }
             PageRoute::Settings => {
-                std::mem::discriminant(&self.settings_nav.mode).hash(&mut h);
-                self.settings_nav.active_section.hash(&mut h);
+                self.settings_nav.active_subpage.hash(&mut h);
                 self.settings_nav.disclosures.hash(&mut h);
-                ((self.settings_nav.dock_alpha_spring.value * 64.0).round() as i32).hash(&mut h);
+                ((self.settings_nav.subpage_trans_spring.value * 64.0).round() as i32).hash(&mut h);
                 self.settings.liquid_glass_enabled.hash(&mut h);
                 self.surface_style().as_u8().hash(&mut h);
                 self.settings.custom_theme_dark.hash(&mut h);

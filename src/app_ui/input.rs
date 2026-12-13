@@ -170,17 +170,6 @@ impl AppUi {
             return;
         }
         if self.route != PageRoute::Visualizer {
-            if self.route == PageRoute::Settings
-                && self.settings_nav.on_upward_wheel_at_top(
-                    px,
-                    &mut self.scroll_y,
-                    &mut self.scroll_target_y,
-                    &mut self.scroll_vel_y,
-                    self.settings.reduce_motion,
-                )
-            {
-                return;
-            }
             self.scroll_target_y = (self.scroll_target_y - px).clamp(0.0, self.max_scroll_y);
             self.page_scrollbar
                 .note_scroll_activity(self.settings.reduce_motion);
@@ -1705,10 +1694,8 @@ impl AppUi {
             self.albums_cover_flow = false;
             return true;
         }
-        if self.route == PageRoute::Settings
-            && self.settings_nav.mode == settings_nav::SettingsDockMode::Docked
-        {
-            self.execute_action(UiAction::SettingsExpandOverview);
+        if self.route == PageRoute::Settings && self.settings_nav.active_subpage.is_some() {
+            self.execute_action(UiAction::SettingsNavigateRoot);
             return true;
         }
         false

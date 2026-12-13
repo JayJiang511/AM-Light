@@ -4155,6 +4155,853 @@ static EXACT_TABLE: Lazy<HashMap<&'static str, [&'static str; 4]>> = Lazy::new(|
             "未再生歌詞の色",
             "미재생 가사 색상"
         ]),
+        // Two-level Settings Home, Pill Segmented Controls & Unified Login Onboarding
+        ("音源与账号登录", [
+            "音源與帳號登入",
+            "Sources & Accounts",
+            "音源とアカウント",
+            "음원 및 계정 로그인"
+        ]),
+        ("外观与材质", [
+            "外觀與材質",
+            "Appearance & Materials",
+            "外観とマテリアル",
+            "외관 및 재질"
+        ]),
+        ("歌词与桌面歌词", [
+            "歌詞與桌面歌詞",
+            "Lyrics & Desktop Overlay",
+            "歌詞とデスクトップ歌詞",
+            "가사 및 데스크톱 가사"
+        ]),
+        ("播放后端切换", [
+            "播放後端切換",
+            "Playback Backend",
+            "再生バックエンド切替",
+            "재생 백엔드 전환"
+        ]),
+        ("设置分类", [
+            "設定分類",
+            "Settings Categories",
+            "設定カテゴリー",
+            "설정 카테고리"
+        ]),
+        ("去登录 / 配置", [
+            "去登入 / 設定",
+            "Sign In / Setup",
+            "ログイン / 設定",
+            "로그인 / 설정"
+        ]),
+        ("账号与配置", [
+            "帳號與設定",
+            "Account & Setup",
+            "アカウントと設定",
+            "계정 및 설정"
+        ]),
+        ("已连接", [
+            "已連線",
+            "Connected",
+            "接続済み",
+            "연결됨"
+        ]),
+        ("待配置", [
+            "待設定",
+            "Setup Needed",
+            "要設定",
+            "설정 필요"
+        ]),
+        ("已授权", [
+            "已授權",
+            "Authorized",
+            "認証済み",
+            "인증됨"
+        ]),
+        ("待登录", [
+            "待登入",
+            "Sign-In Pending",
+            "ログイン待ち",
+            "로그인 대기"
+        ]),
+        ("已登录", [
+            "已登入",
+            "Signed In",
+            "ログイン済み",
+            "로그인됨"
+        ]),
+        ("游客模式", [
+            "訪客模式",
+            "Guest Mode",
+            "ゲストモード",
+            "게스트 모드"
+        ]),
+        ("已配置", [
+            "已設定",
+            "Configured",
+            "設定済み",
+            "구성됨"
+        ]),
+        ("待添加", [
+            "待新增",
+            "Add Source",
+            "未追加",
+            "추가 필요"
+        ]),
+        ("接管中", [
+            "接管中",
+            "Active",
+            "連携中",
+            "연동 중"
+        ]),
+        ("待机监听", [
+            "待機監聽",
+            "Listening",
+            "待機中",
+            "대기 중"
+        ]),
+        ("云端歌单已同步", [
+            "雲端歌單已同步",
+            "Cloud library synced",
+            "クラウドライブラリ同期済み",
+            "클라우드 보관함 동기화됨"
+        ]),
+        ("可直接无损播放", [
+            "可直接無損播放",
+            "Ready for Lossless playback",
+            "ロスレス再生対応",
+            "무손실 재생 가능"
+        ]),
+        ("已连接桌面版 Apple Music 账号", [
+            "已連線桌面版 Apple Music 帳號",
+            "Connected to Apple Music desktop account",
+            "デスクトップ版 Apple Music に接続済み",
+            "데스크톱 Apple Music 계정에 연결됨"
+        ]),
+        ("内置播放服务已连接", [
+            "內建播放服務已連線",
+            "Built-in playback service connected",
+            "内蔵再生サービスに接続済み",
+            "내장 재생 서비스 연결됨"
+        ]),
+        ("请同步桌面版 Apple Music 账号以启用完整播放", [
+            "請同步桌面版 Apple Music 帳號以啟用完整播放",
+            "Sync your Apple Music desktop account for full playback",
+            "完全再生のため Apple Music アカウントを同期してください",
+            "전체 재생을 위해 Apple Music 데스크톱 계정을 동기화하세요"
+        ]),
+        ("网页播放引擎已启动，等待完成 Apple ID 登录", [
+            "網頁播放引擎已啟動，等待完成 Apple ID 登入",
+            "Web engine running — waiting for Apple ID sign-in",
+            "Webエンジン起動済み・Apple ID ログイン待ち",
+            "웹 엔진 실행 중 — Apple ID 로그인 대기"
+        ]),
+        ("点击右侧启动网页登录或切回原生无损后端", [
+            "點擊右側啟動網頁登入或切回原生無損後端",
+            "Start web sign-in on the right or switch to Native Lossless",
+            "右側からWebログインを開始するかネイティブへ切替",
+            "오른쪽에서 웹 로그인을 시작하거나 네이티브로 전환하세요"
+        ]),
+        ("支持手机扫码或粘贴 Cookie 同步歌单与 VIP 音质", [
+            "支援手機掃碼或貼上 Cookie 同步歌單與 VIP 音質",
+            "Scan QR or paste Cookie to sync playlists & VIP quality",
+            "QRコードまたはCookieでプレイリストとVIP音質を同期",
+            "QR 스캔 또는 쿠키 붙여넣기로 재생목록과 VIP 음질 동기화"
+        ]),
+        ("支持 QQ / 微信扫码登录或粘贴完整 Cookie", [
+            "支援 QQ / 微信掃碼登入或貼上完整 Cookie",
+            "Sign in with QQ / WeChat QR or paste full Cookie",
+            "QQ / WeChat QRまたはCookieでログイン",
+            "QQ / 위챗 QR 로그인 또는 전체 쿠키 붙여넣기 지원"
+        ]),
+        ("当前可游客播放；登录可同步收藏夹与无损音质", [
+            "目前可訪客播放；登入可同步收藏夾與無損音質",
+            "Guest playback ready; sign in for favorites & lossless audio",
+            "ゲスト再生可能・ログインでお気に入りと高音質を利用",
+            "게스트 재생 가능; 로그인 시 즐겨찾기 및 무손실 음질 지원"
+        ]),
+        ("打开内置登录窗口或粘贴 sp_dc 同步个人曲库", [
+            "開啟內建登入視窗或貼上 sp_dc 同步個人曲庫",
+            "Open sign-in window or paste sp_dc to sync your library",
+            "ログイン画面を開くか sp_dc を貼り付けて同期",
+            "로그인 창을 열거나 sp_dc를 붙여넣어 보관함을 동기화하세요"
+        ]),
+        ("已配置音乐源", [
+            "已設定音樂來源",
+            "Sources",
+            "ソース数",
+            "구성된 소스"
+        ]),
+        ("添加本地文件夹或 NAS 网络源即可构建曲库", [
+            "新增本機資料夾或 NAS 網路來源即可建置曲庫",
+            "Add a local folder or NAS share to build your library",
+            "ローカルフォルダまたはNASを追加してライブラリ作成",
+            "로컬 폴더 또는 NAS를 추가하여 보관함을 구성하세요"
+        ]),
+        ("在任意外部播放器开始播放即可自动接管", [
+            "在任意外部播放器開始播放即可自動接管",
+            "Start playing in any external player to sync automatically",
+            "外部プレーヤーで再生を開始すると自動連携します",
+            "외부 플레이어에서 재생을 시작하면 자동으로 연동됩니다"
+        ]),
+        ("独占输出", [
+            "獨佔輸出",
+            "Exclusive",
+            "排他出力",
+            "독점 출력"
+        ]),
+        ("桌面歌词已开", [
+            "桌面歌詞已開",
+            "Desktop Lyrics On",
+            "デスクトップ歌詞オン",
+            "데스크톱 가사 켜짐"
+        ]),
+        ("桌面歌词关闭", [
+            "桌面歌詞關閉",
+            "Desktop Lyrics Off",
+            "デスクトップ歌詞オフ",
+            "데스크톱 가사 꺼짐"
+        ]),
+        ("缓存已开启", [
+            "快取已開啟",
+            "Cache On",
+            "キャッシュ有効",
+            "캐시 켜짐"
+        ]),
+        ("缓存已关闭", [
+            "快取已關閉",
+            "Cache Off",
+            "キャッシュ無効",
+            "캐시 꺼짐"
+        ]),
+        ("发现新版本", [
+            "發現新版本",
+            "Update Available",
+            "新バージョンあり",
+            "새 버전 발견"
+        ]),
+        ("自动检查更新", [
+            "自動檢查更新",
+            "Auto-Check Updates",
+            "自動更新確認",
+            "자동 업데이트 확인"
+        ]),
+        ("手动检查更新", [
+            "手動檢查更新",
+            "Manual Update Check",
+            "手動更新確認",
+            "수동 업데이트 확인"
+        ]),
+        ("准备与环境", [
+            "準備與環境",
+            "Environment",
+            "環境準備",
+            "환경 준비"
+        ]),
+        ("账号授权登录", [
+            "帳號授權登入",
+            "Account Sign-In",
+            "アカウント認証",
+            "계정 로그인"
+        ]),
+        ("曲库同步就绪", [
+            "曲庫同步就緒",
+            "Library Ready",
+            "ライブラリ同期",
+            "보관함 준비"
+        ]),
+        ("添加音乐目录", [
+            "新增音樂目錄",
+            "Add Music Folder",
+            "フォルダ追加",
+            "음악 폴더 추가"
+        ]),
+        ("启动外部播放", [
+            "啟動外部播放",
+            "Play Externally",
+            "外部再生開始",
+            "외부 재생 시작"
+        ]),
+        ("配置进度", [
+            "設定進度",
+            "Progress",
+            "設定進捗",
+            "설정 진행"
+        ]),
+        ("已全部就绪", [
+            "已全部就緒",
+            "All Ready",
+            "準備完了",
+            "모두 준비됨"
+        ]),
+        ("当前步骤", [
+            "目前步驟",
+            "Current Step",
+            "現在のステップ",
+            "현재 단계"
+        ]),
+        ("全部配置步骤已完成，可直接浏览曲库与畅听播放。", [
+            "全部設定步驟已完成，可直接瀏覽曲庫與暢聽播放。",
+            "All setup steps are complete. You are ready to browse and listen.",
+            "すべての設定が完了しました。ライブラリ閲覧と再生が可能です。",
+            "모든 설정이 완료되어 바로 보관함을 탐색하고 재생할 수 있습니다."
+        ]),
+        ("常见问题与排查", [
+            "常見問題與排查",
+            "Troubleshooting FAQ",
+            "よくある質問と解決策",
+            "자주 묻는 질문 및 해결"
+        ]),
+        ("展开帮助", [
+            "展開說明",
+            "Show Tips",
+            "ヘルプを表示",
+            "도움말 펼치기"
+        ]),
+        ("Apple Music 原生配置引导", [
+            "Apple Music 原生設定引導",
+            "Apple Music Native Setup Guide",
+            "Apple Music ネイティブ設定ガイド",
+            "Apple Music 네이티브 설정 안내"
+        ]),
+        ("Apple Music 网页版配置引导", [
+            "Apple Music 網頁版設定引導",
+            "Apple Music Web Setup Guide",
+            "Apple Music Web 設定ガイド",
+            "Apple Music 웹 설정 안내"
+        ]),
+        ("网易云音乐登录引导", [
+            "網易雲音樂登入引導",
+            "NetEase Cloud Music Sign-In Guide",
+            "NetEase Cloud Music ログインガイド",
+            "NetEase Cloud Music 로그인 안내"
+        ]),
+        ("QQ 音乐登录引导", [
+            "QQ 音樂登入引導",
+            "QQ Music Sign-In Guide",
+            "QQ Music ログインガイド",
+            "QQ Music 로그인 안내"
+        ]),
+        ("B 站音频登录引导", [
+            "B 站音訊登入引導",
+            "Bilibili Audio Sign-In Guide",
+            "Bilibili オーディオログインガイド",
+            "Bilibili 오디오 로그인 안내"
+        ]),
+        ("Spotify 登录引导", [
+            "Spotify 登入引導",
+            "Spotify Sign-In Guide",
+            "Spotify ログインガイド",
+            "Spotify 로그인 안내"
+        ]),
+        ("本地与 NAS 曲库配置引导", [
+            "本機與 NAS 曲庫設定引導",
+            "Local & NAS Library Setup Guide",
+            "ローカル・NAS ライブラリ設定ガイド",
+            "로컬 및 NAS 보관함 설정 안내"
+        ]),
+        ("外部播放器接管引导", [
+            "外部播放器接管引導",
+            "External Player Sync Guide",
+            "外部プレーヤー連携ガイド",
+            "외부 플레이어 연동 안내"
+        ]),
+        ("已检测到 Windows 版 Apple Music 客户端", [
+            "已偵測到 Windows 版 Apple Music 用戶端",
+            "Windows Apple Music app detected",
+            "Windows 版 Apple Music を検出しました",
+            "Windows용 Apple Music 앱이 감지됨"
+        ]),
+        ("从 Microsoft Store 安装 Apple Music 并先任选曲目播放 1 秒以激活本机权限", [
+            "從 Microsoft Store 安裝 Apple Music 並先任選曲目播放 1 秒以啟用本機權限",
+            "Install Apple Music from Microsoft Store and play any track for 1s to activate",
+            "Microsoft Store から Apple Music を導入し、1秒再生して権限を有効化してください",
+            "Microsoft Store에서 Apple Music을 설치하고 아무 곡이나 1초 재생해 권한을 활성화하세요"
+        ]),
+        ("已同步原装客户端账号与地区", [
+            "已同步原裝用戶端帳號與地區",
+            "Synced official client account & region",
+            "公式クライアントのアカウントと地域を同期済み",
+            "공식 클라이언트 계정 및 지역 동기화됨"
+        ]),
+        ("在原装 Apple Music 登录已订阅账号后，点击同步读取订阅与地区", [
+            "在原裝 Apple Music 登入已訂閱帳號後，點擊同步讀取訂閱與地區",
+            "Sign in to the official Apple Music app, then click Sync to load your region",
+            "公式 Apple Music にログイン後、同期をクリックして地域を読み込みます",
+            "공식 Apple Music 앱에 로그인한 뒤 동기화를 눌러 구독과 지역을 불러오세요"
+        ]),
+        ("已配置个人资料库令牌，可同步云端歌单与收藏", [
+            "已設定個人資料庫權杖，可同步雲端歌單與收藏",
+            "Personal library token saved for cloud playlists & favorites",
+            "ライブラリトークン設定済み・クラウドプレイリスト同期可能",
+            "개인 보관함 토큰 저장됨 · 클라우드 재생목록 동기화 가능"
+        ]),
+        ("打开网页端复制授权令牌后点击粘贴保存，即可同步云端歌单与收藏（可选）", [
+            "開啟網頁端複製授權權杖後點擊貼上儲存，即可同步雲端歌單與收藏（選填）",
+            "Copy token from web Apple Music and click Paste to sync cloud playlists (optional)",
+            "Web版からトークンをコピーして貼り付けるとクラウド歌単を同期できます（任意）",
+            "웹 Apple Music에서 토큰을 복사해 붙여넣으면 클라우드 재생목록이 동기화됩니다 (선택)"
+        ]),
+        ("点歌后秒切或没有声音怎么办？", [
+            "點歌後秒切或沒有聲音怎麼辦？",
+            "Tracks skip immediately or play silently?",
+            "曲がすぐスキップされる・音が出ない場合は？",
+            "곡이 바로 넘어가거나 소리가 안 날 때는?"
+        ]),
+        ("请先在原装 Apple Music 客户端播放 1 秒激活本机权限，或展开下方「诊断与修复」执行一键检测。", [
+            "請先在原裝 Apple Music 用戶端播放 1 秒啟用本機權限，或展開下方「診斷與修復」執行一鍵檢測。",
+            "Play any song for 1 second in the official Apple Music app, or expand Diagnostics & Repair below.",
+            "公式 Apple Music で1秒再生するか、下の「診断と修復」を展開して確認してください。",
+            "공식 Apple Music 앱에서 1초 재생하거나 아래 '진단 및 복구'를 펼쳐 점검하세요."
+        ]),
+        ("不粘贴网页令牌也能听歌吗？", [
+            "不貼上網頁權杖也能聽歌嗎？",
+            "Can I listen without pasting a web token?",
+            "Webトークンなしでも再生できますか？",
+            "웹 토큰을 붙여넣지 않아도 음악을 들을 수 있나요?"
+        ]),
+        ("可以。只要原装客户端已登录订阅即可搜索与无损播放；令牌仅用于同步云端歌单与收藏专辑。", [
+            "可以。只要原裝用戶端已登入訂閱即可搜尋與無損播放；權杖僅用於同步雲端歌單與收藏專輯。",
+            "Yes. Searching and lossless playback work once signed in to the official app; the token is only for cloud playlists.",
+            "はい。公式アプリにログイン済みなら検索とロスレス再生が可能です。トークンは歌単同期のみに使用します。",
+            "네. 공식 앱에 로그인되어 있으면 검색과 무손실 재생이 가능하며, 토큰은 클라우드 재생목록 동기화에만 필요합니다."
+        ]),
+        ("内容地区不对或曲库显示空白？", [
+            "內容地區不對或曲庫顯示空白？",
+            "Wrong storefront region or empty library?",
+            "地域が違う・ライブラリが空の場合は？",
+            "지역이 다르거나 보관함이 비어 보일 때는?"
+        ]),
+        ("点击「同步原装端」自动对齐账号地区，或在下方「内容地区」手动切换到对应区域。", [
+            "點擊「同步原裝端」自動對齊帳號地區，或在下方「內容地區」手動切換到對應區域。",
+            "Click Sync Official Client to match your region automatically, or pick your storefront manually below.",
+            "「公式クライアント同期」を押すか、下の「地域」から手動で切り替えてください。",
+            "'공식 앱 동기화'를 눌러 지역을 맞추거나 아래 '콘텐츠 지역'에서 직접 선택하세요."
+        ]),
+        ("网页播放引擎已启动", [
+            "網頁播放引擎已啟動",
+            "Web playback engine running",
+            "Web再生エンジン起動済み",
+            "웹 재생 엔진 실행됨"
+        ]),
+        ("启动内置 Edge 网页引擎以加载 Apple Music 网页端", [
+            "啟動內建 Edge 網頁引擎以載入 Apple Music 網頁端",
+            "Start the built-in Edge web engine to load Apple Music Web",
+            "内蔵Edgeエンジンを起動して Apple Music Web を読み込みます",
+            "내장 Edge 웹 엔진을 시작해 Apple Music 웹을 불러옵니다"
+        ]),
+        ("已完成 Apple ID 网页登录授权", [
+            "已完成 Apple ID 網頁登入授權",
+            "Apple ID web sign-in authorized",
+            "Apple ID のWeb認証が完了しました",
+            "Apple ID 웹 로그인 인증 완료됨"
+        ]),
+        ("在网页窗口登录 Apple ID，完成后自动切回后台运行", [
+            "在網頁視窗登入 Apple ID，完成後自動切回背景執行",
+            "Sign in with your Apple ID in the web window; it hides automatically afterward",
+            "Webウィンドウで Apple ID にログインすると自動でバックグラウンドへ戻ります",
+            "웹 창에서 Apple ID로 로그인하면 완료 후 자동으로 백그라운드로 전환됩니다"
+        ]),
+        ("已同步网页授权令牌与个人歌单", [
+            "已同步網頁授權權杖與個人歌單",
+            "Web token and personal playlists synced",
+            "Webトークンとプレイリストを同期済み",
+            "웹 토큰 및 개인 재생목록 동기화됨"
+        ]),
+        ("点击同步网页令牌以载入个人歌单与收藏", [
+            "點擊同步網頁權杖以載入個人歌單與收藏",
+            "Click Sync Web Token to load your playlists and favorites",
+            "「Webトークン同期」を押して歌単を読み込みます",
+            "'웹 토큰 동기화'를 눌러 개인 재생목록을 불러오세요"
+        ]),
+        ("登录窗口找不到或被最小化了？", [
+            "登入視窗找不到或被最小化了？",
+            "Cannot find the sign-in window?",
+            "ログインウィンドウが見つからない場合は？",
+            "로그인 창이 보이지 않거나 최소화되었나요?"
+        ]),
+        ("点击下方「显示网页窗口」即可重新呼出登录界面，登录完成后会自动回到后台运行。", [
+            "點擊下方「顯示網頁視窗」即可重新呼出登入介面，登入完成後會自動回到背景執行。",
+            "Click Show Web Window below to bring it forward; it returns to the background once signed in.",
+            "下の「Webウィンドウを表示」から再表示できます。完了後は自動で背景に戻ります。",
+            "아래 '웹 창 표시'를 눌러 다시 열 수 있으며, 로그인 후 자동으로 숨겨집니다."
+        ]),
+        ("网页版和原生后端有什么区别？", [
+            "網頁版和原生後端有什麼區別？",
+            "What is the difference between Web and Native?",
+            "Web版とネイティブ版の違いは？",
+            "웹 버전과 네이티브 백엔드의 차이는?"
+        ]),
+        ("网页版音质上限为 AAC 256kbps；如需无损与 Hi-Res 播放，建议在设置首页切换为 Apple Music 原生后端。", [
+            "網頁版音質上限為 AAC 256kbps；如需無損與 Hi-Res 播放，建議在設定首頁切換為 Apple Music 原生後端。",
+            "Web is capped at AAC 256kbps; switch to Apple Music Native on Settings Home for Lossless & Hi-Res.",
+            "Web版は最大AAC 256kbpsです。ロスレス再生には設定ホームでネイティブへ切り替えてください。",
+            "웹 버전은 AAC 256kbps까지 지원합니다. 무손실/Hi-Res 재생은 설정 홈에서 네이티브로 전환하세요."
+        ]),
+        ("内置直出播放与逐字歌词引擎已就绪", [
+            "內建直出播放與逐字歌詞引擎已就緒",
+            "Direct audio playback & word-synced lyrics engine ready",
+            "ダイレクト再生と逐字歌詞エンジン準備完了",
+            "직접 출력 재생 및 실시간 가사 엔진 준비됨"
+        ]),
+        ("推荐使用手机网易云音乐扫码登录，也支持粘贴 Cookie", [
+            "推薦使用手機網易雲音樂掃碼登入，也支援貼上 Cookie",
+            "Scan QR with the NetEase app (recommended) or paste Cookie",
+            "スマホ版 NetEase のQRスキャンまたはCookie貼り付けに対応",
+            "모바일 NetEase 앱 QR 스캔(권장) 또는 쿠키 붙여넣기 지원"
+        ]),
+        ("已同步自建与收藏歌单、每日推荐与 VIP 音质", [
+            "已同步自建與收藏歌單、每日推薦與 VIP 音質",
+            "Playlists, Daily Recommendations & VIP audio quality synced",
+            "プレイリスト・おすすめ・VIP音質を同期済み",
+            "재생목록, 일일 추천 및 VIP 음질이 동기화됨"
+        ]),
+        ("登录完成后自动同步个人歌单、红心歌曲与每日推荐", [
+            "登入完成後自動同步個人歌單、紅心歌曲與每日推薦",
+            "Playlists, Liked Songs & Daily Recommendations sync automatically after sign-in",
+            "ログイン後に歌単・お気に入り・おすすめが自動同期されます",
+            "로그인 후 개인 재생목록, 좋아요 곡 및 일일 추천이 자동 동기화됩니다"
+        ]),
+        ("二维码过期或扫码后无反应？", [
+            "二維碼過期或掃碼後無反應？",
+            "QR code expired or not responding?",
+            "QRコードが期限切れ・反応しない場合は？",
+            "QR 코드가 만료되었거나 반응이 없나요?"
+        ]),
+        ("点击「刷新二维码」重新获取；若受网络波动影响，可点击「粘贴 Cookie」直接完成登录。", [
+            "點擊「重新整理二維碼」重新取得；若受網路波動影響，可點擊「貼上 Cookie」直接完成登入。",
+            "Click Refresh QR to generate a new code, or use Paste Cookie as a direct fallback.",
+            "「QR更新」で再生成するか、「Cookieを貼り付け」で直接ログインしてください。",
+            "'QR 새로고침'을 누르거나 네트워크가 불안정할 때 '쿠키 붙여넣기'를 사용하세요."
+        ]),
+        ("如何手动获取 MUSIC_U Cookie？", [
+            "如何手動取得 MUSIC_U Cookie？",
+            "How do I copy the MUSIC_U Cookie manually?",
+            "MUSIC_U Cookie を手動取得する方法は？",
+            "MUSIC_U 쿠키를 수동으로 복사하는 방법은?"
+        ]),
+        ("点击「网页端」在浏览器登录网易云，按 F12 打开网络面板复制请求头中的完整 Cookie 后点击「粘贴 Cookie」。", [
+            "點擊「網頁端」在瀏覽器登入網易雲，按 F12 開啟網路面板複製請求標頭中的完整 Cookie 後點擊「貼上 Cookie」。",
+            "Open the web player, sign in, press F12 -> Network, copy the full Cookie header, and click Paste Cookie.",
+            "Web版でログイン後、F12のNetworkからCookieヘッダをコピーして貼り付けてください。",
+            "웹에서 로그인 후 F12 → Network에서 전체 Cookie 헤더를 복사해 붙여넣으세요."
+        ]),
+        ("推荐使用手机 QQ 或微信一键扫码，也支持粘贴 Cookie", [
+            "推薦使用手機 QQ 或微信一鍵掃碼，也支援貼上 Cookie",
+            "Scan QR with QQ or WeChat (recommended), or paste full Cookie",
+            "QQ / WeChat のQRスキャンまたはCookie貼り付けに対応",
+            "QQ 또는 위챗 QR 스캔(권장) 및 쿠키 붙여넣기 지원"
+        ]),
+        ("已同步「我喜欢」、个人歌单与高品/无损音质", [
+            "已同步「我喜歡」、個人歌單與高品/無損音質",
+            "Favorites, playlists & lossless audio quality synced",
+            "お気に入り・歌単・ロスレス音質を同期済み",
+            "좋아요, 개인 재생목록 및 무손실 음질 동기화됨"
+        ]),
+        ("登录后自动同步个人歌单与无损音质权益", [
+            "登入後自動同步個人歌單與無損音質權益",
+            "Playlists and lossless audio tier sync automatically after sign-in",
+            "ログイン後にプレイリストと高音質設定が同期されます",
+            "로그인 후 개인 재생목록과 무손실 음질이 자동 동기화됩니다"
+        ]),
+        ("粘贴 Cookie 提示缺少 qm_keyst 怎么办？", [
+            "貼上 Cookie 提示缺少 qm_keyst 怎麼辦？",
+            "Cookie paste says qm_keyst is missing?",
+            "Cookieに qm_keyst が不足していると表示されたら？",
+            "쿠키 붙여넣기 시 qm_keyst 누락 오류가 뜨나요?"
+        ]),
+        ("控制台 document.cookie 会隐藏敏感字段，建议优先使用「QQ 扫码登录」或「微信扫码登录」，或从 Network 请求头复制完整 Cookie。", [
+            "控制台 document.cookie 會隱藏敏感欄位，建議優先使用「QQ 掃碼登入」或「微信掃碼登入」，或從 Network 請求標頭複製完整 Cookie。",
+            "document.cookie hides HttpOnly fields. Prefer QQ / WeChat QR login, or copy the full Cookie header from DevTools Network.",
+            "document.cookie は HttpOnly 項目を省略します。QRログインか Network ヘッダからのコピーをご利用ください。",
+            "document.cookie는 HttpOnly 필드를 숨깁니다. QR 로그인을 쓰거나 Network 요청 헤더에서 전체 쿠키를 복사하세요."
+        ]),
+        ("二维码已失效或扫描超时？", [
+            "二維碼已失效或掃描逾時？",
+            "QR code expired or timed out?",
+            "QRコードが期限切れ・タイムアウトしましたか？",
+            "QR 코드가 만료되었거나 시간이 초과되었나요?"
+        ]),
+        ("点击「刷新二维码」重新生成即可；手机端确认后约 1–2 秒会自动保存登录状态。", [
+            "點擊「重新整理二維碼」重新產生即可；手機端確認後約 1–2 秒會自動儲存登入狀態。",
+            "Click Refresh QR for a fresh code. Session saves automatically 1–2 seconds after phone confirmation.",
+            "「QR更新」を押して再生成してください。スマホ確認後1〜2秒で自動保存されます。",
+            "'QR 새로고침'으로 다시 생성하세요. 모바일에서 확인 후 1~2초 내에 자동 저장됩니다."
+        ]),
+        ("无需登录即可搜索与试听 B 站纯音频流", [
+            "無需登入即可搜尋與試聽 B 站純音訊串流",
+            "Search and play Bilibili audio streams right away without signing in",
+            "ログイン不要でBilibiliの音声検索と再生が可能です",
+            "로그인 없이도 Bilibili 오디오 검색과 재생이 가능합니다"
+        ]),
+        ("可选登录：扫码或粘贴含 SESSDATA 的 Cookie 同步收藏夹", [
+            "可選登入：掃碼或貼上含 SESSDATA 的 Cookie 同步收藏夾",
+            "Optional sign-in: scan QR or paste Cookie with SESSDATA for favorites",
+            "任意ログイン：QRまたは SESSDATA を含むCookieでお気に入り同期",
+            "선택 로그인: QR 스캔 또는 SESSDATA 포함 쿠키로 즐겨찾기 동기화"
+        ]),
+        ("已同步个人收藏夹与专属音质档位", [
+            "已同步個人收藏夾與專屬音質檔位",
+            "Favorites and account audio tiers synced",
+            "お気に入りフォルダと音質設定を同期済み",
+            "개인 즐겨찾기 및 계정 음질 설정 동기화됨"
+        ]),
+        ("登录后可同步个人收藏夹，大会员解锁无损 FLAC 与杜比音轨", [
+            "登入後可同步個人收藏夾，大會員解鎖無損 FLAC 與杜比音軌",
+            "Sign in to sync favorites; VIP unlocks Lossless FLAC & Dolby audio",
+            "ログインでお気に入り同期、VIPでFLAC/Dolby音質に対応",
+            "로그인 시 즐겨찾기 동기화, VIP는 무손실 FLAC 및 돌비 음질 지원"
+        ]),
+        ("不登录 B 站账号可以听歌吗？", [
+            "不登入 B 站帳號可以聽歌嗎？",
+            "Can I listen to Bilibili without signing in?",
+            "ログインなしで聴けますか？",
+            "Bilibili 로그인 없이도 들을 수 있나요?"
+        ]),
+        ("可以。游客模式支持全站搜索与常规音质播放；登录账号后可读取收藏夹，大会员可开启无损 FLAC。", [
+            "可以。訪客模式支援全站搜尋與一般音質播放；登入帳號後可讀取收藏夾，大會員可開啟無損 FLAC。",
+            "Yes. Guest mode supports full search and standard audio; signing in adds favorites and VIP unlocks FLAC.",
+            "はい。ゲストでも検索と通常再生が可能で、ログインするとお気に入り同期とFLACに対応します。",
+            "네. 게스트 모드로 검색과 기본 재생이 가능하며 로그인 시 즐겨찾기와 FLAC을 지원합니다."
+        ]),
+        ("手动粘贴 Cookie 需要包含什么字段？", [
+            "手動貼上 Cookie 需要包含什麼欄位？",
+            "Which field is needed when pasting a Cookie?",
+            "Cookie貼り付けに必要な項目は？",
+            "쿠키 붙여넣기 시 어떤 필드가 필요한가요?"
+        ]),
+        ("在浏览器登录 bilibili.com 后按 F12，从网络请求头复制包含 SESSDATA 的完整 Cookie 字符串即可。", [
+            "在瀏覽器登入 bilibili.com 後按 F12，從網路請求標頭複製包含 SESSDATA 的完整 Cookie 字串即可。",
+            "Sign in to bilibili.com, press F12 -> Network, and copy the Cookie header containing SESSDATA.",
+            "bilibili.com にログイン後、F12のNetworkから SESSDATA を含むCookieをコピーしてください。",
+            "bilibili.com에 로그인 후 F12 → Network에서 SESSDATA가 포함된 전체 쿠키를 복사하세요."
+        ]),
+        ("Spotify 网页音频引擎已就绪", [
+            "Spotify 網頁音訊引擎已就緒",
+            "Spotify web audio engine ready",
+            "Spotify Webオーディオエンジン準備完了",
+            "Spotify 웹 오디오 엔진 준비됨"
+        ]),
+        ("点击启动内置登录窗口以初始化 Spotify 音频引擎", [
+            "點擊啟動內建登入視窗以初始化 Spotify 音訊引擎",
+            "Click to open the sign-in window and initialize the Spotify engine",
+            "ログイン画面を開いて Spotify エンジンを初期化します",
+            "로그인 창을 열어 Spotify 오디오 엔진을 초기화하세요"
+        ]),
+        ("已连接 Spotify 账号", [
+            "已連線 Spotify 帳號",
+            "Spotify account connected",
+            "Spotify アカウントに接続済み",
+            "Spotify 계정 연결됨"
+        ]),
+        ("在登录窗口登录 Spotify，或直接粘贴令牌 / sp_dc", [
+            "在登入視窗登入 Spotify，或直接貼上權杖 / sp_dc",
+            "Sign in to Spotify in the window, or paste your token / sp_dc",
+            "ウィンドウで Spotify にログインするかトークン / sp_dc を貼り付け",
+            "창에서 Spotify에 로그인하거나 토큰 / sp_dc를 붙여넣으세요"
+        ]),
+        ("令牌已同步，可加载歌单、收藏歌曲与完整曲库", [
+            "權杖已同步，可載入歌單、收藏歌曲與完整曲庫",
+            "Token synced — playlists, liked tracks & full catalog ready",
+            "トークン同期済み・プレイリストと曲庫が利用可能",
+            "토큰 동기화됨 · 재생목록과 전체 카탈로그 이용 가능"
+        ]),
+        ("登录后点击「同步网页令牌」即可同步个人歌单", [
+            "登入後點擊「同步網頁權杖」即可同步個人歌單",
+            "Click Sync Web Token after signing in to load your playlists",
+            "ログイン後に「Webトークン同期」を押して歌単を同期します",
+            "로그인 후 '웹 토큰 동기화'를 눌러 개인 재생목록을 불러오세요"
+        ]),
+        ("网页打不开或登录一直加载？", [
+            "網頁打不開或登入一直載入？",
+            "Sign-in page won't load or hangs?",
+            "ログインページが開けない・読み込みが終わらない？",
+            "로그인 페이지가 열리지 않거나 계속 로딩되나요?"
+        ]),
+        ("Spotify 需要可正常访问海外服务的网络环境，请确认系统代理已开启后再点击登录。", [
+            "Spotify 需要可正常存取海外服務的網路環境，請確認系統代理已開啟後再點擊登入。",
+            "Check your network or system proxy connection to open.spotify.com, then try again.",
+            "Spotify への接続環境（システムプロキシ等）を確認してから再度お試しください。",
+            "Spotify 접속이 가능한 네트워크/시스템 프록시 상태를 확인한 뒤 다시 시도하세요."
+        ]),
+        ("Free 与 Premium 账号有什么差异？", [
+            "Free 與 Premium 帳號有什麼差異？",
+            "Difference between Free and Premium accounts?",
+            "Free と Premium アカウントの違いは？",
+            "Free 계정과 Premium 계정의 차이는?"
+        ]),
+        ("Premium 账号支持完整曲库任意点播与高音质；Free 账号可浏览并同步歌单，部分点播受官方限制。", [
+            "Premium 帳號支援完整曲庫任意點播與高音質；Free 帳號可瀏覽並同步歌單，部分點播受官方限制。",
+            "Premium supports on-demand playback and high quality; Free can browse and sync playlists with official playback limits.",
+            "Premiumはオンデマンド再生と高音質に対応。Freeは歌単同期可能ですが再生に公式制限があります。",
+            "Premium은 온디맨드 재생과 고음질을 지원하며 Free 계정은 재생목록 동기화는 가능하나 일부 재생 제한이 있습니다."
+        ]),
+        ("支持本机文件夹、SMB 共享、WebDAV 与 Subsonic / Navidrome", [
+            "支援本機資料夾、SMB 共用、WebDAV 與 Subsonic / Navidrome",
+            "Supports local folders, SMB shares, WebDAV & Subsonic / Navidrome",
+            "ローカルフォルダ・SMB・WebDAV・Subsonic / Navidrome に対応",
+            "로컬 폴더, SMB 공유, WebDAV 및 Subsonic / Navidrome 지원"
+        ]),
+        ("已添加本地或网络音乐源", [
+            "已新增本機或網路音樂來源",
+            "Configured local/NAS sources:",
+            "追加済みローカル・NASソース:",
+            "추가된 로컬/NAS 소스:"
+        ]),
+        ("选择一个本机音乐文件夹，或添加局域网 NAS 网络源", [
+            "選擇一個本機音樂資料夾，或新增區域網路 NAS 網路來源",
+            "Pick a local music folder or add a LAN NAS source",
+            "ローカルの音楽フォルダを選択するかNASを追加してください",
+            "로컬 음악 폴더를 선택하거나 NAS 네트워크 소스를 추가하세요"
+        ]),
+        ("本地曲库已就绪，支持内嵌与外挂歌词自动匹配", [
+            "本機曲庫已就緒，支援內嵌與外掛歌詞自動配對",
+            "Local library ready with embedded & external lyrics matching",
+            "ローカル曲庫準備完了・内蔵/外部歌詞の自動一致に対応",
+            "로컬 보관함 준비됨 · 내장 및 외부 가사 자동 매칭 지원"
+        ]),
+        ("正在扫描音频标签与封面元数据...", [
+            "正在掃描音訊標籤與封面中繼資料...",
+            "Scanning audio tags and artwork metadata...",
+            "音声タグとアートワークをスキャン中...",
+            "오디오 태그 및 앨범 아트 메타데이터 스캔 중..."
+        ]),
+        ("添加目录后自动索引 FLAC / ALAC / WAV / MP3 等音频文件", [
+            "新增目錄後自動索引 FLAC / ALAC / WAV / MP3 等音訊檔案",
+            "Automatically indexes FLAC, ALAC, WAV, MP3 and more once added",
+            "フォルダ追加後に FLAC / ALAC / WAV / MP3 を自動インデックス",
+            "폴더 추가 후 FLAC / ALAC / WAV / MP3 파일을 자동으로 색인합니다"
+        ]),
+        ("外挂歌词放在独立目录怎么关联？", [
+            "外掛歌詞放在獨立目錄怎麼關聯？",
+            "How do I link an external lyrics folder?",
+            "別フォルダの外部歌詞を紐付けるには？",
+            "별도 폴더의 외부 가사를 연결하려면?"
+        ]),
+        ("在下方点击「添加歌词库目录」，选择存放 .lrc / .ttml 歌词的文件夹即可自动按曲名匹配。", [
+            "在下方點擊「新增歌詞庫目錄」，選擇存放 .lrc / .ttml 歌詞的資料夾即可自動按曲名配對。",
+            "Click Add Lyrics Folder below and pick your .lrc / .ttml directory for automatic track matching.",
+            "下の「歌詞フォルダを追加」から .lrc / .ttml 保存先を選ぶと自動で一致します。",
+            "아래 '가사 폴더 추가'에서 .lrc / .ttml 폴더를 선택하면 곡명에 따라 자동 매칭됩니다."
+        ]),
+        ("目录新增歌曲后没有出现？", [
+            "目錄新增歌曲後沒有出現？",
+            "New tracks not showing up yet?",
+            "追加した曲が表示されない場合は？",
+            "새로 추가한 노래가 목록에 안 보이나요?"
+        ]),
+        ("点击下方「重新扫描曲库」即可快速刷新增量曲目与专辑封面。", [
+            "點擊下方「重新掃描曲庫」即可快速重新整理增量曲目與專輯封面。",
+            "Click Rescan Library below to quickly index newly added tracks and covers.",
+            "下の「ライブラリ再スキャン」で新しい曲とジャケットを更新できます。",
+            "아래 '보관함 다시 스캔'을 눌러 새로 추가된 곡과 커버를 빠르게 갱신하세요."
+        ]),
+        ("已启用 Windows 系统媒体会话监听 (SMTC)", [
+            "已啟用 Windows 系統媒體工作階段監聽 (SMTC)",
+            "Windows media session listener (SMTC) active",
+            "Windows メディアセッション監視 (SMTC) 有効",
+            "Windows 시스템 미디어 세션 감지(SMTC) 활성화됨"
+        ]),
+        ("在任意桌面播放器或浏览器中开始播放音乐", [
+            "在任意桌面播放器或瀏覽器中開始播放音樂",
+            "Start playing music in any desktop player or browser",
+            "任意のデスクトッププレーヤーまたはブラウザで再生してください",
+            "데스크톱 플레이어나 브라우저에서 음악을 재생하세요"
+        ]),
+        ("正在实时同步曲目信息、逐字歌词与音频可视化", [
+            "正在即時同步曲目資訊、逐字歌詞與音訊視覺化",
+            "Syncing live track metadata, lyrics & audio visualizer",
+            "曲情報・逐字歌詞・ビジュアライザーをリアルタイム同期中",
+            "곡 정보, 실시간 가사 및 오디오 비주얼라이저 동기화 중"
+        ]),
+        ("检测到外部播放后自动展示封面、逐字歌词与频谱", [
+            "偵測到外部播放後自動展示封面、逐字歌詞與頻譜",
+            "Artwork, synced lyrics & spectrum appear automatically on playback",
+            "外部再生を検出するとジャケット・歌詞・スペクトラムを自動表示",
+            "외부 재생 감지 시 커버, 실시간 가사 및 스펙트럼이 자동 표시됩니다"
+        ]),
+        ("为什么没有检测到正在播放的软件？", [
+            "為什麼沒有偵測到正在播放的軟體？",
+            "Why isn't my external player detected?",
+            "再生中のアプリが検出されない場合は？",
+            "재생 중인 외부 앱이 감지되지 않는 이유는?"
+        ]),
+        ("请确认外部播放器已开启 Windows 系统媒体控制 (SMTC)，并处于正在播放状态。", [
+            "請確認外部播放器已開啟 Windows 系統媒體控制 (SMTC)，並處於正在播放狀態。",
+            "Ensure Windows Media Controls (SMTC) is enabled in your player and playback is active.",
+            "外部プレーヤーの Windows メディアコントロール (SMTC) が有効で再生中か確認してください。",
+            "외부 플레이어에서 Windows 미디어 제어(SMTC)가 켜져 있고 현재 재생 중인지 확인하세요."
+        ]),
+        ("查看登录引导", [
+            "檢視登入引導",
+            "Sign-In Guide",
+            "ログインガイド",
+            "로그인 안내 보기"
+        ]),
+        ("查看配置引导", [
+            "檢視設定引導",
+            "Setup Guide",
+            "設定ガイド",
+            "설정 안내 보기"
+        ]),
+        ("步骤 1 已就绪（原装客户端已连接） · 步骤 2：点击下方粘贴授权令牌以同步云端歌单与收藏", [
+            "步驟 1 已就緒（原裝用戶端已連線） · 步驟 2：點擊下方貼上授權權杖以同步雲端歌單與收藏",
+            "Step 1 Ready (Official app connected) · Step 2: Paste your token below to sync cloud playlists",
+            "ステップ1完了（公式アプリ接続済み）・ステップ2：下のボタンからトークンを貼り付けて同期",
+            "1단계 완료(공식 앱 연결됨) · 2단계: 아래에서 토큰을 붙여넣어 클라우드 재생목록을 동기화하세요"
+        ]),
+        ("步骤 1：先在原装客户端登录并播放 1 秒 · 步骤 2：粘贴授权令牌以同步云端歌单与收藏", [
+            "步驟 1：先在原裝用戶端登入並播放 1 秒 · 步驟 2：貼上授權權杖以同步雲端歌單與收藏",
+            "Step 1: Sign in & play 1s in the official app · Step 2: Paste your token to sync cloud playlists",
+            "ステップ1：公式アプリで1秒再生 ・ステップ2：トークンを貼り付けてクラウド歌単を同期",
+            "1단계: 공식 앱에서 로그인 후 1초 재생 · 2단계: 토큰을 붙여넣어 클라우드 재생목록 동기화"
+        ]),
+        ("如需查看完整三步配置引导或故障排查，可点击右侧按钮直接进入「音源与账号登录」。", [
+            "如需檢視完整三步設定引導或故障排查，可點擊右側按鈕直接進入「音源與帳號登入」。",
+            "Click Setup Guide on the right to open Sources & Accounts with full 3-step instructions.",
+            "詳細な3ステップ手順とFAQは右の「設定ガイド」から確認できます。",
+            "전체 3단계 안내와 문제 해결은 오른쪽 '설정 안내 보기'에서 확인할 수 있습니다."
+        ]),
+        ("登录网易云音乐账号", [
+            "登入網易雲音樂帳號",
+            "Sign In to NetEase Cloud Music",
+            "NetEase Cloud Music にログイン",
+            "NetEase Cloud Music 로그인"
+        ]),
+        ("支持手机扫码或粘贴 Cookie，登录后自动同步自建与收藏歌单、红心歌曲与每日推荐。", [
+            "支援手機掃碼或貼上 Cookie，登入後自動同步自建與收藏歌單、紅心歌曲與每日推薦。",
+            "Scan QR or paste Cookie to automatically sync your playlists, liked songs, and daily picks.",
+            "QRコードまたはCookieでログインすると歌単・お気に入り・おすすめが自動同期されます。",
+            "QR 스캔 또는 쿠키로 로그인하면 재생목록, 좋아요 곡 및 일일 추천이 자동 동기화됩니다."
+        ]),
+        ("登录 QQ 音乐账号", [
+            "登入 QQ 音樂帳號",
+            "Sign In to QQ Music",
+            "QQ Music にログイン",
+            "QQ Music 로그인"
+        ]),
+        ("支持 QQ / 微信扫码登录或粘贴完整 Cookie，登录后自动同步「我喜欢」与个人歌单。", [
+            "支援 QQ / 微信掃碼登入或貼上完整 Cookie，登入後自動同步「我喜歡」與個人歌單。",
+            "Sign in via QQ / WeChat QR or paste Cookie to sync your Favorites and playlists.",
+            "QQ / WeChat QRまたはCookieでログインするとお気に入りと歌単が同期されます。",
+            "QQ / 위챗 QR 로그인 또는 쿠키로 로그인하면 좋아요 및 개인 재생목록이 동기화됩니다."
+        ]),
+        ("前往扫码登录", [
+            "前往掃碼登入",
+            "Scan QR to Sign In",
+            "QRログインへ",
+            "QR 로그인으로 이동"
+        ]),
+        ("登录 B 站账号以同步收藏夹", [
+            "登入 B 站帳號以同步收藏夾",
+            "Sign In to Bilibili to Sync Favorites",
+            "Bilibili にログインしてお気に入りを同期",
+            "Bilibili 로그인으로 즐겨찾기 동기화"
+        ]),
+        ("游客模式可继续浏览与搜索；登录 B 站账号后可同步个人收藏夹并解锁更高音质。", [
+            "訪客模式可繼續瀏覽與搜尋；登入 B 站帳號後可同步個人收藏夾並解鎖更高音質。",
+            "Guest browsing remains available; sign in to sync your Bilibili favorites and higher audio quality.",
+            "ゲストでも検索・再生可能です。ログインするとお気に入り同期と高音質が利用できます。",
+            "게스트 모드로 계속 탐색할 수 있으며, 로그인 시 즐겨찾기 동기화와 고음질이 활성화됩니다."
+        ]),
     ];
 
     let mut map = HashMap::with_capacity(entries.len() * 2);
@@ -6785,6 +7632,73 @@ mod tests {
                 let tr = translate_ui_text_for(key, lang);
                 assert!(!tr.is_empty(), "empty translation for '{key}' in {lang:?}");
                 if lang != ResolvedLang::ZhTw && !(key == "不透明度" && lang == ResolvedLang::Ja) {
+                    assert_ne!(
+                        tr.as_ref(),
+                        key,
+                        "missing translation for '{key}' in {lang:?}"
+                    );
+                }
+            }
+            let en = translate_ui_text_for(key, ResolvedLang::En);
+            assert!(!contains_cjk(&en), "English translation contains CJK: {en}");
+        }
+    }
+
+    #[test]
+    fn settings_ux_redesign_strings_translate_in_all_five_locales() {
+        let keys = [
+            "音源与账号登录",
+            "外观与材质",
+            "音频与播放",
+            "歌词与桌面歌词",
+            "性能与缓存",
+            "关于与更新",
+            "播放后端切换",
+            "设置分类",
+            "去登录 / 配置",
+            "账号与配置",
+            "已连接",
+            "待配置",
+            "已授权",
+            "待登录",
+            "已登录",
+            "游客模式",
+            "已配置",
+            "待添加",
+            "接管中",
+            "待机监听",
+            "准备与环境",
+            "账号授权登录",
+            "曲库同步就绪",
+            "配置进度",
+            "已全部就绪",
+            "当前步骤",
+            "常见问题与排查",
+            "展开帮助",
+            "Apple Music 原生配置引导",
+            "网易云音乐登录引导",
+            "QQ 音乐登录引导",
+            "B 站音频登录引导",
+            "Spotify 登录引导",
+            "本地与 NAS 曲库配置引导",
+            "外部播放器接管引导",
+            "查看登录引导",
+            "查看配置引导",
+            "登录网易云音乐账号",
+            "登录 QQ 音乐账号",
+            "登录 B 站账号以同步收藏夹",
+        ];
+        for key in keys {
+            assert_eq!(translate_ui_text_for(key, ResolvedLang::ZhCn), key);
+            for lang in [
+                ResolvedLang::ZhTw,
+                ResolvedLang::En,
+                ResolvedLang::Ja,
+                ResolvedLang::Ko,
+            ] {
+                let tr = translate_ui_text_for(key, lang);
+                assert!(!tr.is_empty(), "empty translation for '{key}' in {lang:?}");
+                if lang != ResolvedLang::ZhTw {
                     assert_ne!(
                         tr.as_ref(),
                         key,

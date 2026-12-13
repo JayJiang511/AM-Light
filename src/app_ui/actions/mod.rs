@@ -1579,6 +1579,8 @@ impl AppUi {
             }
             UiAction::OpenSettingsForLocalNas => {
                 self.navigate_to(PageRoute::Settings);
+                self.settings_nav
+                    .open_subpage_instant(settings_nav::SettingsSectionId::Sources);
                 self.settings_scroll_to_local_nas = true;
                 self.nas_editor.open = true;
                 if self.nas_editor.kind == LocalSourceKind::LocalFolder {
@@ -1858,7 +1860,6 @@ impl AppUi {
                 open_external_browser(drm_fix::DRM_FIX_REPO_URL);
             }
             UiAction::OpenSettingsToDiagnostics => {
-                self.settings_scroll_to_compat_diag = true;
                 if self.route == PageRoute::Settings {
                     self.refresh_amp_compat_async(false);
                     if self.recent_playback_mismatches.is_empty() {
@@ -1870,6 +1871,13 @@ impl AppUi {
                 } else {
                     self.navigate_to(PageRoute::Settings);
                 }
+                self.settings_scroll_to_compat_diag = true;
+                self.settings_nav
+                    .open_subpage_instant(settings_nav::SettingsSectionId::Sources);
+                self.scroll_y = 0.0;
+                self.scroll_target_y = 0.0;
+                self.scroll_vel_y = 0.0;
+                self.backdrop_fp.valid = false;
             }
             UiAction::VerifyAmpCommandTable => {
                 if self.amp_compat_checking {
@@ -4235,7 +4243,7 @@ impl AppUi {
                 self.banner_text = None;
             }
             UiAction::SettingsJumpSection(section) => {
-                self.settings_nav.jump_to_section(
+                self.settings_nav.open_subpage(
                     section,
                     &mut self.scroll_y,
                     &mut self.scroll_target_y,
@@ -4244,8 +4252,8 @@ impl AppUi {
                 );
                 self.backdrop_fp.valid = false;
             }
-            UiAction::SettingsExpandOverview => {
-                if self.settings_nav.expand_overview(
+            UiAction::SettingsNavigateRoot => {
+                if self.settings_nav.navigate_root(
                     &mut self.scroll_y,
                     &mut self.scroll_target_y,
                     &mut self.scroll_vel_y,
@@ -4253,6 +4261,25 @@ impl AppUi {
                 ) {
                     self.backdrop_fp.valid = false;
                 }
+            }
+            UiAction::OpenSettingsSubpage(section) => {
+                self.listen_together.modal_open = false;
+                if self.route == PageRoute::Settings {
+                    self.settings_nav.open_subpage(
+                        section,
+                        &mut self.scroll_y,
+                        &mut self.scroll_target_y,
+                        &mut self.scroll_vel_y,
+                        self.settings.reduce_motion,
+                    );
+                } else {
+                    self.navigate_to(PageRoute::Settings);
+                    self.settings_nav.open_subpage_instant(section);
+                    self.scroll_y = 0.0;
+                    self.scroll_target_y = 0.0;
+                    self.scroll_vel_y = 0.0;
+                }
+                self.backdrop_fp.valid = false;
             }
             UiAction::ToggleSettingsDisclosure(section) => {
                 self.settings_nav.toggle_disclosure(section);

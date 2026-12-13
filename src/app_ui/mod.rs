@@ -204,6 +204,7 @@ mod playback_and_sync;
 mod render_loop;
 mod runtime_ctx;
 mod scrollbar;
+mod settings_home;
 mod settings_model;
 pub mod settings_nav;
 mod settings_widgets;
@@ -698,6 +699,7 @@ pub struct AppUi {
     has_active_custom_bg_animation: bool,
     last_custom_bg_active: bool,
     toggle_slide_anims: HashMap<u64, f32>,
+    seg_slide_anims: HashMap<u64, f32>,
     has_settling_toggle: bool,
     #[cfg(test)]
     seen_toggle_ids_this_frame: std::collections::HashSet<u64>,

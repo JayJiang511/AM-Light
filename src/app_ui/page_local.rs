@@ -3481,7 +3481,12 @@ impl AppUi {
         for (lbl, bw, tint, act) in [
             ("打开 Spotify 登录窗口", 162.0f32, Some(acc), UiAction::StartSpotifyLogin),
             ("粘贴令牌 / sp_dc", 122.0, None, UiAction::PasteSpotifyToken),
-            ("前往设置", 92.0, None, UiAction::Navigate(PageRoute::Settings)),
+            (
+                "查看登录引导",
+                104.0,
+                None,
+                UiAction::OpenSettingsSubpage(settings_nav::SettingsSectionId::Sources),
+            ),
         ] {
             let br = RectF::new(bx, by, bw, 32.0);
             self.draw_ipad_pill_btn(r, br, lbl, tint, false, Some(act));
@@ -3497,9 +3502,10 @@ impl AppUi {
         y: f32,
         w: f32,
     ) -> f32 {
-        let card = RectF::new(x0, y + 12.0, w.min(560.0), 140.0);
-        r.fill_rounded_rect(card, 14.0, Theme::bg_elevated());
-        r.stroke_rounded_rect(card, 14.0, Theme::separator(), 1.0);
+        let card = RectF::new(x0, y + 12.0, w.min(600.0), 162.0);
+        let acc = self.settings.playback_backend.accent_color();
+        r.fill_rounded_rect(card, 16.0, Theme::bg_elevated());
+        r.stroke_rounded_rect(card, 16.0, Theme::separator(), 1.0);
         r.draw_text(
             "连接个人资料库",
             RectF::new(card.x + 22.0, card.y + 18.0, card.w - 44.0, 24.0),
@@ -3510,22 +3516,42 @@ impl AppUi {
             true,
             false,
         );
+        let step1_ok = self.official_account.signed_in || self.agent_status.connected;
+        let step_line = if step1_ok {
+            "步骤 1 已就绪（原装客户端已连接） · 步骤 2：点击下方粘贴授权令牌以同步云端歌单与收藏"
+        } else {
+            "步骤 1：先在原装客户端登录并播放 1 秒 · 步骤 2：粘贴授权令牌以同步云端歌单与收藏"
+        };
         r.draw_text(
-            "播放已自动读取桌面版 Apple Music 登录状态；如需加载云端歌单与收藏，可直接按 Ctrl+V 或点击下方粘贴 Media-User-Token。",
-            RectF::new(card.x + 22.0, card.y + 46.0, card.w - 44.0, 40.0),
-            12.8,
+            step_line,
+            RectF::new(card.x + 22.0, card.y + 46.0, card.w - 44.0, 22.0),
+            12.2,
+            500,
+            if step1_ok {
+                Theme::signal_green()
+            } else {
+                Theme::signal_amber()
+            },
+            TextAlign::Left,
+            true,
+            false,
+        );
+        r.draw_text(
+            "如需查看完整三步配置引导或故障排查，可点击右侧按钮直接进入「音源与账号登录」。",
+            RectF::new(card.x + 22.0, card.y + 72.0, card.w - 44.0, 34.0),
+            12.2,
             400,
             Theme::text_secondary(),
             TextAlign::Left,
             false,
             true,
         );
-        let paste_btn = RectF::new(card.x + 22.0, card.bottom() - 40.0, 146.0, 30.0);
+        let paste_btn = RectF::new(card.x + 22.0, card.bottom() - 44.0, 146.0, 32.0);
         let phov = paste_btn.contains(self.mouse_pos.0, self.mouse_pos.1);
         r.draw_liquid_glass_button(
             paste_btn,
-            15.0,
-            GlassBtnVariant::Tinted(Theme::accent()),
+            16.0,
+            GlassBtnVariant::Tinted(acc),
             phov,
             self.mouse_down,
             self.mouse_pos,
@@ -3536,7 +3562,7 @@ impl AppUi {
             paste_btn,
             13.0,
             600,
-            Theme::text_primary(),
+            Theme::on_accent(acc),
             TextAlign::Center,
             true,
             false,
@@ -3546,11 +3572,11 @@ impl AppUi {
             action: UiAction::PasteUserToken,
         });
 
-        let btn = RectF::new(paste_btn.right() + 10.0, card.bottom() - 40.0, 112.0, 30.0);
+        let btn = RectF::new(paste_btn.right() + 10.0, card.bottom() - 44.0, 128.0, 32.0);
         let bhov = btn.contains(self.mouse_pos.0, self.mouse_pos.1);
         r.draw_liquid_glass_button(
             btn,
-            15.0,
+            16.0,
             GlassBtnVariant::Regular,
             bhov,
             self.mouse_down,
@@ -3558,7 +3584,7 @@ impl AppUi {
             self.glass_off(),
         );
         r.draw_text(
-            "前往设置",
+            "查看配置引导",
             btn,
             13.0,
             500,
@@ -3569,8 +3595,78 @@ impl AppUi {
         );
         self.hit_regions.push(HitRegion {
             rect: btn,
-            action: UiAction::Navigate(PageRoute::Settings),
+            action: UiAction::OpenSettingsSubpage(settings_nav::SettingsSectionId::Sources),
         });
+        card.bottom() + 24.0
+    }
+
+    pub(in crate::app_ui) fn draw_backend_login_empty_prompt(
+        &mut self,
+        r: &mut D2DRenderer,
+        x0: f32,
+        y: f32,
+        w: f32,
+    ) -> f32 {
+        let be = self.settings.playback_backend;
+        let acc = be.accent_color();
+        let (title, body, primary_lbl, primary_act) = match be {
+            PlaybackBackend::NetEase => (
+                "登录网易云音乐账号",
+                "支持手机扫码或粘贴 Cookie，登录后自动同步自建与收藏歌单、红心歌曲与每日推荐。",
+                "扫码登录",
+                UiAction::OpenSettingsSubpage(settings_nav::SettingsSectionId::Sources),
+            ),
+            PlaybackBackend::QQMusic => (
+                "登录 QQ 音乐账号",
+                "支持 QQ / 微信扫码登录或粘贴完整 Cookie，登录后自动同步「我喜欢」与个人歌单。",
+                "前往扫码登录",
+                UiAction::OpenSettingsSubpage(settings_nav::SettingsSectionId::Sources),
+            ),
+            PlaybackBackend::Bilibili => (
+                "登录 B 站账号以同步收藏夹",
+                "游客模式可继续浏览与搜索；登录 B 站账号后可同步个人收藏夹并解锁更高音质。",
+                "前往扫码登录",
+                UiAction::OpenSettingsSubpage(settings_nav::SettingsSectionId::Sources),
+            ),
+            _ => return y + 24.0,
+        };
+        let card = RectF::new(x0, y + 12.0, w.min(600.0), 148.0);
+        r.fill_rounded_rect(card, 16.0, Theme::bg_elevated());
+        r.stroke_rounded_rect(card, 16.0, acc.with_alpha(0.32), 1.0);
+        r.draw_text(
+            title,
+            RectF::new(card.x + 22.0, card.y + 18.0, card.w - 44.0, 26.0),
+            17.0,
+            700,
+            Theme::text_primary(),
+            TextAlign::Left,
+            true,
+            false,
+        );
+        r.draw_text(
+            body,
+            RectF::new(card.x + 22.0, card.y + 48.0, card.w - 44.0, 40.0),
+            12.6,
+            400,
+            Theme::text_secondary(),
+            TextAlign::Left,
+            false,
+            true,
+        );
+        let by = card.bottom() - 44.0;
+        let p_r = RectF::new(card.x + 22.0, by, 132.0, 32.0);
+        self.draw_ipad_pill_btn(r, p_r, primary_lbl, Some(acc), false, Some(primary_act));
+        let g_r = RectF::new(p_r.right() + 10.0, by, 116.0, 32.0);
+        self.draw_ipad_pill_btn(
+            r,
+            g_r,
+            "查看登录引导",
+            None,
+            false,
+            Some(UiAction::OpenSettingsSubpage(
+                settings_nav::SettingsSectionId::Sources,
+            )),
+        );
         card.bottom() + 24.0
     }
 

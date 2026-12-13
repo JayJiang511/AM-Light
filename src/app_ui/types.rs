@@ -1064,7 +1064,8 @@ pub enum UiAction {
     DeleteDownload(String),
     // Settings actions
     SettingsJumpSection(settings_nav::SettingsSectionId),
-    SettingsExpandOverview,
+    SettingsNavigateRoot,
+    OpenSettingsSubpage(settings_nav::SettingsSectionId),
     ToggleSettingsDisclosure(settings_nav::SettingsDisclosureSection),
     SetAppLanguage(AppLanguage),
     SetThemeMode(AppThemeMode),

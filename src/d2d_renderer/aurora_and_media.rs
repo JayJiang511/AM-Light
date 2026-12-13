@@ -2306,6 +2306,65 @@ impl D2DRenderer {
                         add_poly(&ribbon, true, true);
                     }
                 }
+                IconGeomKind::MoonCrescent => {
+                    // Clean outlined crescent moon opening toward top-right (matches Reference Image 1)
+                    let r = 0.72f32;
+                    let a_start = -0.54 * PI;
+                    let a_end = -1.94 * PI;
+                    let steps = 18usize;
+                    let p0 = (r * a_start.cos(), r * a_start.sin());
+                    sink.BeginFigure(pt2(p0.0, p0.1), D2D1_FIGURE_BEGIN_HOLLOW);
+                    for k in 1..=steps {
+                        let a = a_start + (k as f32 / steps as f32) * (a_end - a_start);
+                        sink.AddLine(pt2(r * a.cos(), r * a.sin()));
+                    }
+                    sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                        point1: pt2(0.14, 0.28),
+                        point2: pt2(-0.24, -0.10),
+                        point3: pt2(p0.0, p0.1),
+                    });
+                    sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                }
+                IconGeomKind::SparklesOutlineStar => {
+                    // Hollow 4-point rounded sparkle star + top-right '+' glint (matches Reference Image 1)
+                    let cx0 = -0.06f32;
+                    let cy0 = 0.06f32;
+                    sink.BeginFigure(pt2(cx0, -0.66), D2D1_FIGURE_BEGIN_HOLLOW);
+                    sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                        point1: pt2(cx0 + 0.08, -0.14),
+                        point2: pt2(cx0 + 0.14, cy0 - 0.08),
+                        point3: pt2(0.58, cy0),
+                    });
+                    sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                        point1: pt2(cx0 + 0.14, cy0 + 0.08),
+                        point2: pt2(cx0 + 0.08, 0.24),
+                        point3: pt2(cx0, 0.74),
+                    });
+                    sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                        point1: pt2(cx0 - 0.08, 0.24),
+                        point2: pt2(cx0 - 0.14, cy0 + 0.08),
+                        point3: pt2(-0.70, cy0),
+                    });
+                    sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                        point1: pt2(cx0 - 0.14, cy0 - 0.08),
+                        point2: pt2(cx0 - 0.08, -0.14),
+                        point3: pt2(cx0, -0.66),
+                    });
+                    sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                    // Small top-right '+' glint
+                    add_poly(&[(0.54, -0.72), (0.54, -0.36)], false, false);
+                    add_poly(&[(0.36, -0.54), (0.72, -0.54)], false, false);
+                }
+                IconGeomKind::LayersStrokes => {
+                    // 3 stacked frosted planes
+                    add_poly(
+                        &[(0.0, -0.68), (0.72, -0.32), (0.0, 0.04), (-0.72, -0.32)],
+                        false,
+                        true,
+                    );
+                    add_poly(&[(-0.72, 0.04), (0.0, 0.38), (0.72, 0.04)], false, false);
+                    add_poly(&[(-0.72, 0.36), (0.0, 0.70), (0.72, 0.36)], false, false);
+                }
             }
 
             sink.Close().ok()?;
@@ -2776,6 +2835,78 @@ impl D2DRenderer {
                         sw_t,
                     );
                 }
+            }
+            SfIcon::Sun => {
+                let sw_s = (s * 0.165).clamp(1.25, 1.95);
+                self.stroke_circle(cx, cy, s * 0.32, color, sw_s);
+                for i in 0..8 {
+                    let a = (i as f32) * (PI * 0.25);
+                    self.draw_line(
+                        cx + s * 0.56 * a.cos(),
+                        cy + s * 0.56 * a.sin(),
+                        cx + s * 0.78 * a.cos(),
+                        cy + s * 0.78 * a.sin(),
+                        color,
+                        sw_s,
+                    );
+                }
+            }
+            SfIcon::Moon => {
+                let sw_m = (s * 0.165).clamp(1.25, 1.95);
+                self.stroke_cached_icon_geom(IconGeomKind::MoonCrescent, cx, cy, s, color, sw_m);
+            }
+            SfIcon::SparklesOutline => {
+                let sw_sp = (s * 0.155).clamp(1.20, 1.85);
+                self.stroke_cached_icon_geom(
+                    IconGeomKind::SparklesOutlineStar,
+                    cx,
+                    cy,
+                    s,
+                    color,
+                    sw_sp,
+                );
+                self.stroke_circle(cx - s * 0.54, cy + s * 0.56, s * 0.12, color, sw_sp * 0.9);
+            }
+            SfIcon::Monitor => {
+                let sw_mon = (s * 0.165).clamp(1.25, 1.90);
+                let screen = RectF::new(cx - s * 0.74, cy - s * 0.58, s * 1.48, s * 0.96);
+                self.stroke_rounded_rect(screen, s * 0.18, color, sw_mon);
+                self.draw_line(cx, cy + s * 0.38, cx, cy + s * 0.66, color, sw_mon);
+                self.draw_line(
+                    cx - s * 0.36,
+                    cy + s * 0.66,
+                    cx + s * 0.36,
+                    cy + s * 0.66,
+                    color,
+                    sw_mon,
+                );
+            }
+            SfIcon::Layers => {
+                let sw_l = (s * 0.155).clamp(1.20, 1.85);
+                self.stroke_cached_icon_geom(IconGeomKind::LayersStrokes, cx, cy, s, color, sw_l);
+            }
+            SfIcon::SquareBox => {
+                let sw_sq = (s * 0.165).clamp(1.25, 1.90);
+                let box_r = RectF::new(cx - s * 0.62, cy - s * 0.62, s * 1.24, s * 1.24);
+                self.stroke_rounded_rect(box_r, s * 0.28, color, sw_sq);
+            }
+            SfIcon::AlignLeft => {
+                let sw_a = (s * 0.165).clamp(1.25, 1.90);
+                self.draw_line(cx - s * 0.66, cy - s * 0.44, cx + s * 0.66, cy - s * 0.44, color, sw_a);
+                self.draw_line(cx - s * 0.66, cy, cx + s * 0.24, cy, color, sw_a);
+                self.draw_line(cx - s * 0.66, cy + s * 0.44, cx + s * 0.48, cy + s * 0.44, color, sw_a);
+            }
+            SfIcon::AlignCenter => {
+                let sw_a = (s * 0.165).clamp(1.25, 1.90);
+                self.draw_line(cx - s * 0.66, cy - s * 0.44, cx + s * 0.66, cy - s * 0.44, color, sw_a);
+                self.draw_line(cx - s * 0.42, cy, cx + s * 0.42, cy, color, sw_a);
+                self.draw_line(cx - s * 0.54, cy + s * 0.44, cx + s * 0.54, cy + s * 0.44, color, sw_a);
+            }
+            SfIcon::AlignRight => {
+                let sw_a = (s * 0.165).clamp(1.25, 1.90);
+                self.draw_line(cx - s * 0.66, cy - s * 0.44, cx + s * 0.66, cy - s * 0.44, color, sw_a);
+                self.draw_line(cx - s * 0.24, cy, cx + s * 0.66, cy, color, sw_a);
+                self.draw_line(cx - s * 0.48, cy + s * 0.44, cx + s * 0.66, cy + s * 0.44, color, sw_a);
             }
         }
         let _ = D2D_SIZE_F::default();

@@ -3760,6 +3760,9 @@ fn test_hard_gate_4_zero_disk_pollution_and_visual_png_export() {
         perf_policy::report_frame_render_ratio(2.0, 16.67);
 
         renderer.reset_frame_stats();
+        ui.execute_action(UiAction::SettingsJumpSection(
+            am_light_lib::app_ui::settings_nav::SettingsSectionId::Performance,
+        ));
         ui.scroll_y = 0.0;
         ui.scroll_target_y = 0.0;
         ui.step_and_render_ex(&mut renderer, 1.0 / 60.0, false);

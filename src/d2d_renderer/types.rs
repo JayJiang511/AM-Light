@@ -1010,6 +1010,22 @@ pub enum SfIcon {
     Comment,
     /// Outlined thumbs-up (comment like count).
     ThumbUp,
+    /// Outlined sun with 8 radial rays (Light mode / Classic).
+    Sun,
+    /// Outlined crescent moon (Dark mode).
+    Moon,
+    /// Outlined 4-point sparkle with glint & dot (Liquid Glass).
+    SparklesOutline,
+    /// Outlined desktop monitor (Follow System).
+    Monitor,
+    /// Stacked frosted layers (Frosted Glass).
+    Layers,
+    /// Clean rounded solid surface square (Solid mode).
+    SquareBox,
+    /// Horizontal text alignment icons (Lyrics alignment).
+    AlignLeft,
+    AlignCenter,
+    AlignRight,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1090,6 +1106,9 @@ pub(in crate::d2d_renderer) enum IconGeomKind {
     HeartOutline,
     HeartbeatPulse,
     HiResWaveMark,
+    MoonCrescent,
+    SparklesOutlineStar,
+    LayersStrokes,
 }
 
 pub(in crate::d2d_renderer) struct LruNode<K, V> {

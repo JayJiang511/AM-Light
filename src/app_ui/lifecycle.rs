@@ -612,6 +612,7 @@ impl AppUi {
             has_active_custom_bg_animation: false,
             last_custom_bg_active: false,
             toggle_slide_anims: HashMap::with_capacity(24),
+            seg_slide_anims: HashMap::with_capacity(24),
             has_settling_toggle: false,
             #[cfg(test)]
             seen_toggle_ids_this_frame: std::collections::HashSet::new(),
@@ -3009,10 +3010,8 @@ impl AppUi {
                 self.am_native_guide_expanded.hash(&mut ch);
                 self.perf_policy_expanded.hash(&mut ch);
                 self.settings_nav.disclosures.hash(&mut ch);
-                std::mem::discriminant(&self.settings_nav.mode).hash(&mut ch);
-                self.settings_nav.active_section.hash(&mut ch);
-                self.settings_nav.compact_pills.hash(&mut ch);
-                (self.settings_nav.dock_alpha_spring.value.clamp(0.0, 1.0) * 255.0)
+                self.settings_nav.active_subpage.hash(&mut ch);
+                (self.settings_nav.subpage_trans_spring.value.clamp(0.0, 1.0) * 255.0)
                     .round()
                     .to_bits()
                     .hash(&mut ch);
@@ -3047,6 +3046,12 @@ impl AppUi {
                     tog_fold ^= k.rotate_left((q & 31) as u32) ^ (q << 40);
                 }
                 tog_fold.hash(&mut ch);
+                let mut seg_fold = self.seg_slide_anims.len() as u64;
+                for (&k, &v) in &self.seg_slide_anims {
+                    let q = (v.clamp(0.0, 16.0) * 255.0).round() as u64;
+                    seg_fold ^= k.rotate_left((q & 31) as u32) ^ (q << 36);
+                }
+                seg_fold.hash(&mut ch);
             }
             PageRoute::Visualizer => {}
         }

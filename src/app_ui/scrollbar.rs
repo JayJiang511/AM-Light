@@ -304,11 +304,7 @@ impl AppUi {
     /// Returns the safe vertical margins `(top_safe_y, bottom_safe_y)` for the floating scrollbar
     /// relative to `content_area`, respecting the top navigation bar / Settings dock and bottom MiniPlayer.
     pub(in crate::app_ui) fn page_scrollbar_safe_margins(&self) -> (f32, f32) {
-        let top = if self.route == PageRoute::Settings && self.settings_nav.is_dock_bar_visible() {
-            self.settings_nav.top_guard_bottom() + 8.0
-        } else {
-            TOP_BAR_GUARD_H + 8.0
-        };
+        let top = TOP_BAR_GUARD_H + 8.0;
         let bottom = Theme::MINI_PLAYER_HEIGHT + Theme::MINI_PLAYER_BOTTOM_MARGIN + 12.0;
         (top, bottom)
     }

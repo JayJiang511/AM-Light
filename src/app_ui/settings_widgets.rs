@@ -262,87 +262,231 @@ impl AppUi {
         font_size: f32,
         mono: bool,
     ) {
+        let with_icons = items.map(|(lbl, sel, act)| (None, lbl, sel, act));
+        self.draw_ipad_segmented_icons(r, rect, with_icons, font_size, mono);
+    }
+
+    /// Unified Reference Image 1 full-capsule pill segmented control with sliding active thumb,
+    /// zero vertical dividers, smooth hover tint, and optional per-segment `SfIcon` glyphs.
+    pub(in crate::app_ui) fn draw_ipad_segmented_icons<const N: usize>(
+        &mut self,
+        r: &mut D2DRenderer,
+        rect: RectF,
+        items: [(Option<SfIcon>, &str, bool, UiAction); N],
+        font_size: f32,
+        mono: bool,
+    ) {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+
         let is_light = Theme::is_light();
-        r.fill_rounded_rect(
-            rect,
-            9.5,
-            if is_light {
-                Color::rgba(118, 118, 128, 0.14)
-            } else {
-                Color::rgba(118, 118, 128, 0.24)
-            },
-        );
+        // Guarantee comfortable 34..38 DIP capsule hit height (Apple HIG segmented control touch/click target)
+        let norm_h = rect.h.max(34.0);
+        let rect = RectF::new(rect.x, rect.center_y() - norm_h * 0.5, rect.w, norm_h);
+        let outer_rad = rect.h * 0.5;
+        let track_fill = if is_light {
+            Color::rgba(238, 242, 247, 0.92)
+        } else {
+            Color::rgba(255, 255, 255, 0.08)
+        };
+        let track_border = if is_light {
+            Color::rgba(148, 163, 184, 0.28)
+        } else {
+            Color::rgba(255, 255, 255, 0.12)
+        };
+        r.fill_rounded_rect(rect, outer_rad, track_fill);
+        r.stroke_rounded_rect(rect, outer_rad, track_border, 1.0);
+
         if N == 0 {
             return;
         }
-        let pad = 2.5f32;
+
+        let pad = 3.0f32;
         let seg_w = ((rect.w - pad * 2.0) / (N as f32)).max(12.0);
         let seg_h = (rect.h - pad * 2.0).max(16.0);
+        let pill_rad = seg_h * 0.5;
+
         let mut sel_idx: Option<usize> = None;
-        for (i, &(_, sel, _)) in items.iter().enumerate() {
+        let mut ctrl_hasher = DefaultHasher::new();
+        N.hash(&mut ctrl_hasher);
+        std::mem::discriminant(&items[0].3).hash(&mut ctrl_hasher);
+        for (i, &(ic, lbl, sel, _)) in items.iter().enumerate() {
+            lbl.hash(&mut ctrl_hasher);
+            ic.is_some().hash(&mut ctrl_hasher);
             if sel {
                 sel_idx = Some(i);
             }
         }
-        // Subtle vertical separators between inactive adjacent segments (authentic iPadOS control)
-        for i in 1..N {
-            if sel_idx != Some(i - 1) && sel_idx != Some(i) {
-                let sx = rect.x + pad + (i as f32) * seg_w;
-                r.draw_line(
-                    sx,
-                    rect.y + 7.5,
-                    sx,
-                    rect.bottom() - 7.5,
-                    Theme::ink(0.12),
-                    1.0,
-                );
-            }
-        }
-        for (i, (lbl, sel, act)) in items.into_iter().enumerate() {
+        let seg_ctrl_key = ctrl_hasher.finish();
+
+        // Pass 1: Evaluate hover state & paint soft pill hover tint on inactive segments
+        let mut hov_alphas = [0.0f32; N];
+        let top_guard = self.settings_top_guard_y();
+        for i in 0..N {
             let sr = RectF::new(
                 rect.x + pad + (i as f32) * seg_w,
                 rect.y + pad,
                 seg_w,
                 seg_h,
             );
-            let hov = self.mouse_pos.1 >= self.settings_top_guard_y()
+            let sel = sel_idx == Some(i);
+            let hov = self.mouse_pos.1 >= top_guard
                 && sr.contains(self.mouse_pos.0, self.mouse_pos.1);
-            let seg_key = fnv1a_hover_key("ipad_seg", lbl)
-                ^ (((rect.y + self.scroll_y).round() as i32 as u64) << 16)
-                ^ (i as u64);
+            let seg_key = seg_ctrl_key.rotate_left((i as u32) * 5 + 3) ^ ((i as u64) + 1);
             let hov_t = self.eval_hover_alpha(seg_key, !sel && hov);
-            if sel {
-                if is_light {
-                    r.fill_rounded_rect(
-                        RectF::new(sr.x, sr.y + 1.0, sr.w, sr.h),
-                        7.2,
-                        Color::rgba(0, 0, 0, 0.08),
-                    );
-                    r.fill_rounded_rect(sr, 7.2, Color::rgb(255, 255, 255));
-                    r.stroke_rounded_rect(sr, 7.2, Color::rgba(0, 0, 0, 0.08), 0.75);
+            hov_alphas[i] = hov_t;
+            if !sel && hov_t > 0.005 {
+                let hover_fill = if is_light {
+                    Color::rgba(15, 23, 42, 0.055 * hov_t)
                 } else {
-                    r.fill_rounded_rect(sr, 7.2, Color::rgb(64, 64, 70));
-                    r.stroke_rounded_rect(sr, 7.2, Color::rgba(255, 255, 255, 0.09), 1.0);
-                }
-            } else if hov_t > 0.005 {
-                r.fill_rounded_rect(sr, 7.2, Theme::ink(0.06 * hov_t));
-            }
-            let fg = if sel {
-                Theme::text_primary()
-            } else {
-                let base_fg = if is_light {
-                    Theme::text_secondary()
-                } else {
-                    Color::rgba(255, 255, 255, 0.72)
+                    Color::rgba(255, 255, 255, 0.065 * hov_t)
                 };
-                base_fg.lerp(Theme::text_primary(), hov_t)
+                r.fill_rounded_rect(sr, pill_rad, hover_fill);
+            }
+        }
+
+        // Pass 2: Sliding full-capsule active thumb (exponential spring, instant under reduce_motion)
+        if let Some(idx) = sel_idx {
+            let target = idx as f32;
+            let entry = self.seg_slide_anims.entry(seg_ctrl_key).or_insert(target);
+            let anim_pos = if self.settings.reduce_motion {
+                *entry = target;
+                target
+            } else if (*entry - target).abs() < 0.004 {
+                *entry = target;
+                target
+            } else {
+                let k = (1.0 - (-22.0 * self.frame_dt).exp()).clamp(0.08, 1.0);
+                *entry += (target - *entry) * k;
+                if (*entry - target).abs() < 0.004 {
+                    *entry = target;
+                } else {
+                    self.has_settling_toggle = true;
+                }
+                *entry
             };
-            if mono {
+            let clamped_pos = anim_pos.clamp(0.0, (N.saturating_sub(1)) as f32);
+            let thumb = RectF::new(
+                rect.x + pad + clamped_pos * seg_w,
+                rect.y + pad,
+                seg_w,
+                seg_h,
+            );
+            if is_light {
+                if self.surface_style() != UiSurfaceStyle::FrostedGlass {
+                    r.fill_rounded_rect(
+                        RectF::new(thumb.x, thumb.y + 1.2, thumb.w, thumb.h),
+                        pill_rad,
+                        Color::rgba(15, 23, 42, 0.055),
+                    );
+                    r.fill_rounded_rect(
+                        RectF::new(thumb.x, thumb.y + 0.5, thumb.w, thumb.h),
+                        pill_rad,
+                        Color::rgba(15, 23, 42, 0.03),
+                    );
+                }
+                r.fill_rounded_rect(thumb, pill_rad, Color::rgb(255, 255, 255));
+                r.stroke_rounded_rect(thumb, pill_rad, Color::rgba(15, 23, 42, 0.06), 1.0);
+            } else {
+                r.fill_rounded_rect(thumb, pill_rad, Color::rgba(255, 255, 255, 0.18));
+                r.stroke_rounded_rect(thumb, pill_rad, Color::rgba(255, 255, 255, 0.22), 1.0);
+            }
+        } else {
+            self.seg_slide_anims.remove(&seg_ctrl_key);
+        }
+
+        // Pass 3: Crisp segment icons + labels + hit regions
+        let active_fg = if is_light {
+            Color::rgb(15, 23, 42)
+        } else {
+            Color::rgb(255, 255, 255)
+        };
+        let inactive_fg = if is_light {
+            Color::rgb(82, 96, 116)
+        } else {
+            Color::rgba(255, 255, 255, 0.68)
+        };
+
+        for (i, (icon_opt, lbl, sel, act)) in items.into_iter().enumerate() {
+            let sr = RectF::new(
+                rect.x + pad + (i as f32) * seg_w,
+                rect.y + pad,
+                seg_w,
+                seg_h,
+            );
+            let hov_t = hov_alphas[i];
+            let fg = if sel {
+                active_fg
+            } else {
+                inactive_fg.lerp(active_fg, hov_t)
+            };
+            let weight = if sel { 600 } else { 500 };
+
+            if let Some(icon) = icon_opt {
+                let translated = i18n::translate_ui_text(lbl);
+                let text_w = r.measure_single_line_text_width(&translated, font_size, weight);
+                let icon_sz = (font_size + 1.8).clamp(12.5, 15.0);
+                let gap = 5.5f32;
+                let cluster_w = icon_sz + gap + text_w;
+                if cluster_w + 10.0 <= sr.w {
+                    let start_x = sr.center_x() - cluster_w * 0.5;
+                    r.draw_icon(
+                        icon,
+                        RectF::new(start_x, sr.center_y() - icon_sz * 0.5, icon_sz, icon_sz),
+                        fg,
+                    );
+                    let tx = start_x + icon_sz + gap;
+                    let tw = (sr.right() - 4.0 - tx).max(12.0);
+                    if mono {
+                        r.draw_mono_text(
+                            lbl,
+                            RectF::new(tx, sr.y, tw, sr.h),
+                            font_size,
+                            weight,
+                            fg,
+                            TextAlign::Left,
+                            true,
+                        );
+                    } else {
+                        r.draw_text(
+                            lbl,
+                            RectF::new(tx, sr.y, tw, sr.h),
+                            font_size,
+                            weight,
+                            fg,
+                            TextAlign::Left,
+                            true,
+                            false,
+                        );
+                    }
+                } else if mono {
+                    r.draw_mono_text(
+                        lbl,
+                        sr.inset(3.0, 0.0),
+                        font_size,
+                        weight,
+                        fg,
+                        TextAlign::Center,
+                        true,
+                    );
+                } else {
+                    r.draw_text(
+                        lbl,
+                        sr.inset(4.0, 0.0),
+                        font_size,
+                        weight,
+                        fg,
+                        TextAlign::Center,
+                        true,
+                        false,
+                    );
+                }
+            } else if mono {
                 r.draw_mono_text(
                     lbl,
-                    sr.inset(2.0, 0.0),
+                    sr.inset(3.0, 0.0),
                     font_size,
-                    if sel { 600 } else { 500 },
+                    weight,
                     fg,
                     TextAlign::Center,
                     true,
@@ -350,15 +494,16 @@ impl AppUi {
             } else {
                 r.draw_text(
                     lbl,
-                    sr.inset(3.0, 0.0),
+                    sr.inset(4.0, 0.0),
                     font_size,
-                    if sel { 600 } else { 400 },
+                    weight,
                     fg,
                     TextAlign::Center,
                     true,
                     false,
                 );
             }
+
             self.hit_regions.push(HitRegion {
                 rect: sr,
                 action: act,
@@ -747,7 +892,7 @@ impl AppUi {
         if self.settings_scroll_to_local_nas {
             self.settings_scroll_to_local_nas = false;
             self.settings_nav
-                .dock_instant(settings_nav::SettingsSectionId::Sources);
+                .open_subpage_instant(settings_nav::SettingsSectionId::Sources);
             self.scroll_target_y = (y - start_y - 10.0).max(0.0);
         }
         let be_accent = PlaybackBackend::Local.accent_color();
