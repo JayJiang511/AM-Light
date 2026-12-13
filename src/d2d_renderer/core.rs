@@ -21,6 +21,7 @@ impl D2DRenderer {
 
             let mut d3d_device: Option<ID3D11Device> = None;
             let mut d3d_video_support = false;
+            let mut d3d_is_warp = false;
             let hr_hw_vid = D3D11CreateDevice(
                 None,
                 D3D_DRIVER_TYPE_HARDWARE,
@@ -61,9 +62,11 @@ impl D2DRenderer {
                         None,
                     )
                     .map_err(|e| format!("D3D11CreateDevice 失败: {e}"))?;
+                    d3d_is_warp = true;
                 }
             }
             let d3d_device = d3d_device.ok_or_else(|| "D3D11Device 为空".to_string())?;
+            let d3d_feature_level = d3d_device.GetFeatureLevel();
 
             // Enable thread-safe immediate-context protection for shared MF DXVA video threads.
             if let Ok(mt) = d3d_device.cast::<ID3D11Multithread>() {
@@ -105,6 +108,22 @@ impl D2DRenderer {
             let adapter = dxgi_device
                 .GetAdapter()
                 .map_err(|e| format!("GetAdapter 失败: {e}"))?;
+            if !d3d_is_warp {
+                if let Ok(desc) = adapter.GetDesc() {
+                    if desc.VendorId == 0x1414 && desc.DeviceId == 0x008C {
+                        d3d_is_warp = true;
+                    }
+                }
+            }
+            let initial_shader_profile =
+                crate::viz_shader_cache::ShaderProfile::for_feature_level(d3d_feature_level);
+            crate::logger::info(
+                "d2d",
+                &format!(
+                    "D3D11 initialized (fl=0x{:X}, warp={d3d_is_warp}, video={d3d_video_support}, shader_profile={initial_shader_profile:?})",
+                    d3d_feature_level.0
+                ),
+            );
             let dxgi_adapter3 = adapter.cast::<IDXGIAdapter3>().ok();
             let dxgi_factory: IDXGIFactory2 = adapter
                 .GetParent()
@@ -1369,10 +1388,15 @@ impl D2DRenderer {
                 waterfall_scroll_acc: 0.0,
                 waterfall_display_max_hz: 24_000.0,
                 viz_surfaces: Vec::new(),
+                d3d_feature_level,
+                d3d_is_warp,
                 viz_shaders_gpu: None,
                 viz_shaders_gpu_failed: false,
+                viz_shaders_profile: initial_shader_profile,
                 audiolink_gpu: None,
                 audiolink_gpu_failed: false,
+                audiolink_shader_profile: initial_shader_profile,
+                audiolink_curved_stage_unavailable: false,
                 font_cache: HashMap::new(),
                 ellipsis_cache: HashMap::new(),
                 text_layout_cache: IndexLru::with_capacity(1024),

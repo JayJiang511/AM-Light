@@ -426,45 +426,45 @@ impl D2DRenderer {
                             M31: ox,
                             M32: oy,
                         });
-                        let lp = D2D1_LAYER_PARAMETERS1 {
-                            contentBounds: full_mesh_rc,
-                            geometricMask: std::mem::ManuallyDrop::new(None),
-                            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-                            maskTransform: Matrix3x2::identity(),
-                            opacity: 1.0,
-                            opacityBrush: std::mem::ManuallyDrop::new(Some(
-                                feather.cast().unwrap(),
-                            )),
-                            layerOptions: D2D1_LAYER_OPTIONS1_NONE,
-                        };
-                        self.dc.PushLayer(&lp, None);
+                        if let Ok(opacity_brush) = feather.cast() {
+                            let lp = D2D1_LAYER_PARAMETERS1 {
+                                contentBounds: full_mesh_rc,
+                                geometricMask: std::mem::ManuallyDrop::new(None),
+                                maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                                maskTransform: Matrix3x2::identity(),
+                                opacity: 1.0,
+                                opacityBrush: std::mem::ManuallyDrop::new(Some(opacity_brush)),
+                                layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+                            };
+                            self.dc.PushLayer(&lp, None);
 
-                        let (sa, ca) = ang.sin_cos();
-                        let sx = draw_sz / aw.max(1.0);
-                        let sy = draw_sz / ah.max(1.0);
-                        let m11 = sx * ca;
-                        let m12 = sx * sa;
-                        let m21 = -sy * sa;
-                        let m22 = sy * ca;
-                        self.dc.SetTransform(&Matrix3x2 {
-                            M11: m11,
-                            M12: m12,
-                            M21: m21,
-                            M22: m22,
-                            M31: ox - hw * m11 - hh * m21,
-                            M32: oy - hw * m12 - hh * m22,
-                        });
-                        self.dc.DrawBitmap(
-                            &cov_bmp,
-                            Some(&cov_dst),
-                            1.0,
-                            D2D1_INTERPOLATION_MODE_LINEAR,
-                            None,
-                            None,
-                        );
-                        self.dc.SetTransform(&Matrix3x2::identity());
-                        self.dc.PopLayer();
-                        let _ = std::mem::ManuallyDrop::into_inner(lp.opacityBrush);
+                            let (sa, ca) = ang.sin_cos();
+                            let sx = draw_sz / aw.max(1.0);
+                            let sy = draw_sz / ah.max(1.0);
+                            let m11 = sx * ca;
+                            let m12 = sx * sa;
+                            let m21 = -sy * sa;
+                            let m22 = sy * ca;
+                            self.dc.SetTransform(&Matrix3x2 {
+                                M11: m11,
+                                M12: m12,
+                                M21: m21,
+                                M22: m22,
+                                M31: ox - hw * m11 - hh * m21,
+                                M32: oy - hw * m12 - hh * m22,
+                            });
+                            self.dc.DrawBitmap(
+                                &cov_bmp,
+                                Some(&cov_dst),
+                                1.0,
+                                D2D1_INTERPOLATION_MODE_LINEAR,
+                                None,
+                                None,
+                            );
+                            self.dc.SetTransform(&Matrix3x2::identity());
+                            self.dc.PopLayer();
+                            let _ = std::mem::ManuallyDrop::into_inner(lp.opacityBrush);
+                        }
                     }
                 }
 
@@ -522,7 +522,9 @@ impl D2DRenderer {
                 self.dc.Clear(Some(&to_d2d_color(clear_bg)));
 
                 let mut veil_folded = false;
-                let blur_input: ID2D1Image = if let Some(ref vib) = self.mesh_vibrancy_effect {
+                let blur_input_opt: Option<ID2D1Image> = if let Some(ref vib) =
+                    self.mesh_vibrancy_effect
+                {
                     vib.SetInput(0, src_bmp, true);
                     let mb = if use_fp16 {
                         if free_blur {
@@ -546,12 +548,22 @@ impl D2DRenderer {
                     );
                     if let Ok(out) = vib.GetOutput() {
                         veil_folded = use_fp16;
-                        out
+                        Some(out)
                     } else {
-                        src_bmp.cast().unwrap()
+                        src_bmp.cast().ok()
                     }
                 } else {
-                    src_bmp.cast().unwrap()
+                    src_bmp.cast().ok()
+                };
+                let Some(blur_input) = blur_input_opt else {
+                    if let Some(main_tgt) = self.active_draw_target() {
+                        self.dc.SetTarget(main_tgt);
+                        let dpi = 96.0 * self.dpi_scale;
+                        self.dc.SetDpi(dpi, dpi);
+                    }
+                    self.dc.SetTransform(&Matrix3x2::identity());
+                    self.resume_dirty_clip();
+                    return false;
                 };
 
                 // Use BALANCED optimization in both pipelines: keeps full FP16 precision in
@@ -2888,8 +2900,7 @@ impl D2DRenderer {
                 }
                 for row in 0..(h as usize) {
                     let freq_hz = (1.0 - (row as f32) / ((h - 1) as f32)) * disp_max;
-                    let db = if use_low24 {
-                        let low = low24_bins_db.unwrap();
+                    let db = if let Some(low) = low24_bins_db.filter(|_| use_low24) {
                         let pos = ((freq_hz / low_cap_hz.max(1.0)) * ((low.len() - 1) as f32))
                             .clamp(0.0, (low.len() - 1) as f32);
                         let i0 = pos.floor() as usize;
@@ -3137,6 +3148,53 @@ impl D2DRenderer {
         true
     }
 
+    pub(crate) fn resolve_audiolink_target_px(
+        dest_w_dip: f32,
+        dest_h_dip: f32,
+        dpi_scale: f32,
+        tier: VisualRenderTier,
+        feature_level: D3D_FEATURE_LEVEL,
+        is_warp: bool,
+    ) -> (u32, u32) {
+        let (max_w, max_h): (f32, f32) = if is_warp {
+            (640.0, 360.0)
+        } else if feature_level.0 < D3D_FEATURE_LEVEL_11_0.0 {
+            match tier {
+                VisualRenderTier::Eco => (720.0, 405.0),
+                VisualRenderTier::Balanced | VisualRenderTier::Lossless => (854.0, 480.0),
+            }
+        } else {
+            match tier {
+                VisualRenderTier::Lossless => (1280.0, 720.0),
+                VisualRenderTier::Balanced => (1024.0, 576.0),
+                VisualRenderTier::Eco => (854.0, 480.0),
+            }
+        };
+        let dpi = if dpi_scale.is_finite() {
+            dpi_scale.max(1.0)
+        } else {
+            1.0
+        };
+        let phys_w = (dest_w_dip * dpi).round();
+        let phys_h = (dest_h_dip * dpi).round();
+        if !phys_w.is_finite() || !phys_h.is_finite() {
+            return (max_w.round() as u32, max_h.round() as u32);
+        }
+        let raw_w = phys_w.max(64.0);
+        let raw_h = phys_h.max(64.0);
+        let scale = (max_w / raw_w).min(max_h / raw_h).min(1.0);
+        let w_px = (raw_w * scale).round().clamp(64.0, max_w) as u32;
+        let h_px = (raw_h * scale).round().clamp(64.0, max_h) as u32;
+        (w_px, h_px)
+    }
+
+    #[inline]
+    fn is_low_power_viz_gpu(&self) -> bool {
+        self.visual_render_tier == VisualRenderTier::Eco
+            || self.d3d_is_warp
+            || self.d3d_feature_level.0 < D3D_FEATURE_LEVEL_11_0.0
+    }
+
     fn capped_gpu_target_px(&self, dest: RectF, max_w: f32, max_h: f32) -> (u32, u32) {
         let dpi = if self.dpi_scale.is_finite() {
             self.dpi_scale.max(1.0)
@@ -3154,6 +3212,230 @@ impl D2DRenderer {
         let w_px = (raw_w * scale).round().clamp(64.0, max_w) as u32;
         let h_px = (raw_h * scale).round().clamp(64.0, max_h) as u32;
         (w_px, h_px)
+    }
+
+    fn ensure_audiolink_gpu_nonblocking(
+        &mut self,
+        demo: crate::viz_audiolink_gpu::AudioLinkDemo,
+    ) -> GpuShaderDrawOutcome {
+        if self.audiolink_gpu.is_some() {
+            return GpuShaderDrawOutcome::Ready;
+        }
+        if self.audiolink_gpu_failed {
+            return GpuShaderDrawOutcome::Failed;
+        }
+        if !crate::viz_shader_cache::ShaderProfile::supports_sm4(self.d3d_feature_level) {
+            crate::logger::warn(
+                "viz_gpu",
+                &format!(
+                    "D3D11 feature level 0x{:X} < 10_0; AudioLink GPU shaders unavailable, using D2D fallback",
+                    self.d3d_feature_level.0
+                ),
+            );
+            self.audiolink_gpu_failed = true;
+            return GpuShaderDrawOutcome::Failed;
+        }
+
+        let profile = self.audiolink_shader_profile;
+        match crate::viz_audiolink_gpu::AudioLinkGpu::try_get_vs_bytecode_nonblocking_for_profile(
+            profile,
+        ) {
+            crate::viz_shader_cache::ShaderCacheStatus::Ready(vs_bc) => {
+                match crate::viz_audiolink_gpu::AudioLinkGpu::new_with_vs_bytecode_and_profile(
+                    &self.d3d_device,
+                    &self.dc,
+                    &vs_bc,
+                    profile,
+                ) {
+                    Ok(gpu) => {
+                        self.audiolink_gpu = Some(gpu);
+                        GpuShaderDrawOutcome::Ready
+                    }
+                    Err(err) => {
+                        if let Some(fb) = profile.fallback_profile() {
+                            crate::logger::warn(
+                                "viz_gpu",
+                                &format!(
+                                    "AudioLinkGpu init failed with {profile:?} ({err}); downgrading to {fb:?}"
+                                ),
+                            );
+                            self.audiolink_shader_profile = fb;
+                            crate::viz_audiolink_gpu::AudioLinkGpu::enqueue_ps_compile_nonblocking_for_profile(demo, fb);
+                            match crate::viz_audiolink_gpu::AudioLinkGpu::try_get_vs_bytecode_nonblocking_for_profile(fb) {
+                                crate::viz_shader_cache::ShaderCacheStatus::Ready(fb_bc) => {
+                                    match crate::viz_audiolink_gpu::AudioLinkGpu::new_with_vs_bytecode_and_profile(
+                                        &self.d3d_device,
+                                        &self.dc,
+                                        &fb_bc,
+                                        fb,
+                                    ) {
+                                        Ok(gpu) => {
+                                            self.audiolink_gpu = Some(gpu);
+                                            return GpuShaderDrawOutcome::Ready;
+                                        }
+                                        Err(fb_err) => {
+                                            crate::logger::warn(
+                                                "viz_gpu",
+                                                &format!("AudioLinkGpu {fb:?} fallback init failed: {fb_err}"),
+                                            );
+                                        }
+                                    }
+                                }
+                                crate::viz_shader_cache::ShaderCacheStatus::Compiling => {
+                                    return GpuShaderDrawOutcome::Compiling;
+                                }
+                                crate::viz_shader_cache::ShaderCacheStatus::Failed(fb_err) => {
+                                    crate::logger::warn(
+                                        "viz_gpu",
+                                        &format!("AudioLinkGpu {fb:?} VS compile failed: {fb_err}"),
+                                    );
+                                }
+                            }
+                        } else {
+                            crate::logger::warn(
+                                "viz_gpu",
+                                &format!("AudioLinkGpu init failed: {err}"),
+                            );
+                        }
+                        self.audiolink_gpu_failed = true;
+                        GpuShaderDrawOutcome::Failed
+                    }
+                }
+            }
+            crate::viz_shader_cache::ShaderCacheStatus::Compiling => {
+                crate::viz_audiolink_gpu::AudioLinkGpu::enqueue_ps_compile_nonblocking_for_profile(
+                    demo, profile,
+                );
+                GpuShaderDrawOutcome::Compiling
+            }
+            crate::viz_shader_cache::ShaderCacheStatus::Failed(err) => {
+                if let Some(fb) = profile.fallback_profile() {
+                    crate::logger::warn(
+                        "viz_gpu",
+                        &format!(
+                            "AudioLinkGpu VS compile failed with {profile:?} ({err}); downgrading to {fb:?}"
+                        ),
+                    );
+                    self.audiolink_shader_profile = fb;
+                    let _ = crate::viz_audiolink_gpu::AudioLinkGpu::try_get_vs_bytecode_nonblocking_for_profile(fb);
+                    crate::viz_audiolink_gpu::AudioLinkGpu::enqueue_ps_compile_nonblocking_for_profile(demo, fb);
+                    return GpuShaderDrawOutcome::Compiling;
+                }
+                crate::logger::warn(
+                    "viz_gpu",
+                    &format!("AudioLinkGpu VS compile failed: {err}"),
+                );
+                self.audiolink_gpu_failed = true;
+                GpuShaderDrawOutcome::Failed
+            }
+        }
+    }
+
+    fn ensure_viz_shaders_gpu_nonblocking(
+        &mut self,
+        enqueue_backdrop: Option<crate::viz_shaders_gpu::CloudyBackdropPreset>,
+    ) -> GpuShaderDrawOutcome {
+        if self.viz_shaders_gpu.is_some() {
+            return GpuShaderDrawOutcome::Ready;
+        }
+        if self.viz_shaders_gpu_failed {
+            return GpuShaderDrawOutcome::Failed;
+        }
+        if !crate::viz_shader_cache::ShaderProfile::supports_sm4(self.d3d_feature_level) {
+            crate::logger::warn(
+                "viz_gpu",
+                &format!(
+                    "D3D11 feature level 0x{:X} < 10_0; VizShadersGpu unavailable",
+                    self.d3d_feature_level.0
+                ),
+            );
+            self.viz_shaders_gpu_failed = true;
+            return GpuShaderDrawOutcome::Failed;
+        }
+        let enqueue_ps = |prof| {
+            if let Some(preset) = enqueue_backdrop {
+                crate::viz_shaders_gpu::VizShadersGpu::enqueue_backdrop_ps_nonblocking_for_profile(
+                    preset, prof,
+                );
+            } else {
+                crate::viz_shaders_gpu::VizShadersGpu::enqueue_osu_lazer_ps_nonblocking_for_profile(
+                    prof,
+                );
+            }
+        };
+
+        let profile = self.viz_shaders_profile;
+        match crate::viz_shaders_gpu::VizShadersGpu::try_get_vs_bytecode_nonblocking_for_profile(
+            profile,
+        ) {
+            crate::viz_shader_cache::ShaderCacheStatus::Ready(vs_bc) => {
+                match crate::viz_shaders_gpu::VizShadersGpu::new_with_vs_bytecode_and_profile(
+                    &self.d3d_device,
+                    &self.dc,
+                    &vs_bc,
+                    profile,
+                ) {
+                    Ok(gpu) => {
+                        self.viz_shaders_gpu = Some(gpu);
+                        GpuShaderDrawOutcome::Ready
+                    }
+                    Err(err) => {
+                        if let Some(fb) = profile.fallback_profile() {
+                            crate::logger::warn(
+                                "viz_gpu",
+                                &format!(
+                                    "VizShadersGpu init failed with {profile:?} ({err}); downgrading to {fb:?}"
+                                ),
+                            );
+                            self.viz_shaders_profile = fb;
+                            enqueue_ps(fb);
+                            match crate::viz_shaders_gpu::VizShadersGpu::try_get_vs_bytecode_nonblocking_for_profile(fb) {
+                                crate::viz_shader_cache::ShaderCacheStatus::Ready(fb_bc) => {
+                                    if let Ok(gpu) = crate::viz_shaders_gpu::VizShadersGpu::new_with_vs_bytecode_and_profile(
+                                        &self.d3d_device,
+                                        &self.dc,
+                                        &fb_bc,
+                                        fb,
+                                    ) {
+                                        self.viz_shaders_gpu = Some(gpu);
+                                        return GpuShaderDrawOutcome::Ready;
+                                    }
+                                }
+                                crate::viz_shader_cache::ShaderCacheStatus::Compiling => {
+                                    return GpuShaderDrawOutcome::Compiling;
+                                }
+                                crate::viz_shader_cache::ShaderCacheStatus::Failed(_) => {}
+                            }
+                        } else {
+                            crate::logger::warn("viz_gpu", &format!("VizShadersGpu init failed: {err}"));
+                        }
+                        self.viz_shaders_gpu_failed = true;
+                        GpuShaderDrawOutcome::Failed
+                    }
+                }
+            }
+            crate::viz_shader_cache::ShaderCacheStatus::Compiling => {
+                enqueue_ps(profile);
+                GpuShaderDrawOutcome::Compiling
+            }
+            crate::viz_shader_cache::ShaderCacheStatus::Failed(err) => {
+                if let Some(fb) = profile.fallback_profile() {
+                    crate::logger::warn(
+                        "viz_gpu",
+                        &format!(
+                            "VizShadersGpu VS compile failed with {profile:?} ({err}); downgrading to {fb:?}"
+                        ),
+                    );
+                    self.viz_shaders_profile = fb;
+                    let _ = crate::viz_shaders_gpu::VizShadersGpu::try_get_vs_bytecode_nonblocking_for_profile(fb);
+                    enqueue_ps(fb);
+                    return GpuShaderDrawOutcome::Compiling;
+                }
+                crate::logger::warn("viz_gpu", &format!("VizShadersGpu VS compile failed: {err}"));
+                self.viz_shaders_gpu_failed = true;
+                GpuShaderDrawOutcome::Failed
+            }
+        }
     }
 
     pub fn draw_osu_lazer_stage(
@@ -3175,13 +3457,25 @@ impl D2DRenderer {
                 }
             }
         }
-        let (w_px, h_px) = self.capped_gpu_target_px(dest, 1440.0, 900.0);
+        let (max_w, max_h) = if self.d3d_is_warp {
+            (720.0, 450.0)
+        } else if self.is_low_power_viz_gpu() {
+            (960.0, 600.0)
+        } else {
+            (1440.0, 900.0)
+        };
+        let (w_px, h_px) = self.capped_gpu_target_px(dest, max_w, max_h);
         let bmp_opt = {
             let Some(ref mut gpu) = self.viz_shaders_gpu else {
                 return false;
             };
             gpu.render_osu_lazer(&self.dc, w_px, h_px, params).cloned()
         };
+        if self.viz_shaders_gpu.as_ref().is_some_and(|g| g.is_device_lost()) {
+            self.viz_shaders_gpu = None;
+            self.viz_shaders_gpu_failed = true;
+            return false;
+        }
         let Some(bmp) = bmp_opt else {
             return false;
         };
@@ -3200,6 +3494,11 @@ impl D2DRenderer {
         if !dest.w.is_finite() || !dest.h.is_finite() || dest.w <= 1.0 || dest.h <= 1.0 {
             return false;
         }
+        if demo == crate::viz_audiolink_gpu::AudioLinkDemo::CurvedStage
+            && self.audiolink_curved_stage_unavailable
+        {
+            return false;
+        }
         if self.audiolink_gpu.is_none() && !self.audiolink_gpu_failed {
             match crate::viz_audiolink_gpu::AudioLinkGpu::new(&self.d3d_device, &self.dc) {
                 Ok(gpu) => self.audiolink_gpu = Some(gpu),
@@ -3210,14 +3509,29 @@ impl D2DRenderer {
                 }
             }
         }
-        let (w_px, h_px) = self.capped_gpu_target_px(dest, 1280.0, 720.0);
+        let (w_px, h_px) = Self::resolve_audiolink_target_px(
+            dest.w,
+            dest.h,
+            self.dpi_scale,
+            self.visual_render_tier,
+            self.d3d_feature_level,
+            self.d3d_is_warp,
+        );
         let bmp_opt = {
             let Some(ref mut gpu) = self.audiolink_gpu else {
                 return false;
             };
             gpu.render(&self.dc, w_px, h_px, demo, bus, time_sec).cloned()
         };
+        if self.audiolink_gpu.as_ref().is_some_and(|g| g.is_device_lost()) {
+            self.audiolink_gpu = None;
+            self.audiolink_gpu_failed = true;
+            return false;
+        }
         let Some(bmp) = bmp_opt else {
+            if demo == crate::viz_audiolink_gpu::AudioLinkDemo::CurvedStage {
+                self.audiolink_curved_stage_unavailable = true;
+            }
             return false;
         };
         self.draw_d2d_bitmap(&bmp, dest, radius, 1.0);
@@ -3239,48 +3553,29 @@ impl D2DRenderer {
         if !dest.w.is_finite() || !dest.h.is_finite() || dest.w <= 1.0 || dest.h <= 1.0 {
             return GpuShaderDrawOutcome::Failed;
         }
-        if self.audiolink_gpu.is_none() {
-            if self.audiolink_gpu_failed {
-                return GpuShaderDrawOutcome::Failed;
-            }
-            match crate::viz_audiolink_gpu::AudioLinkGpu::try_get_vs_bytecode_nonblocking() {
-                crate::viz_shader_cache::ShaderCacheStatus::Ready(vs_bc) => {
-                    match crate::viz_audiolink_gpu::AudioLinkGpu::new_with_vs_bytecode(
-                        &self.d3d_device,
-                        &self.dc,
-                        &vs_bc,
-                    ) {
-                        Ok(gpu) => self.audiolink_gpu = Some(gpu),
-                        Err(err) => {
-                            crate::logger::warn(
-                                "viz_gpu",
-                                &format!("AudioLinkGpu init failed: {err}"),
-                            );
-                            self.audiolink_gpu_failed = true;
-                            return GpuShaderDrawOutcome::Failed;
-                        }
-                    }
-                }
-                crate::viz_shader_cache::ShaderCacheStatus::Compiling => {
-                    crate::viz_audiolink_gpu::AudioLinkGpu::enqueue_ps_compile_nonblocking(demo);
-                    return GpuShaderDrawOutcome::Compiling;
-                }
-                crate::viz_shader_cache::ShaderCacheStatus::Failed(err) => {
-                    crate::logger::warn(
-                        "viz_gpu",
-                        &format!("AudioLinkGpu VS compile failed: {err}"),
-                    );
-                    self.audiolink_gpu_failed = true;
-                    return GpuShaderDrawOutcome::Failed;
-                }
-            }
+        if demo == crate::viz_audiolink_gpu::AudioLinkDemo::CurvedStage
+            && self.audiolink_curved_stage_unavailable
+        {
+            return GpuShaderDrawOutcome::Failed;
         }
-        let (w_px, h_px) = self.capped_gpu_target_px(dest, 1280.0, 720.0);
+        let init_outcome = self.ensure_audiolink_gpu_nonblocking(demo);
+        if init_outcome != GpuShaderDrawOutcome::Ready {
+            return init_outcome;
+        }
+        let (w_px, h_px) = Self::resolve_audiolink_target_px(
+            dest.w,
+            dest.h,
+            self.dpi_scale,
+            self.visual_render_tier,
+            self.d3d_feature_level,
+            self.d3d_is_warp,
+        );
+        let low_power = self.is_low_power_viz_gpu();
         let status = {
             let Some(ref mut gpu) = self.audiolink_gpu else {
                 return GpuShaderDrawOutcome::Failed;
             };
-            gpu.render_nonblocking(&self.dc, w_px, h_px, demo, bus, time_sec)
+            gpu.render_nonblocking_with_quality(&self.dc, w_px, h_px, demo, bus, time_sec, low_power)
         };
         match status {
             crate::viz_audiolink_gpu::AudioLinkGpuRenderStatus::Ready(bmp) => {
@@ -3291,6 +3586,13 @@ impl D2DRenderer {
                 GpuShaderDrawOutcome::Compiling
             }
             crate::viz_audiolink_gpu::AudioLinkGpuRenderStatus::Failed => {
+                if self.audiolink_gpu.as_ref().is_some_and(|g| g.is_device_lost()) {
+                    self.audiolink_gpu = None;
+                    self.audiolink_gpu_failed = true;
+                }
+                if demo == crate::viz_audiolink_gpu::AudioLinkDemo::CurvedStage {
+                    self.audiolink_curved_stage_unavailable = true;
+                }
                 GpuShaderDrawOutcome::Failed
             }
         }
@@ -3307,43 +3609,9 @@ impl D2DRenderer {
         if !dest.w.is_finite() || !dest.h.is_finite() || dest.w <= 1.0 || dest.h <= 1.0 {
             return GpuShaderDrawOutcome::Failed;
         }
-        if self.viz_shaders_gpu.is_none() {
-            if self.viz_shaders_gpu_failed {
-                return GpuShaderDrawOutcome::Failed;
-            }
-            match crate::viz_shaders_gpu::VizShadersGpu::try_get_vs_bytecode_nonblocking() {
-                crate::viz_shader_cache::ShaderCacheStatus::Ready(vs_bc) => {
-                    match crate::viz_shaders_gpu::VizShadersGpu::new_with_vs_bytecode(
-                        &self.d3d_device,
-                        &self.dc,
-                        &vs_bc,
-                    ) {
-                        Ok(gpu) => self.viz_shaders_gpu = Some(gpu),
-                        Err(err) => {
-                            crate::logger::warn(
-                                "viz_gpu",
-                                &format!("VizShadersGpu init failed: {err}"),
-                            );
-                            self.viz_shaders_gpu_failed = true;
-                            return GpuShaderDrawOutcome::Failed;
-                        }
-                    }
-                }
-                crate::viz_shader_cache::ShaderCacheStatus::Compiling => {
-                    crate::viz_shaders_gpu::VizShadersGpu::enqueue_backdrop_ps_nonblocking(
-                        params.preset,
-                    );
-                    return GpuShaderDrawOutcome::Compiling;
-                }
-                crate::viz_shader_cache::ShaderCacheStatus::Failed(err) => {
-                    crate::logger::warn(
-                        "viz_gpu",
-                        &format!("VizShadersGpu VS compile failed: {err}"),
-                    );
-                    self.viz_shaders_gpu_failed = true;
-                    return GpuShaderDrawOutcome::Failed;
-                }
-            }
+        let init_outcome = self.ensure_viz_shaders_gpu_nonblocking(Some(params.preset));
+        if init_outcome != GpuShaderDrawOutcome::Ready {
+            return init_outcome;
         }
         let dpi = if self.dpi_scale.is_finite() {
             self.dpi_scale.max(1.0)
@@ -3352,10 +3620,26 @@ impl D2DRenderer {
         };
         let mut phys_w = (dest.w * dpi).round().max(64.0);
         let mut phys_h = (dest.h * dpi).round().max(64.0);
-        let max_w = match params.preset {
-            crate::viz_shaders_gpu::CloudyBackdropPreset::Silk
-            | crate::viz_shaders_gpu::CloudyBackdropPreset::Pool => 960.0_f32,
-            crate::viz_shaders_gpu::CloudyBackdropPreset::Latent => 1920.0_f32,
+        let max_w = if self.d3d_is_warp {
+            640.0_f32
+        } else {
+            match params.preset {
+                crate::viz_shaders_gpu::CloudyBackdropPreset::Silk
+                | crate::viz_shaders_gpu::CloudyBackdropPreset::Pool => {
+                    if self.is_low_power_viz_gpu() {
+                        768.0_f32
+                    } else {
+                        960.0_f32
+                    }
+                }
+                crate::viz_shaders_gpu::CloudyBackdropPreset::Latent => {
+                    if self.is_low_power_viz_gpu() {
+                        1280.0_f32
+                    } else {
+                        1920.0_f32
+                    }
+                }
+            }
         };
         if phys_w > max_w {
             let scale = max_w / phys_w;
@@ -3379,7 +3663,13 @@ impl D2DRenderer {
             crate::viz_shaders_gpu::VizShaderRenderStatus::Compiling => {
                 GpuShaderDrawOutcome::Compiling
             }
-            crate::viz_shaders_gpu::VizShaderRenderStatus::Failed => GpuShaderDrawOutcome::Failed,
+            crate::viz_shaders_gpu::VizShaderRenderStatus::Failed => {
+                if self.viz_shaders_gpu.as_ref().is_some_and(|g| g.is_device_lost()) {
+                    self.viz_shaders_gpu = None;
+                    self.viz_shaders_gpu_failed = true;
+                }
+                GpuShaderDrawOutcome::Failed
+            }
         }
     }
 
@@ -3394,43 +3684,18 @@ impl D2DRenderer {
         if !dest.w.is_finite() || !dest.h.is_finite() || dest.w <= 1.0 || dest.h <= 1.0 {
             return GpuShaderDrawOutcome::Failed;
         }
-        if self.viz_shaders_gpu.is_none() {
-            if self.viz_shaders_gpu_failed {
-                return GpuShaderDrawOutcome::Failed;
-            }
-            match crate::viz_shaders_gpu::VizShadersGpu::try_get_vs_bytecode_nonblocking() {
-                crate::viz_shader_cache::ShaderCacheStatus::Ready(vs_bc) => {
-                    match crate::viz_shaders_gpu::VizShadersGpu::new_with_vs_bytecode(
-                        &self.d3d_device,
-                        &self.dc,
-                        &vs_bc,
-                    ) {
-                        Ok(gpu) => self.viz_shaders_gpu = Some(gpu),
-                        Err(err) => {
-                            crate::logger::warn(
-                                "viz_gpu",
-                                &format!("VizShadersGpu init failed: {err}"),
-                            );
-                            self.viz_shaders_gpu_failed = true;
-                            return GpuShaderDrawOutcome::Failed;
-                        }
-                    }
-                }
-                crate::viz_shader_cache::ShaderCacheStatus::Compiling => {
-                    crate::viz_shaders_gpu::VizShadersGpu::enqueue_osu_lazer_ps_nonblocking();
-                    return GpuShaderDrawOutcome::Compiling;
-                }
-                crate::viz_shader_cache::ShaderCacheStatus::Failed(err) => {
-                    crate::logger::warn(
-                        "viz_gpu",
-                        &format!("VizShadersGpu VS compile failed: {err}"),
-                    );
-                    self.viz_shaders_gpu_failed = true;
-                    return GpuShaderDrawOutcome::Failed;
-                }
-            }
+        let init_outcome = self.ensure_viz_shaders_gpu_nonblocking(None);
+        if init_outcome != GpuShaderDrawOutcome::Ready {
+            return init_outcome;
         }
-        let (w_px, h_px) = self.capped_gpu_target_px(dest, 1440.0, 900.0);
+        let (max_w, max_h) = if self.d3d_is_warp {
+            (720.0, 450.0)
+        } else if self.is_low_power_viz_gpu() {
+            (960.0, 600.0)
+        } else {
+            (1440.0, 900.0)
+        };
+        let (w_px, h_px) = self.capped_gpu_target_px(dest, max_w, max_h);
         let status = {
             let Some(ref mut gpu) = self.viz_shaders_gpu else {
                 return GpuShaderDrawOutcome::Failed;
@@ -3445,17 +3710,23 @@ impl D2DRenderer {
             crate::viz_shaders_gpu::VizShaderRenderStatus::Compiling => {
                 GpuShaderDrawOutcome::Compiling
             }
-            crate::viz_shaders_gpu::VizShaderRenderStatus::Failed => GpuShaderDrawOutcome::Failed,
+            crate::viz_shaders_gpu::VizShaderRenderStatus::Failed => {
+                if self.viz_shaders_gpu.as_ref().is_some_and(|g| g.is_device_lost()) {
+                    self.viz_shaders_gpu = None;
+                    self.viz_shaders_gpu_failed = true;
+                }
+                GpuShaderDrawOutcome::Failed
+            }
         }
     }
 
     /// Drops `AudioLinkGpu` (DXGI render surface, `_AudioTexture`, pixel shaders) without touching
-    /// `VizShadersGpu` or other visualizer bitmaps.
+    /// `VizShadersGpu` or other visualizer bitmaps. Session-level `audiolink_curved_stage_unavailable`
+    /// remains latched if the 3D stage failed earlier in this session.
     pub fn release_audiolink_gpu_only(&mut self) {
         if self.audiolink_gpu.take().is_some() {
             self.gpu_staging_dirty = true;
         }
-        self.audiolink_gpu_failed = false;
     }
 
     /// Drops `VizShadersGpu` (Cloudy/Folia backdrop & osu!lazer shader engine + render surface).
@@ -3463,7 +3734,26 @@ impl D2DRenderer {
         if self.viz_shaders_gpu.take().is_some() {
             self.gpu_staging_dirty = true;
         }
-        self.viz_shaders_gpu_failed = false;
+    }
+
+    #[inline]
+    pub fn is_audiolink_curved_stage_unavailable(&self) -> bool {
+        self.audiolink_curved_stage_unavailable
+    }
+
+    #[cfg(test)]
+    pub fn force_audiolink_curved_stage_failed_for_test(&mut self) {
+        self.audiolink_curved_stage_unavailable = true;
+        if let Some(ref mut gpu) = self.audiolink_gpu {
+            gpu.force_slot_failed_for_test(crate::viz_audiolink_gpu::AudioLinkDemo::CurvedStage);
+        }
+    }
+
+    #[cfg(test)]
+    pub fn force_audiolink_gpu_failed_for_test(&mut self) {
+        self.audiolink_gpu = None;
+        self.audiolink_gpu_failed = true;
+        self.audiolink_curved_stage_unavailable = true;
     }
 
     /// Releases a specific CPU-uploaded visualizer BGRA bitmap slot (e.g. `SLOT_WMP_ALCHEMY`).

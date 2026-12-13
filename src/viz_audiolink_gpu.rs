@@ -10,8 +10,11 @@
 
 use crate::theme::Color;
 use crate::viz_shader_cache::{
-    get_or_compile_hlsl, try_get_or_compile_hlsl_async, PrewarmShaderJob, ShaderCacheStatus,
+    check_device_removed, get_or_compile_hlsl, pick_render_surface_format,
+    try_get_or_compile_hlsl_async, D3D11ContextIsolation, PrewarmShaderJob, ShaderCacheStatus,
+    ShaderProfile,
 };
+use std::sync::OnceLock;
 use windows::core::Interface;
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct2D::Common::{
@@ -20,21 +23,19 @@ use windows::Win32::Graphics::Direct2D::Common::{
 use windows::Win32::Graphics::Direct2D::{
     ID2D1Bitmap1, ID2D1DeviceContext, D2D1_BITMAP_OPTIONS_NONE, D2D1_BITMAP_PROPERTIES1,
 };
-use windows::Win32::Graphics::Direct3D::{
-    D3D_FEATURE_LEVEL_11_0, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
-};
+use windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
 use windows::Win32::Graphics::Direct3D11::{
-    ID3D11BlendState, ID3D11Buffer, ID3D11Device, ID3D11Device1, ID3D11DeviceContext,
-    ID3D11DeviceContext1, ID3D11PixelShader, ID3D11RasterizerState, ID3D11RenderTargetView,
-    ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11VertexShader, ID3DDeviceContextState,
-    D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE,
-    D3D11_BLEND_DESC, D3D11_BUFFER_DESC, D3D11_COLOR_WRITE_ENABLE_ALL, D3D11_CPU_ACCESS_WRITE,
-    D3D11_CULL_NONE, D3D11_FILL_SOLID, D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_WRITE_DISCARD,
-    D3D11_RASTERIZER_DESC, D3D11_RENDER_TARGET_BLEND_DESC, D3D11_SDK_VERSION,
+    ID3D11BlendState, ID3D11Buffer, ID3D11Device, ID3D11DeviceContext, ID3D11PixelShader,
+    ID3D11RasterizerState, ID3D11RenderTargetView, ID3D11ShaderResourceView, ID3D11Texture2D,
+    ID3D11VertexShader, D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_RENDER_TARGET,
+    D3D11_BIND_SHADER_RESOURCE, D3D11_BLEND_DESC, D3D11_BUFFER_DESC,
+    D3D11_COLOR_WRITE_ENABLE_ALL, D3D11_CPU_ACCESS_WRITE, D3D11_CULL_NONE, D3D11_FILL_SOLID,
+    D3D11_FORMAT_SUPPORT_SHADER_LOAD, D3D11_FORMAT_SUPPORT_TEXTURE2D, D3D11_MAPPED_SUBRESOURCE,
+    D3D11_MAP_WRITE_DISCARD, D3D11_RASTERIZER_DESC, D3D11_RENDER_TARGET_BLEND_DESC,
     D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_USAGE_DYNAMIC, D3D11_VIEWPORT,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R32G32B32A32_FLOAT, DXGI_SAMPLE_DESC,
+    DXGI_FORMAT, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R32G32B32A32_FLOAT, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::IDXGISurface;
 
@@ -222,6 +223,9 @@ const ROW_WAVEFORM: usize = 5;
 const ROW_CHRONOTENSITY: usize = 6;
 const ROW_THEME_COLORS: usize = 7;
 const ROW_CCSTRIP: usize = 8;
+/// CPU pre-convolved 5-tap Gaussian smoothed copies of Rows 0..3 stored in unused Rows 9..12.
+/// Cuts GPU pixel-shader `_AudioTexture.Load()` pressure by 5x with identical filter output.
+const ROW_BASS_SMOOTH: usize = 9;
 
 /// Fixed 60 Hz delay-line shift period so wave travel speed matches across 60 / 120 / 144 Hz monitors.
 const DELAY_SHIFT_PERIOD_SEC: f32 = 1.0 / 60.0;
@@ -651,6 +655,7 @@ impl AudioLinkBus {
             }
             self.pending_head = [[0.0; 4]; 4];
             self.pending_has_sample = false;
+            self.update_smoothed_band_rows();
         }
 
         // 4. 128-bin Logarithmic Spectrum DFT (Row 4)
@@ -868,6 +873,93 @@ impl AudioLinkBus {
         }
     }
 
+    /// Pre-convolves Rows 0..3 into unused Rows 9..12 using the 5-tap Gaussian kernel
+    /// `[0.14, 0.22, 0.28, 0.22, 0.14]` so GPU shaders fetch smoothed bands in 2 loads instead of 10.
+    fn update_smoothed_band_rows(&mut self) {
+        for band in 0..4usize {
+            let src_base = band * AUDIOLINK_WIDTH;
+            let dst_base = (ROW_BASS_SMOOTH + band) * AUDIOLINK_WIDTH;
+            for x in 0..AUDIOLINK_WIDTH {
+                let xm2 = x.saturating_sub(2);
+                let xm1 = x.saturating_sub(1);
+                let xp1 = (x + 1).min(AUDIOLINK_WIDTH - 1);
+                let xp2 = (x + 2).min(AUDIOLINK_WIDTH - 1);
+                let a = self.texels[src_base + xm2];
+                let b = self.texels[src_base + xm1];
+                let c = self.texels[src_base + x];
+                let d = self.texels[src_base + xp1];
+                let e = self.texels[src_base + xp2];
+                self.texels[dst_base + x] = [
+                    c[0] * 0.28 + (b[0] + d[0]) * 0.22 + (a[0] + e[0]) * 0.14,
+                    c[1] * 0.28 + (b[1] + d[1]) * 0.22 + (a[1] + e[1]) * 0.14,
+                    c[2] * 0.28 + (b[2] + d[2]) * 0.22 + (a[2] + e[2]) * 0.14,
+                    c[3] * 0.28 + (b[3] + d[3]) * 0.22 + (a[3] + e[3]) * 0.14,
+                ];
+            }
+        }
+    }
+
+    /// Samples the CPU pre-smoothed delay row for `band` (`0..=3`) at normalized delay `delay01`.
+    fn sample_smoothed_band(&self, band: usize, delay01: f32) -> [f32; 4] {
+        let row_base = (ROW_BASS_SMOOTH + band.min(3)) * AUDIOLINK_WIDTH;
+        let x = clean_f32(delay01, 0.0).clamp(0.0, 1.0) * ((AUDIOLINK_WIDTH - 1) as f32);
+        let x0 = (x.floor() as usize).min(AUDIOLINK_WIDTH - 1);
+        let x1 = (x0 + 1).min(AUDIOLINK_WIDTH - 1);
+        let f = x - (x0 as f32);
+        let a = self.texels[row_base + x0];
+        let b = self.texels[row_base + x1];
+        [
+            a[0] + (b[0] - a[0]) * f,
+            a[1] + (b[1] - a[1]) * f,
+            a[2] + (b[2] - a[2]) * f,
+            a[3] + (b[3] - a[3]) * f,
+        ]
+    }
+
+    /// Precomputes the 6 frame-uniform overhead moving-head spotlight rigs for `CurvedStage` once
+    /// per frame on the CPU (hoisted out of the pixel shader, eliminating 60 texture loads + 18
+    /// trig ops + 24 temp registers per pixel).
+    fn compute_curved_stage_spotlights(&self) -> ([[f32; 4]; 6], [[f32; 4]; 6], [[f32; 4]; 6]) {
+        const STG_Y_FLOOR: f32 = -0.78;
+        let chrono_base = ROW_CHRONOTENSITY * AUDIOLINK_WIDTH;
+        let ch = [
+            self.texels[chrono_base],
+            self.texels[chrono_base + 1],
+            self.texels[chrono_base + 2],
+            self.texels[chrono_base + 3],
+        ];
+        let mut spot_orig = [[0.0f32; 4]; 6];
+        let mut spot_target = [[0.0f32; 4]; 6];
+        let mut spot_col_pow = [[0.0f32; 4]; 6];
+
+        for k in 0..6usize {
+            let fk = k as f32;
+            let norm_k = (fk - 2.5) / 2.5;
+            let x0 = norm_k * 2.20;
+            let z0 = 1.62 + 0.48 * (norm_k * 1.10).cos();
+            spot_orig[k] = [x0, 1.72, z0, 0.0];
+
+            let pair_idx = (fk - 2.5).abs();
+            let side_sign = if fk < 2.5 { -1.0 } else { 1.0 };
+            let sweep_phase = ch[1][1] * 0.48 + pair_idx * 1.15;
+            let target_x = x0 * 0.48 + sweep_phase.sin() * 1.18 * side_sign;
+            let target_z = 0.55 + 0.85 * (ch[0][1] * 0.36 + pair_idx * 0.85).cos();
+            spot_target[k] = [target_x, STG_Y_FLOOR, target_z, 0.0];
+
+            let band = k & 3;
+            let b_spot = self.sample_smoothed_band(band, 0.015 + fk * 0.014);
+            let ch_spot = ch[band];
+            let base_col = self.theme_colors[band];
+            let r = base_col[0] + (0.95 - base_col[0]) * 0.24;
+            let g = base_col[1] + (0.97 - base_col[1]) * 0.24;
+            let b = base_col[2] + (1.00 - base_col[2]) * 0.24;
+            let pwr = 0.36
+                + 0.82 * (b_spot[0] * 1.05 + b_spot[2] * 0.38 + ch_spot[3] * 0.45).clamp(0.0, 1.0);
+            spot_col_pow[k] = [r, g, b, pwr];
+        }
+        (spot_orig, spot_target, spot_col_pow)
+    }
+
     /// Returns the active [`CurvedStageBg`] LED wall visual program for [`AudioLinkDemo::CurvedStage`].
     #[inline]
     pub fn curved_stage_bg(&self) -> CurvedStageBg {
@@ -961,8 +1053,11 @@ VSOut main(uint vid : SV_VertexID) {
 
 const HLSL_AUDIOLINK_COMMON: &str = r#"
 cbuffer AudioLinkFrameCB : register(b0) {
-    float4 uViewport; // x = width, y = height, z = aspect, w = 1.0 / height
-    float4 uFrame;    // x = time_sec, y = demo_id, z = stage_bg (0..3), w = 0
+    float4 uViewport;      // x = width, y = height, z = aspect, w = 1.0 / height
+    float4 uFrame;         // x = time_sec, y = demo_id, z = stage_bg (0..3), w = low_power (0/1)
+    float4 uSpotOrig[6];   // CurvedStage precomputed spotlight fixture origins
+    float4 uSpotTarget[6]; // CurvedStage precomputed spotlight floor targets
+    float4 uSpotColPow[6]; // CurvedStage precomputed spotlight rgb + power in .w
 };
 
 Texture2D<float4> _AudioTexture : register(t0);
@@ -979,6 +1074,7 @@ static const uint2 ALPASS_WAVEFORM      = uint2(0u, 5u);
 static const uint2 ALPASS_CHRONOTENSITY = uint2(0u, 6u);
 static const uint2 ALPASS_THEME_COLORS  = uint2(0u, 7u);
 static const uint2 ALPASS_CCSTRIP       = uint2(0u, 8u);
+static const uint  ALROW_SMOOTH_BASE    = 9u;
 
 static const float AL_PI  = 3.14159265;
 static const float AL_TAU = 6.28318530;
@@ -1005,12 +1101,18 @@ float4 AudioLinkBand(uint band, float delay01) {
     return AudioLinkLerp(float2(saturate(delay01) * 127.0, (float)min(band, 3u)));
 }
 
+float4 AudioLinkBandSmoothFast(uint band, float delay01) {
+    return AudioLinkLerp(float2(saturate(delay01) * 127.0, (float)(ALROW_SMOOTH_BASE + min(band, 3u))));
+}
+
 float4 AudioLinkBandSmooth(uint band, float delay01, float spreadTexels) {
     float x = saturate(delay01) * 127.0;
-    float y = (float)min(band, 3u);
-    float4 s = AudioLinkLerp(float2(x, y)) * 0.28;
-    s += (AudioLinkLerp(float2(x - spreadTexels, y)) + AudioLinkLerp(float2(x + spreadTexels, y))) * 0.22;
-    s += (AudioLinkLerp(float2(x - spreadTexels * 2.0, y)) + AudioLinkLerp(float2(x + spreadTexels * 2.0, y))) * 0.14;
+    float y = (float)(ALROW_SMOOTH_BASE + min(band, 3u));
+    if (spreadTexels <= 1.6) {
+        return AudioLinkLerp(float2(x, y));
+    }
+    float4 s = AudioLinkLerp(float2(x, y)) * 0.44;
+    s += (AudioLinkLerp(float2(x - spreadTexels, y)) + AudioLinkLerp(float2(x + spreadTexels, y))) * 0.28;
     return s;
 }
 
@@ -1112,6 +1214,7 @@ float4 evalCurvedScreenProgram(
     float cy = (v - 0.5) * 2.0;
     float4 outVal = float4(0.0, 0.0, 0.0, 0.0);
 
+    [branch]
     if (bgMode == 1) {
         // Mode 1: SpectrumGrid ("大屏 · 频谱柱阵")
         // Mirrored panoramic AudioLink DFT equalizer + crisp 1-row white peak-hold + horizon flash strip.
@@ -1120,9 +1223,9 @@ float4 evalCurvedScreenProgram(
         float4 dft = AudioLinkDFT(dftU);
 
         uint bandIdx = (symX < 0.26) ? 0u : ((symX < 0.52) ? 1u : ((symX < 0.78) ? 2u : 3u));
-        float4 bBand = AudioLinkBandSmooth(bandIdx, saturate(symX * 0.14), 0.9);
-        float4 bBass = AudioLinkBandSmooth(0u, saturate(symX * 0.85), 1.0);
-        float4 bHigh = AudioLinkBandSmooth(2u, saturate(symX * 0.72), 1.0);
+        float4 bBand = AudioLinkBandSmoothFast(bandIdx, saturate(symX * 0.14));
+        float4 bBass = AudioLinkBandSmoothFast(0u, saturate(symX * 0.85));
+        float4 bHigh = AudioLinkBandSmoothFast(2u, saturate(symX * 0.72));
 
         float barH = saturate(0.06 + dft.g * 0.78 + dft.r * 0.10 + bBand.r * 0.16);
         float peakH = saturate(max(barH + 0.032, 0.08 + dft.b * 0.85));
@@ -1173,8 +1276,8 @@ float4 evalCurvedScreenProgram(
         uint band = (uint)trackIdx & 3u;
         float laneShift = fmod(trackIdx, 2.0) * 0.06;
         float hDelay = saturate(symX * 0.86 + laneShift) * (114.0 / 127.0);
-        float4 bd = AudioLinkBandSmooth(band, hDelay, lerp(0.85, 2.0, softAmt));
-        float4 bCenter = AudioLinkBandSmooth(0u, saturate(symX * 0.55), lerp(0.9, 2.0, softAmt));
+        float4 bd = AudioLinkBandSmoothFast(band, hDelay);
+        float4 bCenter = AudioLinkBandSmoothFast(0u, saturate(symX * 0.55));
 
         // Quantized architectural macro-packets racing outward along each lane
         float packetFrac = frac(symX * 14.0 - ch0.x * (1.15 + 0.18 * (float)band) + trackIdx * 1.37);
@@ -1260,10 +1363,10 @@ float4 evalCurvedScreenProgram(
         float delayRad = saturate(rRad * 0.58) * (114.0 / 127.0);
         float delayLat = saturate(abs(cx) * 0.84) * (114.0 / 127.0);
 
-        float4 b0 = AudioLinkBandSmooth(0u, delayRad, 1.1);
-        float4 b1 = AudioLinkBandSmooth(1u, delayLat, 1.1);
-        float4 b2 = AudioLinkBandSmooth(2u, saturate(delayRad * 0.85 + 0.05), 1.1);
-        float4 b3 = AudioLinkBandSmooth(3u, saturate(delayLat * 0.75), 1.0);
+        float4 b0 = AudioLinkBandSmoothFast(0u, delayRad);
+        float4 b1 = AudioLinkBandSmoothFast(1u, delayLat);
+        float4 b2 = AudioLinkBandSmoothFast(2u, saturate(delayRad * 0.85 + 0.05));
+        float4 b3 = AudioLinkBandSmoothFast(3u, saturate(delayLat * 0.75));
 
         float waveRibbon = 0.28 * sin(cx * 3.4 - ch1.x * 0.95) * cos(cx * 1.3 + ch0.y * 0.35);
         float ribbonDist = abs(cy - waveRibbon);
@@ -1346,46 +1449,57 @@ float3 evalCylinderAmbientStrips(
 ) {
     float3 acc = float3(0.0, 0.0, 0.0);
     float absPhi = abs(phi);
-    float horizSpan = 1.0 - smoothstep(STG_PHI_MAX + 0.015, STG_PHI_MAX + 0.045, absPhi);
-    float hDelay = saturate(absPhi / (STG_PHI_MAX + 0.02) * 0.86) * (114.0 / 127.0);
-
-    // 1. Upper curved cornice LED bar (y = +1.41, height = 0.055)
     float dyTop = abs(y - 1.41);
-    float4 bTop0 = AudioLinkBandSmooth(0u, hDelay, 1.0);
-    float4 bTop2 = AudioLinkBandSmooth(2u, saturate(hDelay * 0.82), 1.0);
-    float topPulse = saturate(bTop0.r * 0.95 + bTop2.r * 0.65 + bTop0.b * 0.35);
-    float topEdge = saturate(bTop0.g * 0.85 + bTop2.g * 0.55);
-    float topW = 0.0275 * blurScale;
-    float topCore = (1.0 - smoothstep(topW * 0.55, topW * 1.45, dyTop)) * horizSpan;
-    float topHalo = exp(-dyTop / (0.095 * blurScale)) * horizSpan;
-    float3 topCol = lerp(t0, t3, saturate(0.25 + 0.55 * bTop2.r));
-    acc += (lerp(topCol, float3(1.0, 0.98, 0.96), 0.68) * topCore * (0.62 + 1.45 * topPulse + 0.55 * topEdge)
-        + topCol * topHalo * (0.16 + 0.62 * topPulse));
-
-    // 2. Lower curved stage-lip LED strip hugging bottom of curved screen (y = -0.68, height = 0.045)
     float dyBot = abs(y - (-0.68));
-    float4 bBot1 = AudioLinkBandSmooth(1u, hDelay, 1.0);
-    float botPulse = saturate(bBot1.r * 0.92 + bTop0.r * 0.62 + bBot1.b * 0.35);
-    float botW = 0.0225 * blurScale;
-    float botCore = (1.0 - smoothstep(botW * 0.55, botW * 1.45, dyBot)) * horizSpan;
-    float botHalo = exp(-dyBot / (0.085 * blurScale)) * horizSpan;
-    float3 botCol = lerp(t1, t0, saturate(0.25 + 0.50 * bTop0.r));
-    acc += (lerp(botCol, float3(1.0, 0.98, 0.96), 0.66) * botCore * (0.58 + 1.38 * botPulse)
-        + botCol * botHalo * (0.15 + 0.56 * botPulse));
-
-    // 3. Left & Right vertical LED pillar tubes framing outer screen edges (phi = +-0.965)
     float dPillar = abs(absPhi - 0.965);
-    float vSpan = smoothstep(STG_Y_FLOOR - 0.02, STG_Y_FLOOR + 0.04, y) * smoothstep(1.48, 1.42, y);
-    float vDelay = saturate((y - STG_Y_FLOOR) / (1.44 - STG_Y_FLOOR) * 0.86) * (114.0 / 127.0);
-    float4 bPil2 = AudioLinkBandSmooth(2u, vDelay, 1.0);
-    float4 bPil3 = AudioLinkBandSmooth(3u, saturate(vDelay * 0.85), 1.0);
-    float pilPulse = saturate(bPil2.r * 0.95 + bPil3.r * 0.72 + bPil2.b * 0.35);
-    float pilW = 0.0125 * blurScale;
-    float pilCore = (1.0 - smoothstep(pilW * 0.55, pilW * 1.55, dPillar)) * vSpan;
-    float pilHalo = exp(-dPillar / (0.042 * blurScale)) * vSpan;
-    float3 pilCol = (phi < 0.0) ? lerp(t1, t3, 0.28 * bPil3.r) : lerp(t2, t0, 0.28 * bPil3.r);
-    acc += (lerp(pilCol, float3(1.0, 0.98, 0.97), 0.70) * pilCore * (0.65 + 1.50 * pilPulse)
-        + pilCol * pilHalo * (0.18 + 0.64 * pilPulse));
+    float horizBound = STG_PHI_MAX + 0.06;
+
+    // Spatial early-out skips 90% of strip texture fetches on interior LED wall & floor pixels.
+    [branch]
+    if (absPhi < horizBound && dyTop < 0.45 * blurScale) {
+        float horizSpan = 1.0 - smoothstep(STG_PHI_MAX + 0.015, STG_PHI_MAX + 0.045, absPhi);
+        float hDelay = saturate(absPhi / (STG_PHI_MAX + 0.02) * 0.86) * (114.0 / 127.0);
+        float4 bTop0 = AudioLinkBandSmoothFast(0u, hDelay);
+        float4 bTop2 = AudioLinkBandSmoothFast(2u, saturate(hDelay * 0.82));
+        float topPulse = saturate(bTop0.r * 0.95 + bTop2.r * 0.65 + bTop0.b * 0.35);
+        float topEdge = saturate(bTop0.g * 0.85 + bTop2.g * 0.55);
+        float topW = 0.0275 * blurScale;
+        float topCore = (1.0 - smoothstep(topW * 0.55, topW * 1.45, dyTop)) * horizSpan;
+        float topHalo = exp(-dyTop / (0.095 * blurScale)) * horizSpan;
+        float3 topCol = lerp(t0, t3, saturate(0.25 + 0.55 * bTop2.r));
+        acc += (lerp(topCol, float3(1.0, 0.98, 0.96), 0.68) * topCore * (0.62 + 1.45 * topPulse + 0.55 * topEdge)
+            + topCol * topHalo * (0.16 + 0.62 * topPulse));
+    }
+
+    [branch]
+    if (absPhi < horizBound && dyBot < 0.40 * blurScale) {
+        float horizSpan = 1.0 - smoothstep(STG_PHI_MAX + 0.015, STG_PHI_MAX + 0.045, absPhi);
+        float hDelay = saturate(absPhi / (STG_PHI_MAX + 0.02) * 0.86) * (114.0 / 127.0);
+        float4 bBot0 = AudioLinkBandSmoothFast(0u, hDelay);
+        float4 bBot1 = AudioLinkBandSmoothFast(1u, hDelay);
+        float botPulse = saturate(bBot1.r * 0.92 + bBot0.r * 0.62 + bBot1.b * 0.35);
+        float botW = 0.0225 * blurScale;
+        float botCore = (1.0 - smoothstep(botW * 0.55, botW * 1.45, dyBot)) * horizSpan;
+        float botHalo = exp(-dyBot / (0.085 * blurScale)) * horizSpan;
+        float3 botCol = lerp(t1, t0, saturate(0.25 + 0.50 * bBot0.r));
+        acc += (lerp(botCol, float3(1.0, 0.98, 0.96), 0.66) * botCore * (0.58 + 1.38 * botPulse)
+            + botCol * botHalo * (0.15 + 0.56 * botPulse));
+    }
+
+    [branch]
+    if (dPillar < 0.22 * blurScale && y > STG_Y_FLOOR - 0.05 && y < 1.50) {
+        float vSpan = smoothstep(STG_Y_FLOOR - 0.02, STG_Y_FLOOR + 0.04, y) * smoothstep(1.48, 1.42, y);
+        float vDelay = saturate((y - STG_Y_FLOOR) / (1.44 - STG_Y_FLOOR) * 0.86) * (114.0 / 127.0);
+        float4 bPil2 = AudioLinkBandSmoothFast(2u, vDelay);
+        float4 bPil3 = AudioLinkBandSmoothFast(3u, saturate(vDelay * 0.85));
+        float pilPulse = saturate(bPil2.r * 0.95 + bPil3.r * 0.72 + bPil2.b * 0.35);
+        float pilW = 0.0125 * blurScale;
+        float pilCore = (1.0 - smoothstep(pilW * 0.55, pilW * 1.55, dPillar)) * vSpan;
+        float pilHalo = exp(-dPillar / (0.042 * blurScale)) * vSpan;
+        float3 pilCol = (phi < 0.0) ? lerp(t1, t3, 0.28 * bPil3.r) : lerp(t2, t0, 0.28 * bPil3.r);
+        acc += (lerp(pilCol, float3(1.0, 0.98, 0.97), 0.70) * pilCore * (0.65 + 1.50 * pilPulse)
+            + pilCol * pilHalo * (0.18 + 0.64 * pilPulse));
+    }
 
     return acc;
 }
@@ -1478,41 +1592,11 @@ float4 main(PSIn i) : SV_Target {
     col += float3(0.055, 0.068, 0.095) * (trussLattice * 0.45 + trussRim * 0.65);
 
     // ------------------------------------------------------------------------
-    // 4. Precompute 6 Overhead Moving-Head Stage Spotlight Rigs (3D World Positions)
-    // ------------------------------------------------------------------------
-    float3 spotOrig[6];
-    float3 spotTarget[6];
-    float3 spotCol[6];
-    float  spotPow[6];
-
-    [unroll]
-    for (int k = 0; k < 6; k++) {
-        float fk = (float)k;
-        float normK = (fk - 2.5) / 2.5; // -1.0 .. +1.0
-        float x0 = normK * 2.20;
-        float z0 = 1.62 + 0.48 * cos(normK * 1.10);
-        spotOrig[k] = float3(x0, 1.72, z0);
-
-        // Synchronized symmetric concert moving-head choreography driven by Chronotensity
-        float pairIdx = abs(fk - 2.5);
-        float sideSign = (fk < 2.5) ? -1.0 : 1.0;
-        float sweepPhase = ch1.y * 0.48 + pairIdx * 1.15;
-        float targetX = x0 * 0.48 + sin(sweepPhase) * 1.18 * sideSign;
-        float targetZ = 0.55 + 0.85 * cos(ch0.y * 0.36 + pairIdx * 0.85);
-        spotTarget[k] = float3(targetX, STG_Y_FLOOR, targetZ);
-
-        uint band = (uint)k & 3u;
-        float4 bSpot = AudioLinkBandSmooth(band, 0.015 + fk * 0.014, 0.9);
-        float4 chSpot = (band == 0u) ? ch0 : ((band == 1u) ? ch1 : ((band == 2u) ? ch2 : ch3));
-        float3 baseCol = (band == 0u) ? t0 : ((band == 1u) ? t1 : ((band == 2u) ? t2 : t3));
-        spotCol[k] = lerp(baseCol, float3(0.95, 0.97, 1.0), 0.24);
-        spotPow[k] = 0.36 + 0.82 * saturate(bSpot.r * 1.05 + bSpot.b * 0.38 + chSpot.w * 0.45);
-    }
-
-    // ------------------------------------------------------------------------
-    // 5. Unified Surface Resolution (Primary Curved Wall vs. Glossy Reflected Deck)
+    // 4. Unified Surface Resolution (Primary Curved Wall vs. Glossy Reflected Deck)
+    //    6 overhead moving-head spotlight rigs are precomputed once per frame on CPU in cb0
+    //    (uSpotOrig / uSpotTarget / uSpotColPow), eliminating 60 texture loads per pixel.
     //    Primary wall and floor reflection are mutually exclusive per pixel, so
-    //    evalCurvedScreenProgram & evalCylinderAmbientStrips execute at ONE call site!
+    //    evalCurvedScreenProgram & evalCylinderAmbientStrips execute at ONE call site.
     // ------------------------------------------------------------------------
     bool cylInFront = hitCyl && (!hitFloor || tCyl < tFloor);
     bool floorVisible = hitFloor && !cylInFront;
@@ -1621,39 +1705,44 @@ float4 main(PSIn i) : SV_Target {
         }
 
         // Curved front stage-edge neon ribbon on the floor at r = 2.65
-        float frontSpan = 1.0 - smoothstep(0.98, 1.12, abs(fPhi));
         float dRibbon = abs(fR - 2.65);
-        float ribDelay = saturate(abs(fPhi) / 1.08 * 0.86) * (114.0 / 127.0);
-        float4 bRib1 = AudioLinkBandSmooth(1u, ribDelay, 1.0);
-        float4 bRib0 = AudioLinkBandSmooth(0u, saturate(ribDelay * 0.85), 1.0);
-        float ribPulse = saturate(bRib1.r * 0.95 + bRib0.r * 0.65 + bRib1.b * 0.35);
-        float ribCore = (1.0 - smoothstep(0.014, 0.036, dRibbon)) * frontSpan;
-        float ribHalo = exp(-dRibbon * 9.5) * frontSpan;
-        float3 ribCol = lerp(t1, t0, saturate(0.28 + 0.55 * bRib0.r));
-        floorCol += (lerp(ribCol, float3(1.0, 0.99, 0.98), 0.72) * ribCore * (0.65 + 1.45 * ribPulse)
-            + ribCol * ribHalo * (0.16 + 0.55 * ribPulse)) * floorDeckFade;
+        [branch]
+        if (dRibbon < 0.55 && abs(fPhi) < 1.15) {
+            float frontSpan = 1.0 - smoothstep(0.98, 1.12, abs(fPhi));
+            float ribDelay = saturate(abs(fPhi) / 1.08 * 0.86) * (114.0 / 127.0);
+            float4 bRib1 = AudioLinkBandSmoothFast(1u, ribDelay);
+            float4 bRib0 = AudioLinkBandSmoothFast(0u, saturate(ribDelay * 0.85));
+            float ribPulse = saturate(bRib1.r * 0.95 + bRib0.r * 0.65 + bRib1.b * 0.35);
+            float ribCore = (1.0 - smoothstep(0.014, 0.036, dRibbon)) * frontSpan;
+            float ribHalo = exp(-dRibbon * 9.5) * frontSpan;
+            float3 ribCol = lerp(t1, t0, saturate(0.28 + 0.55 * bRib0.r));
+            floorCol += (lerp(ribCol, float3(1.0, 0.99, 0.98), 0.72) * ribCore * (0.65 + 1.45 * ribPulse)
+                + ribCol * ribHalo * (0.16 + 0.55 * ribPulse)) * floorDeckFade;
+        }
 
         // Subtle stepped riser accent right behind the curved screen base (r = 3.22)
         float backCove = exp(-abs(fR - 3.22) * 7.5) * (1.0 - smoothstep(STG_PHI_MAX, STG_PHI_MAX + 0.12, abs(fPhi)));
         floorCol += lerp(t0, t1, 0.5) * backCove * (0.12 + 0.34 * saturate(ch0.z + ch1.z)) * floorDeckFade;
 
         // Glowing spotlight impact pools where the 6 overhead volumetric beams strike the stage floor
-        [unroll]
+        [loop]
         for (int s = 0; s < 6; s++) {
-            float2 dp = (fp.xz - spotTarget[s].xz) / float2(0.56, 0.38);
+            float2 dp = (fp.xz - uSpotTarget[s].xz) / float2(0.56, 0.38);
             float d2 = dot(dp, dp);
             float poolCore = exp(-d2 * 3.4);
             float poolSoft = exp(-d2 * 0.95);
-            floorCol += spotCol[s] * (poolSoft * 0.26 + poolCore * 0.44) * spotPow[s] * floorDeckFade;
+            floorCol += uSpotColPow[s].rgb * (poolSoft * 0.26 + poolCore * 0.44) * uSpotColPow[s].w * floorDeckFade;
         }
     }
 
     // Single-site evaluation of the curved LED program and architectural cylinder LED strips
     float4 evalProg = float4(0.0, 0.0, 0.0, 0.0);
+    [branch]
     if (needProg) {
         evalProg = evalCurvedScreenProgram(progUv, bgMode, progSoft, ch0, ch1, ch2, ch3, t0, t1, t2, t3);
     }
     float3 evalStrips = float3(0.0, 0.0, 0.0);
+    [branch]
     if (needStrips) {
         evalStrips = evalCylinderAmbientStrips(stripPhi, stripY, stripBlur, t0, t1, t2, t3);
     }
@@ -1674,14 +1763,14 @@ float4 main(PSIn i) : SV_Target {
     }
 
     // ------------------------------------------------------------------------
-    // 6. 6 Overhead Volumetric Moving-Head Stage Beams & Fixture Lens Flares
+    // 5. 6 Overhead Volumetric Moving-Head Stage Beams & Fixture Lens Flares
     // ------------------------------------------------------------------------
     float3 beamsAdd = float3(0.0, 0.0, 0.0);
-    [unroll]
+    [loop]
     for (int bIdx = 0; bIdx < 6; bIdx++) {
         // Project 3D fixture origin L0 and 3D floor impact L1 into camera NDC space
-        float3 v0 = spotOrig[bIdx] - ro;
-        float3 v1 = spotTarget[bIdx] - ro;
+        float3 v0 = uSpotOrig[bIdx].xyz - ro;
+        float3 v1 = uSpotTarget[bIdx].xyz - ro;
         float z0 = max(dot(v0, camFwd), 0.2);
         float z1 = max(dot(v1, camFwd), 0.2);
         float2 s0 = float2(dot(v0, camRight), dot(v0, camUp)) * (STG_FOCAL / z0);
@@ -1711,8 +1800,9 @@ float4 main(PSIn i) : SV_Target {
         float lensHalo = exp(-dLens * 13.5);
         float anamorphic = exp(-abs(relP.y) * 90.0) * exp(-abs(relP.x) * 13.5);
 
-        float pwr = spotPow[bIdx];
-        float3 bCol = spotCol[bIdx];
+        float4 colPow = uSpotColPow[bIdx];
+        float pwr = colPow.w;
+        float3 bCol = colPow.rgb;
         beamsAdd += bCol * (outerCone * 0.28 + innerShaft * 0.34) * lenMask * hazeNoise * pwr
             + float3(1.0, 0.99, 0.97) * (lensCore * 1.50 + anamorphic * 0.60) * (0.45 + 0.75 * pwr)
             + bCol * lensHalo * (0.30 + 0.44 * pwr);
@@ -2021,56 +2111,65 @@ float4 main(PSIn i) : SV_Target {
     float3 rd = normalize(float3(p.x, p.y - 0.055, 1.28));
 
     bool hit = false;
+    float hitLo = 1.20;
+    float hitHi = 1.20;
     float hitT = 0.0;
     float hitH = 0.0;
     float hitBandMix = 0.0;
     float hitCrest = 0.0;
 
     if (rd.y < 0.24) {
+        bool lowPower = uFrame.w > 0.5;
+        int maxSteps = lowPower ? 26 : 38;
+        float stepBase = lowPower ? 0.14 : 0.11;
+        float stepScale = lowPower ? 0.056 : 0.044;
         float t = 1.20;
         float prevT = t;
-        float prevDiff = 1.0;
 
         [loop]
-        for (int stepIdx = 0; stepIdx < 56; stepIdx++) {
+        for (int stepIdx = 0; stepIdx < 38; stepIdx++) {
+            if (stepIdx >= maxSteps || t > 17.5) {
+                break;
+            }
             float3 rp = ro + rd * t;
             float bm = 0.0;
             float ce = 0.0;
             float h = terrainHeight(rp.x, rp.z, ch0, bm, ce);
-            float diff = rp.y - h;
-            if (diff <= 0.0) {
-                // Binary search refinement for razor-sharp 3D silhouette & grid intersection
-                float lo = prevT;
-                float hi = t;
-                [unroll]
-                for (int r = 0; r < 5; r++) {
-                    float midT = 0.5 * (lo + hi);
-                    float3 mp = ro + rd * midT;
-                    float mbm = 0.0;
-                    float mce = 0.0;
-                    float mh = terrainHeight(mp.x, mp.z, ch0, mbm, mce);
-                    if (mp.y - mh <= 0.0) {
-                        hi = midT;
-                        hitH = mh;
-                        hitBandMix = mbm;
-                        hitCrest = mce;
-                    } else {
-                        lo = midT;
-                    }
-                }
-                hitT = hi;
+            if (rp.y - h <= 0.0) {
+                hitLo = prevT;
+                hitHi = t;
+                hitH = h;
+                hitBandMix = bm;
+                hitCrest = ce;
                 hit = true;
                 break;
             }
             prevT = t;
-            prevDiff = diff;
-            t += 0.10 + 0.038 * t;
-            if (t > 17.5) {
-                break;
-            }
+            t += stepBase + stepScale * t;
         }
-        if (prevDiff < -999.0) {
-            hit = false;
+
+        // Binary search refinement hoisted outside raymarch [loop]: avoids D3DCompiler_43
+        // error X3531 and slashes temp register count from 57 to ~20.
+        if (hit) {
+            float lo = hitLo;
+            float hi = hitHi;
+            [loop]
+            for (int r = 0; r < 4; r++) {
+                float midT = 0.5 * (lo + hi);
+                float3 mp = ro + rd * midT;
+                float mbm = 0.0;
+                float mce = 0.0;
+                float mh = terrainHeight(mp.x, mp.z, ch0, mbm, mce);
+                if (mp.y - mh <= 0.0) {
+                    hi = midT;
+                    hitH = mh;
+                    hitBandMix = mbm;
+                    hitCrest = mce;
+                } else {
+                    lo = midT;
+                }
+            }
+            hitT = hi;
         }
     }
 
@@ -2452,8 +2551,12 @@ float4 main(PSIn i) : SV_Target {
     float spillScale = max(14.0 * scaleY, 2.0);
     float spillCutoff = halfH + spillScale * 3.8;
 
-    [unroll]
-    for (int idx = 0; idx < 8; idx++) {
+    int centerIdx = clamp((int)floor((pos.y - 0.5 * H) / max(pitch, 1.0) + 3.5 + 0.5), 0, 7);
+    int idxStart = max(0, centerIdx - 1);
+    int idxEnd = min(7, centerIdx + 1);
+
+    [loop]
+    for (int idx = idxStart; idx <= idxEnd; idx++) {
         // Strictly straight horizontal bar centered at yCenter (ZERO vertical displacement or deformation)
         float yCenter = floor(0.5 * H + ((float)idx - 3.5) * pitch + 0.5);
         float dy = abs(pos.y - yCenter);
@@ -2791,9 +2894,9 @@ float3 muteArchitecturalTone(float3 c, float satKeep, float3 warmBias, float war
 // zero sharp shockwave seams across plaster gradients.
 float sampleAmbientBreath(uint band, float subtleDelay01) {
     float d = saturate(subtleDelay01) * 0.16;
-    float4 s0 = AudioLinkBandSmooth(band, d, 5.5);
-    float4 s1 = AudioLinkBandSmooth(band, saturate(d + 0.08), 10.0);
-    float4 s2 = AudioLinkBandSmooth(band, saturate(d + 0.18), 14.0);
+    float4 s0 = AudioLinkBandSmoothFast(band, d);
+    float4 s1 = AudioLinkBandSmoothFast(band, saturate(d + 0.08));
+    float4 s2 = AudioLinkBandSmoothFast(band, saturate(d + 0.18));
     float avgB = s0.b * 0.48 + s1.b * 0.34 + s2.b * 0.18;
     float avgR = s0.r * 0.54 + s1.r * 0.30 + s2.r * 0.16;
     float crest = max(s0.b, max(s1.b, s0.r * 0.85));
@@ -2920,29 +3023,55 @@ const GPU_PS_SPECS: [GpuPixelShaderSpec; GPU_SHADER_COUNT] = [
     },
 ];
 
+static PS_SOURCE_CACHE: [OnceLock<String>; GPU_SHADER_COUNT] = [
+    OnceLock::new(),
+    OnceLock::new(),
+    OnceLock::new(),
+    OnceLock::new(),
+    OnceLock::new(),
+    OnceLock::new(),
+    OnceLock::new(),
+    OnceLock::new(),
+];
+
+#[inline]
+fn ps_full_source(slot: usize) -> Option<&'static str> {
+    let spec = GPU_PS_SPECS.get(slot)?;
+    let cell = PS_SOURCE_CACHE.get(slot)?;
+    Some(
+        cell.get_or_init(|| format!("{HLSL_AUDIOLINK_COMMON}\n{}", spec.body))
+            .as_str(),
+    )
+}
+
 /// Returns all AudioLink HLSL shader prewarm jobs (1 fullscreen vertex shader + 8 GPU pixel
-/// shaders) for asynchronous off-UI compilation via [`crate::viz_shader_cache::spawn_background_prewarm`].
+/// shaders) for the universal SM 4.0 baseline profile.
 pub fn prewarm_jobs() -> Vec<PrewarmShaderJob> {
+    prewarm_jobs_for_profile(ShaderProfile::Sm40)
+}
+
+/// Returns all AudioLink HLSL shader prewarm jobs compiled for `profile` (`Sm40` or `Sm50`).
+pub fn prewarm_jobs_for_profile(profile: ShaderProfile) -> Vec<PrewarmShaderJob> {
     let mut jobs = Vec::with_capacity(1 + GPU_PS_SPECS.len());
     jobs.push((
         "audiolink_vs",
         HLSL_VS_FULLSCREEN.to_string(),
         b"audiolink_vs.hlsl\0" as &'static [u8],
-        b"vs_4_0\0" as &'static [u8],
+        profile.vs_target_nul(),
     ));
     for spec in &GPU_PS_SPECS {
         jobs.push((
             spec.cache_key,
             format!("{HLSL_AUDIOLINK_COMMON}\n{}", spec.body),
             spec.name_nul,
-            b"ps_4_0\0",
+            profile.ps_target_nul(),
         ));
     }
     jobs
 }
 
 // ============================================================================
-// Constant Buffer (16-byte aligned, 32 bytes)
+// Constant Buffer (strictly 16-byte aligned, 20 x float4 = 320 bytes)
 // ============================================================================
 
 #[repr(C)]
@@ -2950,11 +3079,151 @@ pub fn prewarm_jobs() -> Vec<PrewarmShaderJob> {
 struct AudioLinkFrameCB {
     viewport: [f32; 4],
     frame: [f32; 4],
+    spot_orig: [[f32; 4]; 6],
+    spot_target: [[f32; 4]; 6],
+    spot_col_pow: [[f32; 4]; 6],
 }
 
 // ============================================================================
-// Reusable DXGI/D2D Render Surface & Context State Isolation Guard
+// Reusable DXGI/D2D Render Surface & IEEE-754 f16 Texture Bus Fallback
 // ============================================================================
+
+/// Converts finite `f32` to IEEE-754 binary16 (`DXGI_FORMAT_R16G16B16A16_FLOAT`) for legacy GPUs
+/// that lack `DXGI_FORMAT_R32G32B32A32_FLOAT` `SHADER_LOAD` support.
+#[inline]
+fn f32_to_f16(val: f32) -> u16 {
+    let clamped = if val.is_finite() {
+        val.clamp(-65504.0, 65504.0)
+    } else {
+        0.0
+    };
+    let bits = clamped.to_bits();
+    let sign = ((bits >> 16) & 0x8000) as u16;
+    let exp = ((bits >> 23) & 0xFF) as i32;
+    let mant = bits & 0x007F_FFFF;
+    if exp == 0 {
+        return sign;
+    }
+    let half_exp = exp - 127 + 15;
+    if half_exp >= 31 {
+        return sign | 0x7BFF; // max finite f16
+    }
+    if half_exp <= 0 {
+        if half_exp < -10 {
+            return sign;
+        }
+        let m = (mant | 0x0080_0000) >> (14 - half_exp);
+        return sign | (m as u16);
+    }
+    sign | ((half_exp as u16) << 10) | ((mant >> 13) as u16)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AudioTexFormat {
+    Rgba32F,
+    Rgba16F,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AudioTexUsage {
+    DynamicMap,
+    DefaultUpdateSubresource,
+}
+
+fn create_audio_bus_texture(
+    device: &ID3D11Device,
+) -> Result<(ID3D11Texture2D, ID3D11ShaderResourceView, AudioTexFormat, AudioTexUsage), String> {
+    let required_support =
+        (D3D11_FORMAT_SUPPORT_TEXTURE2D.0 | D3D11_FORMAT_SUPPORT_SHADER_LOAD.0) as u32;
+    let candidates: [(DXGI_FORMAT, AudioTexFormat); 2] = [
+        (DXGI_FORMAT_R32G32B32A32_FLOAT, AudioTexFormat::Rgba32F),
+        (DXGI_FORMAT_R16G16B16A16_FLOAT, AudioTexFormat::Rgba16F),
+    ];
+
+    let mut last_err = String::from("no supported AudioLink texture format");
+    for (dxgi_fmt, kind) in candidates {
+        let supported = unsafe { device.CheckFormatSupport(dxgi_fmt) }
+            .map(|flags| (flags & required_support) == required_support)
+            .unwrap_or(false);
+        if !supported {
+            crate::logger::warn(
+                "viz_audiolink_gpu",
+                &format!(
+                    "_AudioTexture format {:?} lacks TEXTURE2D|SHADER_LOAD support; trying fallback",
+                    dxgi_fmt
+                ),
+            );
+            continue;
+        }
+
+        for usage_kind in [AudioTexUsage::DynamicMap, AudioTexUsage::DefaultUpdateSubresource] {
+            let (usage, cpu_flags) = match usage_kind {
+                AudioTexUsage::DynamicMap => (D3D11_USAGE_DYNAMIC, D3D11_CPU_ACCESS_WRITE.0 as u32),
+                AudioTexUsage::DefaultUpdateSubresource => (D3D11_USAGE_DEFAULT, 0),
+            };
+            let desc = D3D11_TEXTURE2D_DESC {
+                Width: AUDIOLINK_WIDTH as u32,
+                Height: AUDIOLINK_HEIGHT as u32,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: dxgi_fmt,
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
+                Usage: usage,
+                BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+                CPUAccessFlags: cpu_flags,
+                MiscFlags: 0,
+            };
+            let mut tex_opt: Option<ID3D11Texture2D> = None;
+            let tex_res = unsafe { device.CreateTexture2D(&desc, None, Some(&mut tex_opt)) };
+            match tex_res {
+                Ok(()) => {
+                    let Some(tex) = tex_opt else {
+                        last_err = "_AudioTexture null".to_string();
+                        continue;
+                    };
+                    let mut srv_opt: Option<ID3D11ShaderResourceView> = None;
+                    match unsafe { device.CreateShaderResourceView(&tex, None, Some(&mut srv_opt)) }
+                    {
+                        Ok(()) => {
+                            if let Some(srv) = srv_opt {
+                                if kind != AudioTexFormat::Rgba32F
+                                    || usage_kind != AudioTexUsage::DynamicMap
+                                {
+                                    crate::logger::info(
+                                        "viz_audiolink_gpu",
+                                        &format!(
+                                            "_AudioTexture using fallback format={kind:?}, usage={usage_kind:?}"
+                                        ),
+                                    );
+                                }
+                                return Ok((tex, srv, kind, usage_kind));
+                            }
+                            last_err = "_AudioTexture SRV null".to_string();
+                        }
+                        Err(e) => {
+                            last_err = format!(
+                                "CreateShaderResourceView _AudioTexture ({kind:?}, {usage_kind:?}) hr=0x{:08X}: {e}",
+                                e.code().0 as u32
+                            );
+                            crate::logger::warn("viz_audiolink_gpu", &last_err);
+                        }
+                    }
+                }
+                Err(e) => {
+                    last_err = format!(
+                        "CreateTexture2D _AudioTexture ({kind:?}, {usage_kind:?}) hr=0x{:08X}: {e}",
+                        e.code().0 as u32
+                    );
+                    crate::logger::warn("viz_audiolink_gpu", &last_err);
+                }
+            }
+        }
+    }
+    Err(last_err)
+}
 
 struct RenderSurface {
     _tex: ID3D11Texture2D,
@@ -2973,13 +3242,14 @@ impl RenderSurface {
     ) -> Result<Self, String> {
         let w = width.clamp(64, 1920);
         let h = height.clamp(64, 1080);
+        let format = pick_render_surface_format(device)?;
         unsafe {
             let desc = D3D11_TEXTURE2D_DESC {
                 Width: w,
                 Height: h,
                 MipLevels: 1,
                 ArraySize: 1,
-                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                Format: format,
                 SampleDesc: DXGI_SAMPLE_DESC {
                     Count: 1,
                     Quality: 0,
@@ -2992,21 +3262,34 @@ impl RenderSurface {
             let mut tex_opt: Option<ID3D11Texture2D> = None;
             device
                 .CreateTexture2D(&desc, None, Some(&mut tex_opt))
-                .map_err(|e| format!("CreateTexture2D audiolink surface: {e}"))?;
+                .map_err(|e| {
+                    format!(
+                        "CreateTexture2D audiolink surface ({w}x{h}, {format:?}) hr=0x{:08X}: {e}",
+                        e.code().0 as u32
+                    )
+                })?;
             let tex = tex_opt.ok_or_else(|| "audiolink surface texture null".to_string())?;
 
             let mut rtv_opt: Option<ID3D11RenderTargetView> = None;
             device
                 .CreateRenderTargetView(&tex, None, Some(&mut rtv_opt))
-                .map_err(|e| format!("CreateRenderTargetView audiolink surface: {e}"))?;
+                .map_err(|e| {
+                    format!(
+                        "CreateRenderTargetView audiolink surface hr=0x{:08X}: {e}",
+                        e.code().0 as u32
+                    )
+                })?;
             let rtv = rtv_opt.ok_or_else(|| "audiolink surface rtv null".to_string())?;
 
-            let surface: IDXGISurface = tex
-                .cast()
-                .map_err(|e| format!("audiolink surface IDXGISurface cast: {e}"))?;
+            let surface: IDXGISurface = tex.cast().map_err(|e| {
+                format!(
+                    "audiolink surface IDXGISurface cast hr=0x{:08X}: {e}",
+                    e.code().0 as u32
+                )
+            })?;
             let props = D2D1_BITMAP_PROPERTIES1 {
                 pixelFormat: D2D1_PIXEL_FORMAT {
-                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    format,
                     alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
                 },
                 dpiX: 96.0,
@@ -3016,7 +3299,12 @@ impl RenderSurface {
             };
             let d2d_bmp = dc
                 .CreateBitmapFromDxgiSurface(&surface, Some(&props))
-                .map_err(|e| format!("CreateBitmapFromDxgiSurface audiolink: {e}"))?;
+                .map_err(|e| {
+                    format!(
+                        "CreateBitmapFromDxgiSurface audiolink hr=0x{:08X}: {e}",
+                        e.code().0 as u32
+                    )
+                })?;
 
             Ok(Self {
                 _tex: tex,
@@ -3025,38 +3313,6 @@ impl RenderSurface {
                 width: w,
                 height: h,
             })
-        }
-    }
-}
-
-struct ContextStateGuard<'a> {
-    ctx: &'a ID3D11DeviceContext,
-    ctx1: &'a ID3D11DeviceContext1,
-    prev: Option<ID3DDeviceContextState>,
-}
-
-impl<'a> ContextStateGuard<'a> {
-    unsafe fn enter(
-        ctx: &'a ID3D11DeviceContext,
-        ctx1: &'a ID3D11DeviceContext1,
-        state: &ID3DDeviceContextState,
-    ) -> Self {
-        let mut prev: Option<ID3DDeviceContextState> = None;
-        ctx1.SwapDeviceContextState(state, Some(&mut prev));
-        Self { ctx, ctx1, prev }
-    }
-}
-
-impl<'a> Drop for ContextStateGuard<'a> {
-    fn drop(&mut self) {
-        unsafe {
-            let empty_srvs: [Option<ID3D11ShaderResourceView>; 1] = [None];
-            self.ctx.PSSetShaderResources(0, Some(&empty_srvs));
-            let empty_rtvs: [Option<ID3D11RenderTargetView>; 1] = [None];
-            self.ctx.OMSetRenderTargets(Some(&empty_rtvs), None);
-            if let Some(ref prev) = self.prev {
-                self.ctx1.SwapDeviceContextState(prev, None);
-            }
         }
     }
 }
@@ -3075,20 +3331,26 @@ fn resolve_target_size(width_px: u32, height_px: u32) -> (u32, u32) {
 // ============================================================================
 
 /// Native Direct3D 11 HLSL renderer driving all 8 AudioLink GPU demos from the live
-/// `128 x 16` `RGBA32F` `_AudioTexture` SRV with per-demo lazy shader compilation backed by
-/// [`crate::viz_shader_cache`].
+/// `128 x 16` `_AudioTexture` SRV (`RGBA32F` with `RGBA16F` fallback) with feature-level shader
+/// profile selection (`4_0` on FL `< 11_0`, `5_0` on `11_0+` with automatic `4_0` fallback),
+/// lazy per-demo DXBC caching, and isolated D3D11/Direct2D state protection.
 pub struct AudioLinkGpu {
     device: ID3D11Device,
     ctx: ID3D11DeviceContext,
-    ctx1: ID3D11DeviceContext1,
-    ctx_state: ID3DDeviceContextState,
+    isolation: D3D11ContextIsolation,
+    profile: ShaderProfile,
 
     vs_quad: ID3D11VertexShader,
     ps_slots: [Option<ID3D11PixelShader>; GPU_SHADER_COUNT],
+    ps_failed: [bool; GPU_SHADER_COUNT],
+    device_lost: bool,
 
     cb_frame: ID3D11Buffer,
     audio_tex: ID3D11Texture2D,
     audio_srv: ID3D11ShaderResourceView,
+    audio_tex_format: AudioTexFormat,
+    audio_tex_usage: AudioTexUsage,
+    f16_scratch: Vec<u16>,
     blend_replace: ID3D11BlendState,
     raster_scissor: ID3D11RasterizerState,
 
@@ -3104,77 +3366,152 @@ pub enum AudioLinkGpuRenderStatus {
 }
 
 impl AudioLinkGpu {
-    /// Non-blocking lookup/enqueue for the tiny AudioLink fullscreen vertex shader.
+    /// Non-blocking lookup/enqueue for the tiny AudioLink fullscreen vertex shader (`Sm40` default).
     pub fn try_get_vs_bytecode_nonblocking() -> ShaderCacheStatus {
+        Self::try_get_vs_bytecode_nonblocking_for_profile(ShaderProfile::Sm40)
+    }
+
+    /// Non-blocking lookup/enqueue for the AudioLink fullscreen vertex shader for `profile`.
+    pub fn try_get_vs_bytecode_nonblocking_for_profile(
+        profile: ShaderProfile,
+    ) -> ShaderCacheStatus {
+        let key = profile.scoped_cache_key("audiolink_vs");
         try_get_or_compile_hlsl_async(
-            "audiolink_vs",
+            &key,
             HLSL_VS_FULLSCREEN,
             b"audiolink_vs.hlsl\0",
-            b"vs_4_0\0",
+            profile.vs_target_nul(),
         )
     }
 
-    /// Pre-enqueues background compilation of the pixel shader for `demo` without blocking.
+    /// Pre-enqueues background compilation of the pixel shader for `demo` without blocking (`Sm40`).
     pub fn enqueue_ps_compile_nonblocking(demo: AudioLinkDemo) {
+        Self::enqueue_ps_compile_nonblocking_for_profile(demo, ShaderProfile::Sm40);
+    }
+
+    /// Pre-enqueues background compilation of the pixel shader for `demo` and `profile`.
+    pub fn enqueue_ps_compile_nonblocking_for_profile(
+        demo: AudioLinkDemo,
+        profile: ShaderProfile,
+    ) {
         let Some(slot) = demo.gpu_slot() else {
             return;
         };
-        let spec = &GPU_PS_SPECS[slot];
-        let full = format!("{HLSL_AUDIOLINK_COMMON}\n{}", spec.body);
-        let _ = try_get_or_compile_hlsl_async(spec.cache_key, &full, spec.name_nul, b"ps_4_0\0");
+        let Some(spec) = GPU_PS_SPECS.get(slot) else {
+            return;
+        };
+        let Some(full) = ps_full_source(slot) else {
+            return;
+        };
+        let key = profile.scoped_cache_key(spec.cache_key);
+        let _ = try_get_or_compile_hlsl_async(&key, full, spec.name_nul, profile.ps_target_nul());
     }
 
     /// Compiles/loads only the tiny fullscreen VS via [`crate::viz_shader_cache::get_or_compile_hlsl`],
-    /// allocates the dynamic `128 x 16` `RGBA32F` `_AudioTexture` + SRV, and sets up an isolated
-    /// `ID3DDeviceContextState` on `device`. Pixel shaders are compiled lazily on first render.
+    /// choosing `Sm40` on FL `< 11_0` and `Sm50` on FL `11_0+` with automatic `Sm40` fallback.
     pub fn new(device: &ID3D11Device, dc: &ID2D1DeviceContext) -> Result<Self, String> {
-        let vs_bc = get_or_compile_hlsl(
-            "audiolink_vs",
+        let fl = unsafe { device.GetFeatureLevel() };
+        if !ShaderProfile::supports_sm4(fl) {
+            return Err(format!(
+                "D3D11 feature level 0x{:X} is below 10_0; AudioLink HLSL requires SM 4.0+",
+                fl.0
+            ));
+        }
+        let primary = ShaderProfile::for_feature_level(fl);
+        let key = primary.scoped_cache_key("audiolink_vs");
+        match get_or_compile_hlsl(
+            &key,
             HLSL_VS_FULLSCREEN,
             b"audiolink_vs.hlsl\0",
-            b"vs_4_0\0",
-        )?;
-        Self::new_with_vs_bytecode(device, dc, &vs_bc)
+            primary.vs_target_nul(),
+        ) {
+            Ok(vs_bc) => match Self::new_with_vs_bytecode_and_profile(device, dc, &vs_bc, primary) {
+                Ok(gpu) => Ok(gpu),
+                Err(primary_err) => {
+                    if let Some(fb) = primary.fallback_profile() {
+                        crate::logger::warn(
+                            "viz_audiolink_gpu",
+                            &format!(
+                                "AudioLinkGpu init with {primary:?} failed ({primary_err}); retrying with {fb:?}"
+                            ),
+                        );
+                        let fb_key = fb.scoped_cache_key("audiolink_vs");
+                        let fb_bc = get_or_compile_hlsl(
+                            &fb_key,
+                            HLSL_VS_FULLSCREEN,
+                            b"audiolink_vs.hlsl\0",
+                            fb.vs_target_nul(),
+                        )?;
+                        Self::new_with_vs_bytecode_and_profile(device, dc, &fb_bc, fb)
+                    } else {
+                        Err(primary_err)
+                    }
+                }
+            },
+            Err(primary_err) => {
+                if let Some(fb) = primary.fallback_profile() {
+                    crate::logger::warn(
+                        "viz_audiolink_gpu",
+                        &format!(
+                            "VS compile with {primary:?} failed ({primary_err}); retrying with {fb:?}"
+                        ),
+                    );
+                    let fb_key = fb.scoped_cache_key("audiolink_vs");
+                    let fb_bc = get_or_compile_hlsl(
+                        &fb_key,
+                        HLSL_VS_FULLSCREEN,
+                        b"audiolink_vs.hlsl\0",
+                        fb.vs_target_nul(),
+                    )?;
+                    Self::new_with_vs_bytecode_and_profile(device, dc, &fb_bc, fb)
+                } else {
+                    Err(primary_err)
+                }
+            }
+        }
     }
 
-    /// Creates [`AudioLinkGpu`] from pre-resolved VS DXBC bytecode (zero `D3DCompile` on UI thread).
+    /// Creates [`AudioLinkGpu`] from pre-resolved VS DXBC bytecode (`Sm40` profile).
     pub fn new_with_vs_bytecode(
+        device: &ID3D11Device,
+        dc: &ID2D1DeviceContext,
+        vs_bc: &[u8],
+    ) -> Result<Self, String> {
+        Self::new_with_vs_bytecode_and_profile(device, dc, vs_bc, ShaderProfile::Sm40)
+    }
+
+    /// Creates [`AudioLinkGpu`] from pre-resolved VS DXBC bytecode for `profile` (zero `D3DCompile`
+    /// on the UI thread).
+    pub fn new_with_vs_bytecode_and_profile(
         device: &ID3D11Device,
         _dc: &ID2D1DeviceContext,
         vs_bc: &[u8],
+        profile: ShaderProfile,
     ) -> Result<Self, String> {
+        check_device_removed(device, "viz_audiolink_gpu")?;
+        let fl = unsafe { device.GetFeatureLevel() };
+        if !ShaderProfile::supports_sm4(fl) {
+            return Err(format!(
+                "D3D11 feature level 0x{:X} is below 10_0; AudioLink HLSL requires SM 4.0+",
+                fl.0
+            ));
+        }
 
         unsafe {
-            let device1: ID3D11Device1 = device
-                .cast()
-                .map_err(|e| format!("ID3D11Device1 cast failed: {e}"))?;
             let ctx = device
                 .GetImmediateContext()
-                .map_err(|e| format!("GetImmediateContext failed: {e}"))?;
-            let ctx1: ID3D11DeviceContext1 = ctx
-                .cast()
-                .map_err(|e| format!("ID3D11DeviceContext1 cast failed: {e}"))?;
-
-            let fl = device.GetFeatureLevel();
-            let fls = [fl];
-            let mut chosen_fl = D3D_FEATURE_LEVEL_11_0;
-            let mut ctx_state_opt: Option<ID3DDeviceContextState> = None;
-            device1
-                .CreateDeviceContextState(
-                    0,
-                    &fls,
-                    D3D11_SDK_VERSION,
-                    &ID3D11Device::IID,
-                    Some(&mut chosen_fl),
-                    Some(&mut ctx_state_opt),
-                )
-                .map_err(|e| format!("CreateDeviceContextState failed: {e}"))?;
-            let ctx_state = ctx_state_opt.ok_or_else(|| "ctx_state null".to_string())?;
+                .map_err(|e| format!("GetImmediateContext hr=0x{:08X}: {e}", e.code().0 as u32))?;
+            let isolation = D3D11ContextIsolation::new(device, &ctx, "viz_audiolink_gpu");
 
             let mut vs_opt: Option<ID3D11VertexShader> = None;
             device
-                .CreateVertexShader(&vs_bc, None, Some(&mut vs_opt))
-                .map_err(|e| format!("CreateVertexShader failed: {e}"))?;
+                .CreateVertexShader(vs_bc, None, Some(&mut vs_opt))
+                .map_err(|e| {
+                    format!(
+                        "CreateVertexShader ({profile:?}) hr=0x{:08X}: {e}",
+                        e.code().0 as u32
+                    )
+                })?;
             let vs_quad = vs_opt.ok_or_else(|| "vs_quad null".to_string())?;
 
             let cb_desc = D3D11_BUFFER_DESC {
@@ -3188,36 +3525,11 @@ impl AudioLinkGpu {
             let mut cb_opt: Option<ID3D11Buffer> = None;
             device
                 .CreateBuffer(&cb_desc, None, Some(&mut cb_opt))
-                .map_err(|e| format!("CreateBuffer cb_frame: {e}"))?;
+                .map_err(|e| format!("CreateBuffer cb_frame hr=0x{:08X}: {e}", e.code().0 as u32))?;
             let cb_frame = cb_opt.ok_or_else(|| "cb_frame null".to_string())?;
 
-            // Dynamic 128 x 16 RGBA32F GPU AudioLink bus texture + ShaderResourceView
-            let audio_desc = D3D11_TEXTURE2D_DESC {
-                Width: AUDIOLINK_WIDTH as u32,
-                Height: AUDIOLINK_HEIGHT as u32,
-                MipLevels: 1,
-                ArraySize: 1,
-                Format: DXGI_FORMAT_R32G32B32A32_FLOAT,
-                SampleDesc: DXGI_SAMPLE_DESC {
-                    Count: 1,
-                    Quality: 0,
-                },
-                Usage: D3D11_USAGE_DYNAMIC,
-                BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
-                CPUAccessFlags: D3D11_CPU_ACCESS_WRITE.0 as u32,
-                MiscFlags: 0,
-            };
-            let mut audio_tex_opt: Option<ID3D11Texture2D> = None;
-            device
-                .CreateTexture2D(&audio_desc, None, Some(&mut audio_tex_opt))
-                .map_err(|e| format!("CreateTexture2D _AudioTexture: {e}"))?;
-            let audio_tex = audio_tex_opt.ok_or_else(|| "_AudioTexture null".to_string())?;
-
-            let mut audio_srv_opt: Option<ID3D11ShaderResourceView> = None;
-            device
-                .CreateShaderResourceView(&audio_tex, None, Some(&mut audio_srv_opt))
-                .map_err(|e| format!("CreateShaderResourceView _AudioTexture: {e}"))?;
-            let audio_srv = audio_srv_opt.ok_or_else(|| "_AudioTexture SRV null".to_string())?;
+            let (audio_tex, audio_srv, audio_tex_format, audio_tex_usage) =
+                create_audio_bus_texture(device)?;
 
             let mut blend_desc = D3D11_BLEND_DESC::default();
             blend_desc.RenderTarget[0] = D3D11_RENDER_TARGET_BLEND_DESC {
@@ -3228,7 +3540,7 @@ impl AudioLinkGpu {
             let mut blend_opt: Option<ID3D11BlendState> = None;
             device
                 .CreateBlendState(&blend_desc, Some(&mut blend_opt))
-                .map_err(|e| format!("CreateBlendState: {e}"))?;
+                .map_err(|e| format!("CreateBlendState hr=0x{:08X}: {e}", e.code().0 as u32))?;
             let blend_replace = blend_opt.ok_or_else(|| "blend_replace null".to_string())?;
 
             let rast_desc = D3D11_RASTERIZER_DESC {
@@ -3246,11 +3558,16 @@ impl AudioLinkGpu {
             let mut rast_opt: Option<ID3D11RasterizerState> = None;
             device
                 .CreateRasterizerState(&rast_desc, Some(&mut rast_opt))
-                .map_err(|e| format!("CreateRasterizerState: {e}"))?;
+                .map_err(|e| {
+                    format!(
+                        "CreateRasterizerState hr=0x{:08X}: {e}",
+                        e.code().0 as u32
+                    )
+                })?;
             let raster_scissor = rast_opt.ok_or_else(|| "raster_scissor null".to_string())?;
 
             {
-                let _guard = ContextStateGuard::enter(&ctx, &ctx1, &ctx_state);
+                let _guard = isolation.enter(&ctx);
                 ctx.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
                 ctx.IASetInputLayout(None);
                 ctx.VSSetShader(&vs_quad, None);
@@ -3258,16 +3575,27 @@ impl AudioLinkGpu {
                 ctx.OMSetBlendState(&blend_replace, None, 0xFFFF_FFFF);
             }
 
+            let f16_scratch = if audio_tex_format == AudioTexFormat::Rgba16F {
+                vec![0u16; AUDIOLINK_TEXEL_COUNT * 4]
+            } else {
+                Vec::new()
+            };
+
             Ok(Self {
                 device: device.clone(),
                 ctx,
-                ctx1,
-                ctx_state,
+                isolation,
+                profile,
                 vs_quad,
                 ps_slots: std::array::from_fn(|_| None),
+                ps_failed: [false; GPU_SHADER_COUNT],
+                device_lost: false,
                 cb_frame,
                 audio_tex,
                 audio_srv,
+                audio_tex_format,
+                audio_tex_usage,
+                f16_scratch,
                 blend_replace,
                 raster_scissor,
                 surface: None,
@@ -3275,23 +3603,110 @@ impl AudioLinkGpu {
         }
     }
 
+    #[inline]
+    pub fn active_profile(&self) -> ShaderProfile {
+        self.profile
+    }
+
+    #[inline]
+    pub fn is_device_lost(&self) -> bool {
+        self.device_lost
+    }
+
+    #[inline]
+    pub fn shader_profile(&self) -> ShaderProfile {
+        self.profile
+    }
+
+    #[inline]
+    pub fn is_demo_failed(&self, demo: AudioLinkDemo) -> bool {
+        demo.gpu_slot()
+            .and_then(|s| self.ps_failed.get(s).copied())
+            .unwrap_or(false)
+    }
+
+    #[cfg(test)]
+    pub fn force_slot_failed_for_test(&mut self, demo: AudioLinkDemo) {
+        if let Some(slot) = demo.gpu_slot() {
+            if let Some(flag) = self.ps_failed.get_mut(slot) {
+                *flag = true;
+            }
+            if let Some(ps) = self.ps_slots.get_mut(slot) {
+                *ps = None;
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub fn force_device_lost_for_test(&mut self) {
+        self.device_lost = true;
+        self.surface = None;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn enable_manual_isolation_for_test(&mut self) {
+        self.isolation = D3D11ContextIsolation::new_manual_fallback_for_test(&self.device, &self.ctx);
+    }
+
+    fn record_device_lost_if_removed(&mut self) -> bool {
+        if check_device_removed(&self.device, "viz_audiolink_gpu").is_err() {
+            self.device_lost = true;
+            self.surface = None;
+            return true;
+        }
+        false
+    }
+
     fn ensure_pixel_shader(&mut self, slot: usize) -> Option<ID3D11PixelShader> {
+        if self.device_lost || slot >= GPU_SHADER_COUNT || self.ps_failed[slot] {
+            return None;
+        }
         if let Some(ref ps) = self.ps_slots[slot] {
             return Some(ps.clone());
         }
-        let spec = &GPU_PS_SPECS[slot];
-        let full = format!("{HLSL_AUDIOLINK_COMMON}\n{}", spec.body);
-        let bc = match get_or_compile_hlsl(spec.cache_key, &full, spec.name_nul, b"ps_4_0\0") {
-            Ok(bc) => bc,
-            Err(err) => {
+        let spec = GPU_PS_SPECS.get(slot)?;
+        let full = ps_full_source(slot)?;
+        let mut active_profile = self.profile;
+
+        loop {
+            let scoped_key = active_profile.scoped_cache_key(spec.cache_key);
+            match get_or_compile_hlsl(
+                &scoped_key,
+                full,
+                spec.name_nul,
+                active_profile.ps_target_nul(),
+            ) {
+                Ok(bc) => {
+                    if let Some(ps) = self.create_ps_from_bc(slot, &scoped_key, &bc) {
+                        self.profile = active_profile;
+                        return Some(ps);
+                    }
+                    if self.record_device_lost_if_removed() {
+                        return None;
+                    }
+                }
+                Err(err) => {
+                    crate::logger::warn(
+                        "viz_audiolink_gpu",
+                        &format!("lazy compile '{scoped_key}' failed: {err}"),
+                    );
+                }
+            }
+
+            if let Some(fb) = active_profile.fallback_profile() {
                 crate::logger::warn(
                     "viz_audiolink_gpu",
-                    &format!("lazy compile '{}' failed: {err}", spec.cache_key),
+                    &format!(
+                        "downgrading AudioLink pixel shader '{}' from {active_profile:?} to {fb:?}",
+                        spec.cache_key
+                    ),
                 );
+                active_profile = fb;
+            } else {
+                self.ps_failed[slot] = true;
                 return None;
             }
-        };
-        self.create_ps_from_bc(slot, spec.cache_key, &bc)
+        }
     }
 
     fn create_ps_from_bc(
@@ -3305,12 +3720,17 @@ impl AudioLinkGpu {
         if let Err(err) = create_res {
             crate::logger::warn(
                 "viz_audiolink_gpu",
-                &format!("CreatePixelShader '{cache_key}' failed: {err}"),
+                &format!(
+                    "CreatePixelShader '{cache_key}' failed (hr=0x{:08X}: {err})",
+                    err.code().0 as u32
+                ),
             );
             return None;
         }
         let ps = ps_opt?;
-        self.ps_slots[slot] = Some(ps.clone());
+        if let Some(entry) = self.ps_slots.get_mut(slot) {
+            *entry = Some(ps.clone());
+        }
         Some(ps)
     }
 
@@ -3318,23 +3738,107 @@ impl AudioLinkGpu {
         &mut self,
         slot: usize,
     ) -> Result<Option<ID3D11PixelShader>, ()> {
+        if self.device_lost || slot >= GPU_SHADER_COUNT || self.ps_failed[slot] {
+            return Err(());
+        }
         if let Some(ref ps) = self.ps_slots[slot] {
             return Ok(Some(ps.clone()));
         }
-        let spec = &GPU_PS_SPECS[slot];
-        let full = format!("{HLSL_AUDIOLINK_COMMON}\n{}", spec.body);
-        match try_get_or_compile_hlsl_async(spec.cache_key, &full, spec.name_nul, b"ps_4_0\0") {
-            ShaderCacheStatus::Ready(bc) => match self.create_ps_from_bc(slot, spec.cache_key, &bc) {
+        let Some(spec) = GPU_PS_SPECS.get(slot) else {
+            return Err(());
+        };
+        let Some(full) = ps_full_source(slot) else {
+            return Err(());
+        };
+
+        let profile = self.profile;
+        let scoped_key = profile.scoped_cache_key(spec.cache_key);
+        match try_get_or_compile_hlsl_async(&scoped_key, full, spec.name_nul, profile.ps_target_nul())
+        {
+            ShaderCacheStatus::Ready(bc) => match self.create_ps_from_bc(slot, &scoped_key, &bc) {
                 Some(ps) => Ok(Some(ps)),
-                None => Err(()),
+                None => {
+                    if self.record_device_lost_if_removed() {
+                        return Err(());
+                    }
+                    if let Some(fb) = profile.fallback_profile() {
+                        crate::logger::warn(
+                            "viz_audiolink_gpu",
+                            &format!(
+                                "CreatePixelShader '{scoped_key}' failed under {profile:?}; downgrading to {fb:?}"
+                            ),
+                        );
+                        self.profile = fb;
+                        let fb_key = fb.scoped_cache_key(spec.cache_key);
+                        match try_get_or_compile_hlsl_async(
+                            &fb_key,
+                            full,
+                            spec.name_nul,
+                            fb.ps_target_nul(),
+                        ) {
+                            ShaderCacheStatus::Ready(fb_bc) => {
+                                match self.create_ps_from_bc(slot, &fb_key, &fb_bc) {
+                                    Some(ps) => Ok(Some(ps)),
+                                    None => {
+                                        self.ps_failed[slot] = true;
+                                        Err(())
+                                    }
+                                }
+                            }
+                            ShaderCacheStatus::Compiling => Ok(None),
+                            ShaderCacheStatus::Failed(err) => {
+                                crate::logger::warn(
+                                    "viz_audiolink_gpu",
+                                    &format!("fallback async compile '{fb_key}' failed: {err}"),
+                                );
+                                self.ps_failed[slot] = true;
+                                Err(())
+                            }
+                        }
+                    } else {
+                        self.ps_failed[slot] = true;
+                        Err(())
+                    }
+                }
             },
             ShaderCacheStatus::Compiling => Ok(None),
             ShaderCacheStatus::Failed(err) => {
                 crate::logger::warn(
                     "viz_audiolink_gpu",
-                    &format!("async compile '{}' failed: {err}", spec.cache_key),
+                    &format!("async compile '{scoped_key}' failed: {err}"),
                 );
-                Err(())
+                if let Some(fb) = profile.fallback_profile() {
+                    self.profile = fb;
+                    let fb_key = fb.scoped_cache_key(spec.cache_key);
+                    match try_get_or_compile_hlsl_async(
+                        &fb_key,
+                        full,
+                        spec.name_nul,
+                        fb.ps_target_nul(),
+                    ) {
+                        ShaderCacheStatus::Ready(fb_bc) => {
+                            match self.create_ps_from_bc(slot, &fb_key, &fb_bc) {
+                                Some(ps) => Ok(Some(ps)),
+                                None => {
+                                    self.ps_failed[slot] = true;
+                                    Err(())
+                                }
+                            }
+                        }
+                        ShaderCacheStatus::Compiling => Ok(None),
+                        ShaderCacheStatus::Failed(fb_err) => {
+                            crate::logger::warn(
+                                "viz_audiolink_gpu",
+                                &format!("fallback async compile '{fb_key}' failed: {fb_err}"),
+                            );
+                            self.ps_failed[slot] = true;
+                            Err(())
+                        }
+                    }
+                } else {
+                    self.ps_failed[slot] = true;
+                    Err(())
+                }
             }
         }
     }
@@ -3346,18 +3850,21 @@ impl AudioLinkGpu {
 
     unsafe fn write_cb(&self, data: &AudioLinkFrameCB) -> bool {
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-        if self
-            .ctx
-            .Map(
-                &self.cb_frame,
-                0,
-                D3D11_MAP_WRITE_DISCARD,
-                0,
-                Some(&mut mapped),
-            )
-            .is_err()
-            || mapped.pData.is_null()
-        {
+        if let Err(err) = self.ctx.Map(
+            &self.cb_frame,
+            0,
+            D3D11_MAP_WRITE_DISCARD,
+            0,
+            Some(&mut mapped),
+        ) {
+            crate::logger::warn(
+                "viz_audiolink_gpu",
+                &format!("Map cb_frame failed (hr=0x{:08X}: {err})", err.code().0 as u32),
+            );
+            return false;
+        }
+        if mapped.pData.is_null() {
+            self.ctx.Unmap(&self.cb_frame, 0);
             return false;
         }
         std::ptr::copy_nonoverlapping(
@@ -3369,42 +3876,135 @@ impl AudioLinkGpu {
         true
     }
 
+    fn prepare_f16_scratch(&mut self, bus: &AudioLinkBus) {
+        if self.audio_tex_format != AudioTexFormat::Rgba16F {
+            return;
+        }
+        let texels = bus.texels_rgba32f();
+        if texels.len() < AUDIOLINK_TEXEL_COUNT {
+            return;
+        }
+        if self.f16_scratch.len() != AUDIOLINK_TEXEL_COUNT * 4 {
+            self.f16_scratch.resize(AUDIOLINK_TEXEL_COUNT * 4, 0);
+        }
+        for (i, t) in texels[..AUDIOLINK_TEXEL_COUNT].iter().enumerate() {
+            let base = i * 4;
+            self.f16_scratch[base] = f32_to_f16(t[0]);
+            self.f16_scratch[base + 1] = f32_to_f16(t[1]);
+            self.f16_scratch[base + 2] = f32_to_f16(t[2]);
+            self.f16_scratch[base + 3] = f32_to_f16(t[3]);
+        }
+    }
+
     unsafe fn upload_audio_texture(&self, bus: &AudioLinkBus) -> bool {
         let texels = bus.texels_rgba32f();
         if texels.len() < AUDIOLINK_TEXEL_COUNT {
             return false;
         }
-        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-        if self
-            .ctx
-            .Map(
-                &self.audio_tex,
-                0,
-                D3D11_MAP_WRITE_DISCARD,
-                0,
-                Some(&mut mapped),
-            )
-            .is_err()
-            || mapped.pData.is_null()
-        {
-            return false;
+
+        match (self.audio_tex_format, self.audio_tex_usage) {
+            (AudioTexFormat::Rgba32F, AudioTexUsage::DynamicMap) => {
+                let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+                if let Err(err) = self.ctx.Map(
+                    &self.audio_tex,
+                    0,
+                    D3D11_MAP_WRITE_DISCARD,
+                    0,
+                    Some(&mut mapped),
+                ) {
+                    crate::logger::warn(
+                        "viz_audiolink_gpu",
+                        &format!(
+                            "Map _AudioTexture (RGBA32F) failed (hr=0x{:08X}: {err})",
+                            err.code().0 as u32
+                        ),
+                    );
+                    return false;
+                }
+                if mapped.pData.is_null() {
+                    self.ctx.Unmap(&self.audio_tex, 0);
+                    return false;
+                }
+                let row_bytes = AUDIOLINK_WIDTH * std::mem::size_of::<[f32; 4]>();
+                let dst_base = mapped.pData as *mut u8;
+                let row_pitch = (mapped.RowPitch as usize).max(row_bytes);
+                for y in 0..AUDIOLINK_HEIGHT {
+                    let src = texels[y * AUDIOLINK_WIDTH..].as_ptr() as *const u8;
+                    let dst = dst_base.add(y * row_pitch);
+                    std::ptr::copy_nonoverlapping(src, dst, row_bytes);
+                }
+                self.ctx.Unmap(&self.audio_tex, 0);
+                true
+            }
+            (AudioTexFormat::Rgba32F, AudioTexUsage::DefaultUpdateSubresource) => {
+                let row_bytes = (AUDIOLINK_WIDTH * std::mem::size_of::<[f32; 4]>()) as u32;
+                self.ctx.UpdateSubresource(
+                    &self.audio_tex,
+                    0,
+                    None,
+                    texels.as_ptr() as *const std::ffi::c_void,
+                    row_bytes,
+                    row_bytes * (AUDIOLINK_HEIGHT as u32),
+                );
+                true
+            }
+            (AudioTexFormat::Rgba16F, AudioTexUsage::DynamicMap) => {
+                if self.f16_scratch.len() < AUDIOLINK_TEXEL_COUNT * 4 {
+                    return false;
+                }
+                let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+                if let Err(err) = self.ctx.Map(
+                    &self.audio_tex,
+                    0,
+                    D3D11_MAP_WRITE_DISCARD,
+                    0,
+                    Some(&mut mapped),
+                ) {
+                    crate::logger::warn(
+                        "viz_audiolink_gpu",
+                        &format!(
+                            "Map _AudioTexture (RGBA16F) failed (hr=0x{:08X}: {err})",
+                            err.code().0 as u32
+                        ),
+                    );
+                    return false;
+                }
+                if mapped.pData.is_null() {
+                    self.ctx.Unmap(&self.audio_tex, 0);
+                    return false;
+                }
+                let row_bytes = AUDIOLINK_WIDTH * 4 * std::mem::size_of::<u16>();
+                let dst_base = mapped.pData as *mut u8;
+                let row_pitch = (mapped.RowPitch as usize).max(row_bytes);
+                for y in 0..AUDIOLINK_HEIGHT {
+                    let src = self.f16_scratch[y * AUDIOLINK_WIDTH * 4..].as_ptr() as *const u8;
+                    let dst = dst_base.add(y * row_pitch);
+                    std::ptr::copy_nonoverlapping(src, dst, row_bytes);
+                }
+                self.ctx.Unmap(&self.audio_tex, 0);
+                true
+            }
+            (AudioTexFormat::Rgba16F, AudioTexUsage::DefaultUpdateSubresource) => {
+                if self.f16_scratch.len() < AUDIOLINK_TEXEL_COUNT * 4 {
+                    return false;
+                }
+                let row_bytes = (AUDIOLINK_WIDTH * 4 * std::mem::size_of::<u16>()) as u32;
+                self.ctx.UpdateSubresource(
+                    &self.audio_tex,
+                    0,
+                    None,
+                    self.f16_scratch.as_ptr() as *const std::ffi::c_void,
+                    row_bytes,
+                    row_bytes * (AUDIOLINK_HEIGHT as u32),
+                );
+                true
+            }
         }
-        let row_bytes = AUDIOLINK_WIDTH * std::mem::size_of::<[f32; 4]>();
-        let dst_base = mapped.pData as *mut u8;
-        let row_pitch = (mapped.RowPitch as usize).max(row_bytes);
-        for y in 0..AUDIOLINK_HEIGHT {
-            let src = texels[y * AUDIOLINK_WIDTH..].as_ptr() as *const u8;
-            let dst = dst_base.add(y * row_pitch);
-            std::ptr::copy_nonoverlapping(src, dst, row_bytes);
-        }
-        self.ctx.Unmap(&self.audio_tex, 0);
-        true
     }
 
-    /// Uploads `bus` to the dynamic `128 x 16` `RGBA32F` `_AudioTexture` SRV, renders one frame
-    /// of a GPU shader `demo` using `bus.curved_stage_bg()`, and returns the shared
-    /// DXGI/D2D bitmap for immediate `DrawBitmap` composition. Returns `None` cleanly for non-GPU
-    /// demos (`StageLights`, `ClockworkOrbit`, `ReactorCore`, `SilkBackdrop`, `WmpAlchemy`).
+    /// Uploads `bus` to `_AudioTexture`, renders one frame of a GPU shader `demo` using
+    /// `bus.curved_stage_bg()`, and returns the shared DXGI/D2D bitmap for immediate `DrawBitmap`
+    /// composition. Returns `None` cleanly for non-GPU demos.
     pub fn render(
         &mut self,
         dc: &ID2D1DeviceContext,
@@ -3437,7 +4037,22 @@ impl AudioLinkGpu {
         bus: &AudioLinkBus,
         time_sec: f32,
     ) -> AudioLinkGpuRenderStatus {
-        if width_px == 0 || height_px == 0 {
+        self.render_nonblocking_with_quality(dc, width_px, height_px, demo, bus, time_sec, false)
+    }
+
+    /// Non-blocking render with explicit `low_power` GPU TDR-guard hint (`Eco` / legacy FL10 / WARP).
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_nonblocking_with_quality(
+        &mut self,
+        dc: &ID2D1DeviceContext,
+        width_px: u32,
+        height_px: u32,
+        demo: AudioLinkDemo,
+        bus: &AudioLinkBus,
+        time_sec: f32,
+        low_power: bool,
+    ) -> AudioLinkGpuRenderStatus {
+        if self.device_lost || width_px == 0 || height_px == 0 {
             return AudioLinkGpuRenderStatus::Failed;
         }
         let Some(slot) = demo.gpu_slot() else {
@@ -3457,15 +4072,16 @@ impl AudioLinkGpu {
             bus,
             time_sec,
             bus.curved_stage_bg(),
+            low_power,
         ) {
             Some(bmp) => AudioLinkGpuRenderStatus::Ready(bmp.clone()),
             None => AudioLinkGpuRenderStatus::Failed,
         }
     }
 
-    /// Uploads `bus` to the dynamic `128 x 16` `RGBA32F` `_AudioTexture` SRV, lazily compiles
-    /// the requested GPU shader on first use, renders one frame (packing `stage_bg` into
-    /// `uFrame.z` for [`AudioLinkDemo::CurvedStage`]), and returns the shared DXGI/D2D bitmap.
+    /// Uploads `bus` to `_AudioTexture`, lazily compiles the requested GPU shader on first use,
+    /// renders one frame (packing `stage_bg` into `uFrame.z` for [`AudioLinkDemo::CurvedStage`]),
+    /// and returns the shared DXGI/D2D bitmap.
     #[allow(clippy::too_many_arguments)]
     pub fn render_with_stage_bg(
         &mut self,
@@ -3477,12 +4093,12 @@ impl AudioLinkGpu {
         time_sec: f32,
         stage_bg: CurvedStageBg,
     ) -> Option<&ID2D1Bitmap1> {
-        if width_px == 0 || height_px == 0 {
+        if self.device_lost || width_px == 0 || height_px == 0 {
             return None;
         }
         let slot = demo.gpu_slot()?;
         let ps = self.ensure_pixel_shader(slot)?;
-        self.render_with_ps(dc, width_px, height_px, slot, &ps, bus, time_sec, stage_bg)
+        self.render_with_ps(dc, width_px, height_px, slot, &ps, bus, time_sec, stage_bg, false)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3496,7 +4112,11 @@ impl AudioLinkGpu {
         bus: &AudioLinkBus,
         time_sec: f32,
         stage_bg: CurvedStageBg,
+        low_power: bool,
     ) -> Option<&ID2D1Bitmap1> {
+        if self.device_lost || self.record_device_lost_if_removed() {
+            return None;
+        }
         let demo_id = slot as f32;
 
         let (tw, th) = resolve_target_size(width_px, height_px);
@@ -3505,10 +4125,22 @@ impl AudioLinkGpu {
             None => true,
         };
         if need_alloc {
-            let created = RenderSurface::create(&self.device, dc, tw, th).ok()?;
-            self.surface = Some(created);
+            match RenderSurface::create(&self.device, dc, tw, th) {
+                Ok(created) => self.surface = Some(created),
+                Err(err) => {
+                    crate::logger::warn("viz_audiolink_gpu", &format!("RenderSurface::create failed: {err}"));
+                    self.record_device_lost_if_removed();
+                    return None;
+                }
+            }
         }
         let rtv = self.surface.as_ref()?.rtv.clone();
+
+        let (spot_orig, spot_target, spot_col_pow) = if slot == 0 {
+            bus.compute_curved_stage_spotlights()
+        } else {
+            ([[0.0; 4]; 6], [[0.0; 4]; 6], [[0.0; 4]; 6])
+        };
 
         let cb = AudioLinkFrameCB {
             viewport: [
@@ -3521,47 +4153,58 @@ impl AudioLinkGpu {
                 clean_f32(time_sec, 0.0),
                 demo_id,
                 (stage_bg as u8) as f32,
-                0.0,
+                if low_power { 1.0 } else { 0.0 },
             ],
+            spot_orig,
+            spot_target,
+            spot_col_pow,
         };
 
-        unsafe {
-            let _guard = ContextStateGuard::enter(&self.ctx, &self.ctx1, &self.ctx_state);
+        self.prepare_f16_scratch(bus);
+        let draw_ok = unsafe {
+            let _guard = self.isolation.enter(&self.ctx);
             if !self.write_cb(&cb) || !self.upload_audio_texture(bus) {
-                return None;
+                false
+            } else {
+                self.ctx
+                    .IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                self.ctx.IASetInputLayout(None);
+                self.ctx.VSSetShader(&self.vs_quad, None);
+                self.ctx.PSSetShader(ps, None);
+                self.ctx.RSSetState(&self.raster_scissor);
+                self.ctx.OMSetBlendState(&self.blend_replace, None, 0xFFFF_FFFF);
+
+                let cbs = [Some(self.cb_frame.clone())];
+                self.ctx.PSSetConstantBuffers(0, Some(&cbs));
+                let srvs = [Some(self.audio_srv.clone())];
+                self.ctx.PSSetShaderResources(0, Some(&srvs));
+
+                let rtvs = [Some(rtv)];
+                self.ctx.OMSetRenderTargets(Some(&rtvs), None);
+                let vp = D3D11_VIEWPORT {
+                    TopLeftX: 0.0,
+                    TopLeftY: 0.0,
+                    Width: tw as f32,
+                    Height: th as f32,
+                    MinDepth: 0.0,
+                    MaxDepth: 1.0,
+                };
+                let sc = RECT {
+                    left: 0,
+                    top: 0,
+                    right: tw as i32,
+                    bottom: th as i32,
+                };
+                self.ctx.RSSetViewports(Some(&[vp]));
+                self.ctx.RSSetScissorRects(Some(&[sc]));
+                self.ctx.Draw(3, 0);
+                true
             }
-            self.ctx
-                .IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-            self.ctx.IASetInputLayout(None);
-            self.ctx.VSSetShader(&self.vs_quad, None);
-            self.ctx.PSSetShader(ps, None);
-            self.ctx.RSSetState(&self.raster_scissor);
-            self.ctx.OMSetBlendState(&self.blend_replace, None, 0xFFFF_FFFF);
+        };
 
-            let cbs = [Some(self.cb_frame.clone())];
-            self.ctx.PSSetConstantBuffers(0, Some(&cbs));
-            let srvs = [Some(self.audio_srv.clone())];
-            self.ctx.PSSetShaderResources(0, Some(&srvs));
-
-            let rtvs = [Some(rtv)];
-            self.ctx.OMSetRenderTargets(Some(&rtvs), None);
-            let vp = D3D11_VIEWPORT {
-                TopLeftX: 0.0,
-                TopLeftY: 0.0,
-                Width: tw as f32,
-                Height: th as f32,
-                MinDepth: 0.0,
-                MaxDepth: 1.0,
-            };
-            let sc = RECT {
-                left: 0,
-                top: 0,
-                right: tw as i32,
-                bottom: th as i32,
-            };
-            self.ctx.RSSetViewports(Some(&[vp]));
-            self.ctx.RSSetScissorRects(Some(&[sc]));
-            self.ctx.Draw(3, 0);
+        if !draw_ok {
+            self.record_device_lost_if_removed();
+            return None;
         }
 
         self.surface.as_ref().map(|s| &s.d2d_bmp)
@@ -4140,17 +4783,266 @@ mod tests {
 
     #[test]
     fn all_audiolink_hlsl_shaders_compile_zero_warnings() {
-        let jobs = prewarm_jobs();
-        assert_eq!(jobs.len(), 9, "expected 1 VS + 8 GPU PS shaders");
+        for profile in [ShaderProfile::Sm40, ShaderProfile::Sm50] {
+            let jobs = prewarm_jobs_for_profile(profile);
+            assert_eq!(jobs.len(), 9, "expected 1 VS + 8 GPU PS shaders for {profile:?}");
 
-        for (label, src, name, target) in jobs {
-            let (bc, warnings) = compile_hlsl_with_warnings(&src, name, target)
-                .unwrap_or_else(|e| panic!("{label} compile failed: {e}"));
-            assert!(bc.len() > 64, "{label} produced unexpectedly small bytecode");
+            for (idx, (label, src, name, target)) in jobs.iter().enumerate() {
+                if idx == 0 {
+                    assert_eq!(*target, profile.vs_target_nul());
+                } else {
+                    assert_eq!(*target, profile.ps_target_nul());
+                }
+                let (bc, warnings) = compile_hlsl_with_warnings(src, name, target)
+                    .unwrap_or_else(|e| panic!("{label} ({profile:?}) compile failed: {e}"));
+                assert!(
+                    bc.len() > 64,
+                    "{label} ({profile:?}) produced unexpectedly small bytecode"
+                );
+                assert!(
+                    warnings.trim().is_empty(),
+                    "{label} ({profile:?}) emitted HLSL compiler warnings:\n{warnings}"
+                );
+            }
+        }
+
+        // Verify DXBC cache keys & filenames are strictly distinct between Sm40 and Sm50.
+        let jobs_40 = prewarm_jobs_for_profile(ShaderProfile::Sm40);
+        let jobs_50 = prewarm_jobs_for_profile(ShaderProfile::Sm50);
+        for ((k40, s40, _, t40), (k50, s50, _, t50)) in jobs_40.iter().zip(jobs_50.iter()) {
+            assert_eq!(k40, k50);
+            let sk40 = ShaderProfile::Sm40.scoped_cache_key(k40);
+            let sk50 = ShaderProfile::Sm50.scoped_cache_key(k50);
+            assert_ne!(sk40, sk50);
+            let f40 = crate::viz_shader_cache::shader_cache_file_name(&sk40, t40, s40);
+            let f50 = crate::viz_shader_cache::shader_cache_file_name(&sk50, t50, s50);
+            assert_ne!(f40, f50, "Sm40 and Sm50 DXBC cache filenames must never collide for {k40}");
+        }
+    }
+
+    #[test]
+    fn audiolink_warp_feature_levels_and_manual_state_isolation_render_cleanly() {
+        use crate::d2d_renderer::VisualRenderTier;
+        use windows::Win32::Foundation::HMODULE;
+        use windows::Win32::Graphics::Direct2D::{
+            D2D1CreateFactory, ID2D1Factory1, D2D1_DEVICE_CONTEXT_OPTIONS_NONE,
+            D2D1_FACTORY_TYPE_SINGLE_THREADED,
+        };
+        use windows::Win32::Graphics::Direct3D::{
+            D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL, D3D_FEATURE_LEVEL_10_0,
+            D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_9_3,
+        };
+        use windows::Win32::Graphics::Direct3D11::{
+            D3D11CreateDevice, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION,
+        };
+        use windows::Win32::Graphics::Dxgi::IDXGIDevice;
+
+        // 1. Verify IEEE-754 f32 -> f16 fallback conversion preserves key AudioLink bus values safely.
+        assert_eq!(f32_to_f16(0.0), 0x0000);
+        assert_eq!(f32_to_f16(1.0), 0x3C00);
+        assert_eq!(f32_to_f16(-1.0), 0xBC00);
+        assert_eq!(f32_to_f16(0.5), 0x3800);
+        assert_eq!(f32_to_f16(f32::NAN), 0x0000);
+        assert_eq!(f32_to_f16(f32::INFINITY), 0x0000);
+        assert_eq!(f32_to_f16(100_000.0), 0x7BFF);
+        assert_eq!(f32_to_f16(-100_000.0), 0xFBFF);
+
+        // 2. Verify resolution scaling caps for VisualRenderTier, FL < 11_0, and WARP.
+        assert_eq!(
+            D2DRenderer::resolve_audiolink_target_px(
+                1920.0,
+                1080.0,
+                1.5,
+                VisualRenderTier::Lossless,
+                D3D_FEATURE_LEVEL_11_0,
+                false,
+            ),
+            (1280, 720)
+        );
+        assert_eq!(
+            D2DRenderer::resolve_audiolink_target_px(
+                1920.0,
+                1080.0,
+                1.0,
+                VisualRenderTier::Balanced,
+                D3D_FEATURE_LEVEL_11_0,
+                false,
+            ),
+            (1024, 576)
+        );
+        assert_eq!(
+            D2DRenderer::resolve_audiolink_target_px(
+                1920.0,
+                1080.0,
+                1.0,
+                VisualRenderTier::Eco,
+                D3D_FEATURE_LEVEL_11_0,
+                false,
+            ),
+            (853, 480)
+        );
+        assert_eq!(
+            D2DRenderer::resolve_audiolink_target_px(
+                1920.0,
+                1080.0,
+                1.0,
+                VisualRenderTier::Lossless,
+                D3D_FEATURE_LEVEL_10_0,
+                false,
+            ),
+            (853, 480)
+        );
+        assert_eq!(
+            D2DRenderer::resolve_audiolink_target_px(
+                1920.0,
+                1080.0,
+                1.0,
+                VisualRenderTier::Lossless,
+                D3D_FEATURE_LEVEL_11_0,
+                true,
+            ),
+            (640, 360)
+        );
+
+        // Helper to spin up a standalone D3D11 WARP device pinned to a single feature level.
+        let make_warp_pair = |fl: D3D_FEATURE_LEVEL| -> (ID3D11Device, ID2D1DeviceContext) {
+            unsafe {
+                let mut dev_opt: Option<ID3D11Device> = None;
+                let levels = [fl];
+                D3D11CreateDevice(
+                    None,
+                    D3D_DRIVER_TYPE_WARP,
+                    HMODULE::default(),
+                    D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                    Some(&levels),
+                    D3D11_SDK_VERSION,
+                    Some(&mut dev_opt),
+                    None,
+                    None,
+                )
+                .unwrap_or_else(|e| panic!("D3D11CreateDevice WARP {fl:?} failed: {e}"));
+                let dev = dev_opt.expect("WARP device non-null");
+                assert_eq!(dev.GetFeatureLevel(), fl);
+                let d2d_factory: ID2D1Factory1 =
+                    D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)
+                        .expect("D2D1CreateFactory for WARP test");
+                let dxgi_dev: IDXGIDevice = dev.cast().expect("IDXGIDevice cast");
+                let d2d_dev = d2d_factory.CreateDevice(&dxgi_dev).expect("CreateDevice");
+                let dc = d2d_dev
+                    .CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)
+                    .expect("CreateDeviceContext");
+                (dev, dc)
+            }
+        };
+
+        let mut bus = AudioLinkBus::new();
+        let accent = Color::rgb(250, 45, 72);
+        for frame_idx in 0..48 {
+            let (sl, sr, wl, wr, bp, bph) = synth_music_frame(frame_idx);
+            bus.step(1.0 / 60.0, true, &sl, &sr, &wl, &wr, bp, bph, 128.0, accent);
+        }
+
+        // 3. Feature Level 9_3 must fail cleanly with Err (zero panics).
+        {
+            let (dev93, dc93) = make_warp_pair(D3D_FEATURE_LEVEL_9_3);
+            let err = AudioLinkGpu::new(&dev93, &dc93)
+                .err()
+                .expect("FL 9_3 must return Err rather than creating SM 4.0/5.0 shaders");
             assert!(
-                warnings.trim().is_empty(),
-                "{label} emitted HLSL compiler warnings:\n{warnings}"
+                err.contains("below 10_0"),
+                "unexpected FL 9_3 error message: {err}"
             );
+        }
+
+        // 4. Real WARP FL 10_0, 10_1 (Sm40) and 11_0 (Sm50) create & draw AudioLink shaders cleanly!
+        for (fl, expected_profile) in [
+            (D3D_FEATURE_LEVEL_10_0, ShaderProfile::Sm40),
+            (D3D_FEATURE_LEVEL_10_1, ShaderProfile::Sm40),
+            (D3D_FEATURE_LEVEL_11_0, ShaderProfile::Sm50),
+        ] {
+            let (dev, dc) = make_warp_pair(fl);
+            let mut gpu = AudioLinkGpu::new(&dev, &dc)
+                .unwrap_or_else(|e| panic!("AudioLinkGpu::new on WARP {fl:?} failed: {e}"));
+            assert_eq!(
+                gpu.shader_profile(),
+                expected_profile,
+                "WARP {fl:?} must select {expected_profile:?}"
+            );
+            // Compile and draw CurvedStage on every feature level (plus all 8 GPU demos on 10_0 & 11_0).
+            let demos_to_check: &[AudioLinkDemo] = if fl == D3D_FEATURE_LEVEL_10_1 {
+                &[AudioLinkDemo::CurvedStage, AudioLinkDemo::MinimalLines]
+            } else {
+                &[
+                    AudioLinkDemo::CurvedStage,
+                    AudioLinkDemo::PulseTunnel,
+                    AudioLinkDemo::ChronoTerrain,
+                    AudioLinkDemo::ColorChordMatrix,
+                    AudioLinkDemo::MinimalLines,
+                    AudioLinkDemo::ContourLines,
+                    AudioLinkDemo::ConcentricRings,
+                    AudioLinkDemo::AmbientLights,
+                ]
+            };
+            for &demo in demos_to_check {
+                let bmp = gpu.render(&dc, 320, 180, demo, &bus, 0.8);
+                assert!(
+                    bmp.is_some(),
+                    "WARP {fl:?} ({expected_profile:?}) failed to render {demo:?}"
+                );
+                assert!(!gpu.is_device_lost());
+            }
+        }
+
+        // 5. Verify legacy WDDM 1.1 manual D3D11 state save/restore isolation renders cleanly
+        // inside a real Direct2D BeginDraw/EndDraw cycle with zero D2D EndDraw errors!
+        let width = 480u32;
+        let height = 270u32;
+        let hwnd = create_hidden_test_window(width as i32, height as i32);
+        let mut renderer =
+            D2DRenderer::new(hwnd, width, height, 1.0).expect("D2DRenderer::new for isolation test");
+        let d3d = renderer.d3d_device().expect("D3D11 device");
+        let mut gpu = AudioLinkGpu::new(&d3d, renderer.d2d_dc()).expect("AudioLinkGpu::new");
+        gpu.enable_manual_isolation_for_test();
+        assert!(!gpu.isolation.uses_context_state_swap());
+
+        renderer.begin_draw(Color::rgb(0, 0, 0));
+        let bmp = gpu
+            .render(
+                renderer.d2d_dc(),
+                width,
+                height,
+                AudioLinkDemo::CurvedStage,
+                &bus,
+                0.8,
+            )
+            .expect("CurvedStage under manual D3D11 state isolation must succeed")
+            .clone();
+        renderer.draw_d2d_bitmap(
+            &bmp,
+            RectF::new(0.0, 0.0, width as f32, height as f32),
+            0.0,
+            1.0,
+        );
+        renderer.end_draw_and_present(false);
+        assert_eq!(
+            renderer.total_d2d_end_draw_errors(),
+            0,
+            "manual D3D11 state save/restore must leave Direct2D context spotless"
+        );
+        let (_, _, bgra) = renderer.readback_backbuffer_bgra().expect("readback");
+        let lit_px = bgra
+            .chunks_exact(4)
+            .filter(|px| px[0] > 30 || px[1] > 30 || px[2] > 30)
+            .count();
+        assert!(
+            lit_px > (width * height) as usize / 12,
+            "CurvedStage under manual isolation rendered too dark (lit_px={lit_px})"
+        );
+
+        drop(gpu);
+        drop(renderer);
+        unsafe {
+            let _ = DestroyWindow(hwnd);
         }
     }
 

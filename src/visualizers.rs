@@ -1442,6 +1442,9 @@ pub struct VisualizerState {
     audiolink_bus: Option<Box<AudioLinkBus>>,
     audiolink_demo: AudioLinkDemo,
     curved_stage_bg: CurvedStageBg,
+    /// Session-sticky guard: once CurvedStage 3D fails on an older GPU/driver, fall back cleanly
+    /// to 2D AudioLink / Direct2D without retrying or crashing on re-entry.
+    curved_stage_3d_unavailable: bool,
     audiolink_time: f32,
     audiolink_last_accent: Color,
 
@@ -1695,6 +1698,7 @@ impl Default for VisualizerState {
             audiolink_bus: None,
             audiolink_demo: AudioLinkDemo::CurvedStage,
             curved_stage_bg: CurvedStageBg::ColorChordWave,
+            curved_stage_3d_unavailable: false,
             audiolink_time: 0.0,
             audiolink_last_accent: Color::rgb(255, 62, 118),
             shader_loading_key: None,
@@ -6961,8 +6965,9 @@ impl VisualizerState {
         self.audiolink_last_accent = accent;
 
         if self.audiolink_demo.is_gpu_shader() {
-            let shader_key = self.audiolink_demo.gpu_slot().unwrap_or(0) as u8;
-            let reveal_a = self.current_shader_reveal_alpha(shader_key);
+            let requested_demo = self.audiolink_demo;
+            let requested_key = requested_demo.gpu_slot().unwrap_or(0) as u8;
+            let reveal_a = self.current_shader_reveal_alpha(requested_key);
             // Calm accented dark gradient underneath so cold compile or 220ms reveal never flashes harsh black
             r.fill_linear_gradient_rect(
                 stage,
@@ -6974,34 +6979,85 @@ impl VisualizerState {
                 Color::rgb(10, 12, 20),
                 accent.lerp(Color::rgb(6, 8, 14), 0.78),
             );
-            let bus_ref = self.audiolink_bus();
             let t_sec = if self.last_reduce_motion {
                 0.0
             } else {
                 self.audiolink_time
             };
-            let outcome = r.draw_audiolink_demo_nonblocking(
-                stage,
-                0.0,
-                self.audiolink_demo,
-                bus_ref,
-                t_sec,
-                reveal_a,
-            );
-            self.record_shader_outcome(shader_key, outcome);
-            if outcome == GpuShaderDrawOutcome::Compiling {
-                if !self.last_reduce_motion {
-                    let pulse = 0.5 + 0.5 * (self.time_sec * 1.4).sin();
-                    r.fill_radial_glow(
-                        stage.center_x(),
-                        stage.center_y(),
-                        stage.w * 0.38,
-                        stage.h * 0.34,
-                        accent.with_alpha(0.08 + 0.06 * pulse),
-                        Color::rgba(0, 0, 0, 0.0),
+
+            let mut active_key = requested_key;
+            let mut outcome = if requested_demo == AudioLinkDemo::CurvedStage
+                && (self.curved_stage_3d_unavailable || r.is_audiolink_curved_stage_unavailable())
+            {
+                if !self.curved_stage_3d_unavailable {
+                    crate::logger::warn(
+                        "viz_audiolink",
+                        "CurvedStage 3D unavailable on this GPU/driver; using 2D AudioLink fallback for this session",
                     );
+                    self.curved_stage_3d_unavailable = true;
                 }
-                self.draw_shader_loading_pill(r, stage, accent, false);
+                GpuShaderDrawOutcome::Failed
+            } else {
+                let bus_ref = self.audiolink_bus();
+                r.draw_audiolink_demo_nonblocking(
+                    stage,
+                    0.0,
+                    requested_demo,
+                    bus_ref,
+                    t_sec,
+                    reveal_a,
+                )
+            };
+
+            // Tier-1 graceful degradation: if 3D CurvedStage fails on a legacy GPU/driver,
+            // latch it unavailable for this session and fall back to lightweight 2D GPU AudioLink
+            // (`MinimalLines`) before dropping to pure Direct2D.
+            if requested_demo == AudioLinkDemo::CurvedStage
+                && outcome == GpuShaderDrawOutcome::Failed
+            {
+                if !self.curved_stage_3d_unavailable {
+                    crate::logger::warn(
+                        "viz_audiolink",
+                        "CurvedStage 3D draw failed; marking 3D stage unavailable for this session and falling back to 2D AudioLink",
+                    );
+                    self.curved_stage_3d_unavailable = true;
+                }
+                let fb_demo = AudioLinkDemo::MinimalLines;
+                let fb_key = fb_demo.gpu_slot().unwrap_or(4) as u8;
+                let fb_reveal = self.current_shader_reveal_alpha(fb_key);
+                let bus_ref = self.audiolink_bus();
+                outcome = r.draw_audiolink_demo_nonblocking(
+                    stage,
+                    0.0,
+                    fb_demo,
+                    bus_ref,
+                    t_sec,
+                    fb_reveal,
+                );
+                active_key = fb_key;
+            }
+
+            self.record_shader_outcome(active_key, outcome);
+            match outcome {
+                GpuShaderDrawOutcome::Ready => {}
+                GpuShaderDrawOutcome::Compiling => {
+                    if !self.last_reduce_motion {
+                        let pulse = 0.5 + 0.5 * (self.time_sec * 1.4).sin();
+                        r.fill_radial_glow(
+                            stage.center_x(),
+                            stage.center_y(),
+                            stage.w * 0.38,
+                            stage.h * 0.34,
+                            accent.with_alpha(0.08 + 0.06 * pulse),
+                            Color::rgba(0, 0, 0, 0.0),
+                        );
+                    }
+                    self.draw_shader_loading_pill(r, stage, accent, false);
+                }
+                GpuShaderDrawOutcome::Failed => {
+                    // Tier-2 graceful degradation: pure Direct2D AudioLink (zero D3D11 shaders).
+                    self.draw_audiolink_d2d_fallback(r, stage, accent);
+                }
             }
         } else {
             match self.audiolink_demo {
@@ -7023,6 +7079,203 @@ impl VisualizerState {
                 _ => {}
             }
         }
+    }
+
+    /// Pure Direct2D AudioLink fallback used when D3D11 HLSL shaders are unavailable (e.g. legacy
+    /// Feature Level `< 10_0`, missing `d3dcompiler_*.dll`, or `DXGI_ERROR_DEVICE_REMOVED`).
+    /// Driven directly by [`AudioLinkBus`] 4-band delay history + 128-bin DFT with zero D3D11 calls.
+    fn draw_audiolink_d2d_fallback(&self, r: &mut D2DRenderer, stage: RectF, accent: Color) {
+        if !stage.w.is_finite() || !stage.h.is_finite() || stage.w < 4.0 || stage.h < 4.0 {
+            return;
+        }
+        r.push_clip(stage);
+        r.fill_linear_gradient_rect(
+            stage,
+            0.0,
+            stage.x,
+            stage.y,
+            stage.x,
+            stage.bottom(),
+            Color::rgb(7, 9, 16),
+            Color::rgb(12, 15, 26),
+        );
+
+        let bus = self.audiolink_bus();
+        let bands = bus.current_bands();
+        let theme_raw = bus.theme_colors();
+        let theme_cols = [
+            Color {
+                r: theme_raw[0][0].clamp(0.0, 1.0),
+                g: theme_raw[0][1].clamp(0.0, 1.0),
+                b: theme_raw[0][2].clamp(0.0, 1.0),
+                a: 1.0,
+            }
+            .lerp(accent, 0.18),
+            Color {
+                r: theme_raw[1][0].clamp(0.0, 1.0),
+                g: theme_raw[1][1].clamp(0.0, 1.0),
+                b: theme_raw[1][2].clamp(0.0, 1.0),
+                a: 1.0,
+            },
+            Color {
+                r: theme_raw[2][0].clamp(0.0, 1.0),
+                g: theme_raw[2][1].clamp(0.0, 1.0),
+                b: theme_raw[2][2].clamp(0.0, 1.0),
+                a: 1.0,
+            },
+            Color {
+                r: theme_raw[3][0].clamp(0.0, 1.0),
+                g: theme_raw[3][1].clamp(0.0, 1.0),
+                b: theme_raw[3][2].clamp(0.0, 1.0),
+                a: 1.0,
+            },
+        ];
+
+        // Ambient radial wash driven by Bass + LowMid flux
+        let bass = if bands[0].is_finite() {
+            bands[0].clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let low_mid = if bands[1].is_finite() {
+            bands[1].clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        r.fill_radial_glow(
+            stage.x + stage.w * 0.34,
+            stage.y + stage.h * 0.42,
+            stage.w * 0.42,
+            stage.h * 0.36,
+            theme_cols[0].with_alpha(0.09 + 0.16 * bass),
+            Color::rgba(0, 0, 0, 0.0),
+        );
+        r.fill_radial_glow(
+            stage.x + stage.w * 0.68,
+            stage.y + stage.h * 0.46,
+            stage.w * 0.38,
+            stage.h * 0.34,
+            theme_cols[1].with_alpha(0.07 + 0.14 * low_mid),
+            Color::rgba(0, 0, 0, 0.0),
+        );
+
+        let pad_x = (stage.w * 0.06).clamp(20.0, 72.0);
+        let content_w = (stage.w - pad_x * 2.0).max(40.0);
+        let left_x = stage.x + pad_x;
+
+        // Upper zone (24%..58% H): 4 horizontal AudioLink delay-history light conduits
+        let ribbons_top = stage.y + stage.h * 0.24;
+        let ribbons_h = (stage.h * 0.32).max(60.0);
+        let lane_pitch = ribbons_h / 4.0;
+        let rail_h = (lane_pitch * 0.48).clamp(10.0, 26.0);
+        let segs: usize = 32;
+        let seg_gap = 3.0f32;
+        let seg_w = ((content_w - seg_gap * ((segs - 1) as f32)) / (segs as f32)).max(2.0);
+
+        for band in 0..4usize {
+            let cy = ribbons_top + (band as f32 + 0.5) * lane_pitch;
+            let rail_rect = RectF::new(left_x, cy - rail_h * 0.5, content_w, rail_h);
+            r.fill_rounded_rect(rail_rect, 4.0, Color::rgba(18, 22, 34, 0.88));
+            let col = theme_cols[band];
+            for s in 0..segs {
+                let delay_tap = (s * 120) / (segs - 1);
+                let pulse = bus.band_delay(band, delay_tap);
+                let energy = if pulse.is_finite() {
+                    pulse.clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                if energy <= 0.025 {
+                    continue;
+                }
+                let sx = left_x + (s as f32) * (seg_w + seg_gap);
+                let lit_h = rail_h * (0.36 + 0.64 * energy);
+                let seg_rect = RectF::new(sx, cy - lit_h * 0.5, seg_w, lit_h);
+                r.fill_rounded_rect(seg_rect, 3.0, col.with_alpha(0.24 + 0.72 * energy));
+                if energy > 0.35 {
+                    let core_h = (lit_h * 0.42).max(2.0);
+                    r.fill_rounded_rect(
+                        RectF::new(sx + 1.0, cy - core_h * 0.5, (seg_w - 2.0).max(1.0), core_h),
+                        1.5,
+                        Color::rgba(255, 250, 246, (0.20 + 0.65 * energy).min(0.92)),
+                    );
+                }
+            }
+        }
+
+        // Horizon deck line + lower zone (64%..88% H): 32 studio DFT spectrum columns
+        let deck_y = stage.y + stage.h * 0.84;
+        r.draw_line(
+            left_x,
+            deck_y,
+            left_x + content_w,
+            deck_y,
+            Color::rgba(185, 208, 245, 0.20),
+            1.2,
+        );
+
+        let texels = bus.texels_rgba32f();
+        let dft_row_offset = 4usize * 128usize;
+        let bar_count: usize = 32;
+        let bar_gap = 4.0f32;
+        let bar_w = ((content_w - bar_gap * ((bar_count - 1) as f32)) / (bar_count as f32)).max(2.0);
+        let max_bar_h = (stage.h * 0.22).max(24.0);
+        let refl_h_scale = 0.24f32;
+
+        for b in 0..bar_count {
+            let mut sum = 0.0f32;
+            let mut peak = 0.0f32;
+            for k in 0..4usize {
+                let idx = dft_row_offset + b * 4 + k;
+                if let Some(t) = texels.get(idx) {
+                    let v = if t[1].is_finite() {
+                        t[1].clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    let p = if t[2].is_finite() {
+                        t[2].clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    sum += v;
+                    peak = peak.max(p);
+                }
+            }
+            let mag = (sum * 0.25).clamp(0.0, 1.0);
+            let bx = left_x + (b as f32) * (bar_w + bar_gap);
+            let h_px = (4.0 + mag * max_bar_h).min(max_bar_h);
+            let band_idx = (b * 4 / bar_count).min(3);
+            let bar_col = theme_cols[band_idx];
+
+            r.fill_rounded_rect(
+                RectF::new(bx, deck_y - h_px, bar_w, h_px),
+                2.5,
+                bar_col.with_alpha(0.32 + 0.64 * mag),
+            );
+            // Subtle floor reflection under horizon deck
+            let refl_h = (h_px * refl_h_scale).max(2.0);
+            r.fill_rounded_rect(
+                RectF::new(bx, deck_y + 2.0, bar_w, refl_h),
+                2.0,
+                bar_col.with_alpha(0.08 + 0.16 * mag),
+            );
+            if peak > 0.06 {
+                let cap_y = deck_y - (4.0 + peak * max_bar_h).min(max_bar_h);
+                r.fill_rounded_rect(
+                    RectF::new(bx, cap_y - 2.0, bar_w, 2.5),
+                    1.0,
+                    Color::rgba(255, 255, 255, 0.35 + 0.55 * peak),
+                );
+            }
+        }
+
+        r.pop_clip();
+    }
+
+    #[cfg(test)]
+    pub fn is_curved_stage_3d_unavailable(&self) -> bool {
+        self.curved_stage_3d_unavailable
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -7166,11 +7419,16 @@ impl VisualizerState {
 
         // Clickable top-right sub-mode pill below the AudioLink bar for CurvedStage / ReactorCore / SilkBackdrop / WmpAlchemy
         let sub_preset_pill: Option<(&'static str, VizHitAction, f32)> = match self.audiolink_demo {
-            AudioLinkDemo::CurvedStage => Some((
-                self.curved_stage_bg.label(),
-                VizHitAction::CycleCurvedStageBg,
-                148.0,
-            )),
+            AudioLinkDemo::CurvedStage
+                if !self.curved_stage_3d_unavailable
+                    && !r.is_audiolink_curved_stage_unavailable() =>
+            {
+                Some((
+                    self.curved_stage_bg.label(),
+                    VizHitAction::CycleCurvedStageBg,
+                    148.0,
+                ))
+            }
             AudioLinkDemo::ReactorCore => Some((
                 if self.reactor_sub_style == 0 {
                     "矩阵堆芯"
@@ -10121,5 +10379,352 @@ mod tests {
         assert!(b.is_finite() && m.is_finite() && h.is_finite() && bp.is_finite());
         let (rot, scale, p0) = viz.osu_motion_snapshot();
         assert!(rot.is_finite() && scale.is_finite() && p0.is_finite());
+    }
+
+    #[test]
+    fn audiolink_curved_stage_3d_failure_and_gpu_failure_fallback_1280x820_proof() {
+        use std::time::{Duration, Instant};
+        use windows::core::{w, PCWSTR};
+        use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+        use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+        use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassW, CS_HREDRAW, CS_VREDRAW,
+            WNDCLASSW, WS_EX_NOREDIRECTIONBITMAP, WS_POPUP,
+        };
+
+        unsafe extern "system" fn wnd_proc(
+            h: HWND,
+            m: u32,
+            w: WPARAM,
+            l: LPARAM,
+        ) -> LRESULT {
+            unsafe { DefWindowProcW(h, m, w, l) }
+        }
+
+        let _viz_lock = crate::audio_viz::lock_viz_globals();
+        let _viz_flags = VizStyleFlagsGuard;
+
+        let width: u32 = 1280;
+        let height: u32 = 820;
+        let proof_dir = std::env::var("AM_LIGHT_AUDIOLINK_PROOF_DIR").ok();
+
+        let hwnd = unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let hinst: HINSTANCE = GetModuleHandleW(None).unwrap_or_default().into();
+            let cls = w!("AMLightAudioLinkFallback1280x820Proof");
+            let wc = WNDCLASSW {
+                style: CS_HREDRAW | CS_VREDRAW,
+                lpfnWndProc: Some(wnd_proc),
+                hInstance: hinst,
+                lpszClassName: cls,
+                ..Default::default()
+            };
+            let _ = RegisterClassW(&wc);
+            CreateWindowExW(
+                WS_EX_NOREDIRECTIONBITMAP,
+                cls,
+                PCWSTR(w!("AM Light AudioLink Fallback Proof").as_ptr()),
+                WS_POPUP,
+                0,
+                0,
+                width as i32,
+                height as i32,
+                None,
+                None,
+                Some(hinst),
+                None,
+            )
+            .expect("CreateWindowExW for 1280x820 AudioLink fallback proof")
+        };
+
+        let mut renderer =
+            D2DRenderer::new(hwnd, width, height, 1.0).expect("D2DRenderer::new 1280x820");
+        let mut viz = VisualizerState::default();
+        viz.style = VizStyle::AudioLink;
+        viz.set_audiolink_demo(AudioLinkDemo::CurvedStage);
+
+        let track = VizTrackMeta {
+            active: true,
+            status: "Playing".to_string(),
+            title: "Neon Stage Overdrive".to_string(),
+            artist: "AM Light Studio".to_string(),
+            position_sec: 64.0,
+            duration_sec: 210.0,
+        };
+        let prefs = AudioPrefs::default();
+        let devices: Vec<AudioOutputDevice> = Vec::new();
+        let area = RectF::new(0.0, 0.0, width as f32, height as f32);
+        viz.set_immersive_viewport(area, 1.0);
+
+        // Drive 96 frames of rich rhythmic audio so AudioLinkBus has active peaks & valleys across all 4 bands.
+        let mut snap = LiveVisualizerSnapshot {
+            active_signal: true,
+            audio_seq: 1,
+            agc_gain: 1.6,
+            rms_db: -14.0,
+            peak_db_l: -8.5,
+            peak_db_r: -9.0,
+            lufs_momentary: -13.5,
+            bass_energy: 0.80,
+            mid_energy: 0.68,
+            high_energy: 0.60,
+            beat_pulse: 0.88,
+            beat_phase: 0.0,
+            beat_triggered: true,
+            estimated_bpm: 128.0,
+            ..LiveVisualizerSnapshot::default()
+        };
+        for f in 0..96usize {
+            let t = (f as f32) / 60.0;
+            let beat_pos = t * (128.0 / 60.0);
+            let beat_phase = beat_pos.fract();
+            let kick = if beat_phase < 0.28 {
+                (-beat_phase * 14.0).exp()
+            } else {
+                0.0
+            };
+            let stab_phase = (beat_pos * 0.75 + 0.35).fract();
+            let stab = if stab_phase < 0.25 {
+                (-stab_phase * 12.0).exp()
+            } else {
+                0.0
+            };
+            let hat_phase = (beat_pos * 2.0 + 0.2).fract();
+            let hat = if hat_phase < 0.20 {
+                (-hat_phase * 16.0).exp()
+            } else {
+                0.0
+            };
+            for i in 0..64 {
+                let v = if i < 17 {
+                    (0.28 + 0.65 * kick).clamp(0.0, 1.0)
+                } else if i < 32 {
+                    (0.22 + 0.58 * stab).clamp(0.0, 1.0)
+                } else if i < 48 {
+                    (0.16 + 0.55 * ((beat_pos + 0.5).fract() < 0.25) as u8 as f32).clamp(0.0, 1.0)
+                } else {
+                    (0.06 + 0.26 * hat).clamp(0.0, 1.0)
+                };
+                snap.spectrum_64[i] = v;
+                snap.spectrum_l_64[i] = v;
+                snap.spectrum_r_64[i] = (v * 0.96).clamp(0.0, 1.0);
+            }
+            snap.wave_l = (0..192)
+                .map(|s| ((s as f32) * 0.16 + t * 5.0).sin() * (0.35 + 0.45 * kick))
+                .collect();
+            snap.wave_r = (0..192)
+                .map(|s| ((s as f32) * 0.16 + t * 5.0 + 0.5).cos() * (0.35 + 0.45 * stab))
+                .collect();
+            snap.audio_seq = (f + 1) as u64;
+            snap.beat_phase = beat_phase;
+            snap.beat_pulse = kick;
+            viz.step_active(&snap, 1.0 / 60.0, false);
+        }
+
+        let draw_once = |r: &mut D2DRenderer,
+                         v: &mut VisualizerState,
+                         s: &LiveVisualizerSnapshot| {
+            r.begin_draw(Color::rgb(8, 10, 16));
+            v.draw(
+                r,
+                area,
+                s,
+                &track,
+                None,
+                None,
+                &prefs,
+                &devices,
+                None,
+                60.0,
+                true,
+                "VSync",
+                false,
+                (640.0, 410.0),
+                false,
+                false,
+            );
+            r.end_draw_and_present(false);
+            assert_eq!(
+                r.total_d2d_end_draw_errors(),
+                0,
+                "Direct2D EndDraw must have zero errors"
+            );
+        };
+
+        let draw_until_ready = |r: &mut D2DRenderer,
+                                v: &mut VisualizerState,
+                                s: &LiveVisualizerSnapshot| {
+            let deadline = Instant::now() + Duration::from_secs(12);
+            loop {
+                draw_once(r, v, s);
+                if !v.is_shader_compiling() {
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "background AudioLink shader compile timed out after 12s"
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            // Advance reveal alpha to 1.0 so final proof frame is at full opacity.
+            for _ in 0..20 {
+                v.step_active(s, 1.0 / 60.0, false);
+                draw_once(r, v, s);
+            }
+        };
+
+        let frame_stats = |bgra: &[u8]| -> (f64, usize) {
+            let mut sum = 0.0f64;
+            let mut bright = 0usize;
+            for px in bgra.chunks_exact(4) {
+                let luma = (px[2] as u32 * 299 + px[1] as u32 * 587 + px[0] as u32 * 114) / 1000;
+                sum += luma as f64;
+                if luma >= 40 {
+                    bright += 1;
+                }
+            }
+            (sum / ((width * height) as f64), bright)
+        };
+
+        // (A) Normal 3D CurvedStage at 1280x820
+        draw_until_ready(&mut renderer, &mut viz, &snap);
+        assert!(!viz.is_curved_stage_3d_unavailable());
+        assert!(!renderer.is_audiolink_curved_stage_unavailable());
+        let (rw, rh, frame_3d) = renderer.readback_backbuffer_bgra().expect("readback 3D");
+        assert_eq!((rw, rh), (width, height));
+        let (mean_3d, bright_3d) = frame_stats(&frame_3d);
+        assert!(
+            mean_3d > 14.0 && bright_3d > ((width * height) as usize) / 14,
+            "3D CurvedStage must render vibrantly at 1280x820 (mean={mean_3d:.1}, bright={bright_3d})"
+        );
+        if let Some(ref dir) = proof_dir {
+            let _ = std::fs::create_dir_all(dir);
+            renderer
+                .save_backbuffer_to_png(
+                    &std::path::Path::new(dir).join("audiolink_curved_stage_3d_1280x820.png"),
+                )
+                .expect("save 3D CurvedStage proof PNG");
+        }
+
+        // (B) Simulated 3D CurvedStage init/draw failure -> Tier-1 graceful fallback to 2D MinimalLines
+        renderer.force_audiolink_curved_stage_failed_for_test();
+        draw_until_ready(&mut renderer, &mut viz, &snap);
+        assert!(
+            viz.is_curved_stage_3d_unavailable(),
+            "3D CurvedStage failure must latch curved_stage_3d_unavailable for the session"
+        );
+        let (_, _, frame_fb2d) = renderer.readback_backbuffer_bgra().expect("readback 2D fallback");
+        let (mean_2d, bright_2d) = frame_stats(&frame_fb2d);
+        assert!(
+            mean_2d > 8.0 && bright_2d > ((width * height) as usize) / 45,
+            "Tier-1 2D fallback must render visible AudioLink conduits (mean={mean_2d:.1}, bright={bright_2d})"
+        );
+        let diff_3d_vs_2d = frame_3d
+            .chunks_exact(4)
+            .zip(frame_fb2d.chunks_exact(4))
+            .filter(|(a, b)| {
+                (a[0] as i32 - b[0] as i32).abs()
+                    + (a[1] as i32 - b[1] as i32).abs()
+                    + (a[2] as i32 - b[2] as i32).abs()
+                    > 20
+            })
+            .count();
+        assert!(
+            diff_3d_vs_2d > ((width * height) as usize) / 6,
+            "Tier-1 2D fallback must replace 3D stage cleanly (diff_px={diff_3d_vs_2d})"
+        );
+        if let Some(ref dir) = proof_dir {
+            renderer
+                .save_backbuffer_to_png(
+                    &std::path::Path::new(dir)
+                        .join("audiolink_curved_stage_fallback_2d_1280x820.png"),
+                )
+                .expect("save 2D fallback proof PNG");
+        }
+
+        // Verify session-sticky 3D latch survives resource release & re-entry
+        viz.release_audiolink_resources();
+        renderer.release_audiolink_gpu_only();
+        assert!(viz.is_curved_stage_3d_unavailable());
+        assert!(renderer.is_audiolink_curved_stage_unavailable());
+
+        // Re-step rhythmic audio after release so Tier-2 D2D fallback shows active peaks & DFT bars
+        for f in 0..64usize {
+            let t = (f as f32) / 60.0;
+            let beat_pos = t * (128.0 / 60.0);
+            let beat_phase = beat_pos.fract();
+            let kick = if beat_phase < 0.28 {
+                (-beat_phase * 14.0).exp()
+            } else {
+                0.0
+            };
+            let stab_phase = (beat_pos * 0.75 + 0.35).fract();
+            let stab = if stab_phase < 0.25 {
+                (-stab_phase * 12.0).exp()
+            } else {
+                0.0
+            };
+            let hat_phase = (beat_pos * 2.0 + 0.2).fract();
+            let hat = if hat_phase < 0.20 {
+                (-hat_phase * 16.0).exp()
+            } else {
+                0.0
+            };
+            for i in 0..64 {
+                let v = if i < 17 {
+                    (0.28 + 0.65 * kick).clamp(0.0, 1.0)
+                } else if i < 32 {
+                    (0.22 + 0.58 * stab).clamp(0.0, 1.0)
+                } else if i < 48 {
+                    (0.16 + 0.55 * ((beat_pos + 0.5).fract() < 0.25) as u8 as f32).clamp(0.0, 1.0)
+                } else {
+                    (0.06 + 0.26 * hat).clamp(0.0, 1.0)
+                };
+                snap.spectrum_64[i] = v;
+                snap.spectrum_l_64[i] = v;
+                snap.spectrum_r_64[i] = (v * 0.96).clamp(0.0, 1.0);
+            }
+            snap.audio_seq += 1;
+            snap.beat_phase = beat_phase;
+            snap.beat_pulse = kick;
+            viz.step_active(&snap, 1.0 / 60.0, false);
+        }
+
+        // (C) Simulated complete D3D11 AudioLinkGpu failure -> Tier-2 pure Direct2D fallback
+        renderer.force_audiolink_gpu_failed_for_test();
+        draw_once(&mut renderer, &mut viz, &snap);
+        let (_, _, frame_d2d) = renderer.readback_backbuffer_bgra().expect("readback D2D fallback");
+        let (mean_d2d, bright_d2d) = frame_stats(&frame_d2d);
+        assert!(
+            mean_d2d > 10.0 && bright_d2d > ((width * height) as usize) / 25,
+            "Tier-2 pure Direct2D AudioLink fallback must render active bars & ribbons (mean={mean_d2d:.1}, bright={bright_d2d})"
+        );
+        let diff_2d_vs_d2d = frame_fb2d
+            .chunks_exact(4)
+            .zip(frame_d2d.chunks_exact(4))
+            .filter(|(a, b)| {
+                (a[0] as i32 - b[0] as i32).abs()
+                    + (a[1] as i32 - b[1] as i32).abs()
+                    + (a[2] as i32 - b[2] as i32).abs()
+                    > 20
+            })
+            .count();
+        assert!(
+            diff_2d_vs_d2d > ((width * height) as usize) / 12,
+            "Tier-2 pure D2D fallback must render distinct audio-reactive visual (diff_px={diff_2d_vs_d2d})"
+        );
+        if let Some(ref dir) = proof_dir {
+            renderer
+                .save_backbuffer_to_png(
+                    &std::path::Path::new(dir).join("audiolink_gpu_fallback_d2d_1280x820.png"),
+                )
+                .expect("save D2D fallback proof PNG");
+        }
+
+        drop(renderer);
+        unsafe {
+            let _ = DestroyWindow(hwnd);
+        }
     }
 }

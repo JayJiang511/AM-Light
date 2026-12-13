@@ -16,14 +16,117 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::time::Instant;
 use windows::core::{Interface, HRESULT, PCSTR, PCWSTR};
-use windows::Win32::Foundation::FreeLibrary;
-use windows::Win32::Graphics::Direct3D::ID3DBlob;
+use windows::Win32::Foundation::{FreeLibrary, RECT};
+use windows::Win32::Graphics::Direct3D::{
+    ID3DBlob, D3D_FEATURE_LEVEL, D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_11_0,
+    D3D_PRIMITIVE_TOPOLOGY,
+};
+use windows::Win32::Graphics::Direct3D11::{
+    ID3D11BlendState, ID3D11Buffer, ID3D11ComputeShader, ID3D11DepthStencilState,
+    ID3D11DepthStencilView, ID3D11Device, ID3D11Device1, ID3D11DeviceContext,
+    ID3D11DeviceContext1, ID3D11DomainShader, ID3D11GeometryShader, ID3D11HullShader,
+    ID3D11InputLayout, ID3D11Multithread, ID3D11PixelShader, ID3D11RasterizerState,
+    ID3D11RenderTargetView, ID3D11ShaderResourceView, ID3D11VertexShader,
+    ID3DDeviceContextState, D3D11_FORMAT_SUPPORT_RENDER_TARGET,
+    D3D11_FORMAT_SUPPORT_SHADER_SAMPLE, D3D11_FORMAT_SUPPORT_TEXTURE2D, D3D11_SDK_VERSION,
+    D3D11_VIEWPORT,
+};
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM,
+};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 
 /// `D3DCOMPILE_OPTIMIZATION_LEVEL1` (`0`): compiles loop-heavy raymarch and triangle HLSL
 /// significantly faster than `LEVEL3` (`1 << 15`) with negligible runtime GPU difference.
 pub const SHADER_OPT_FLAGS: u32 = 0;
+
+/// 8 MiB stack size for background `d3dcompiler_*.dll` threads so complex HLSL AST/DAG passes
+/// never hit `STATUS_STACK_OVERFLOW` (`0xC00000FD`) on Windows' default 1 MiB worker stack.
+const SHADER_COMPILER_THREAD_STACK_BYTES: usize = 8 * 1024 * 1024;
+
+/// Shader Model profile selected from the active D3D11 device feature level.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ShaderProfile {
+    /// Shader Model 4.0 (`vs_4_0` / `ps_4_0`): D3D11 Feature Level 10_0 / 10_1 and fallback.
+    Sm40,
+    /// Shader Model 5.0 (`vs_5_0` / `ps_5_0`): D3D11 Feature Level 11_0+.
+    Sm50,
+}
+
+impl ShaderProfile {
+    /// Returns `true` when `feature_level` can execute SM 4.0 shaders (`>= D3D_FEATURE_LEVEL_10_0`).
+    #[inline]
+    pub const fn supports_sm4(feature_level: D3D_FEATURE_LEVEL) -> bool {
+        feature_level.0 >= D3D_FEATURE_LEVEL_10_0.0
+    }
+
+    /// Selects `Sm40` for Feature Level `< 11_0` (`9_x` / `10_0` / `10_1`) and `Sm50` for `11_0+`.
+    #[inline]
+    pub const fn for_feature_level(feature_level: D3D_FEATURE_LEVEL) -> Self {
+        if feature_level.0 < D3D_FEATURE_LEVEL_11_0.0 {
+            Self::Sm40
+        } else {
+            Self::Sm50
+        }
+    }
+
+    /// Downgrades `Sm50` to `Sm40` when SM 5.0 compilation or shader creation fails on a quirky driver.
+    #[inline]
+    pub const fn fallback_profile(self) -> Option<Self> {
+        match self {
+            Self::Sm50 => Some(Self::Sm40),
+            Self::Sm40 => None,
+        }
+    }
+
+    #[inline]
+    pub const fn vs_target_nul(self) -> &'static [u8] {
+        match self {
+            Self::Sm40 => b"vs_4_0\0",
+            Self::Sm50 => b"vs_5_0\0",
+        }
+    }
+
+    #[inline]
+    pub const fn ps_target_nul(self) -> &'static [u8] {
+        match self {
+            Self::Sm40 => b"ps_4_0\0",
+            Self::Sm50 => b"ps_5_0\0",
+        }
+    }
+
+    #[inline]
+    pub const fn tag(self) -> &'static str {
+        match self {
+            Self::Sm40 => "sm40",
+            Self::Sm50 => "sm50",
+        }
+    }
+
+    /// Returns a profile-namespaced DXBC cache key so `4_0` and `5_0` blobs never collide on disk.
+    #[inline]
+    pub fn scoped_cache_key(self, base_key: &str) -> String {
+        let suffix = format!("_{}", self.tag());
+        if base_key.ends_with(&suffix) {
+            base_key.to_string()
+        } else {
+            format!("{base_key}{suffix}")
+        }
+    }
+
+    /// Infers the [`ShaderProfile`] from a NUL-terminated HLSL target (`vs_4_0`/`ps_4_0`/`vs_5_0`/`ps_5_0`).
+    #[inline]
+    pub fn from_target_nul(target_nul: &[u8]) -> Option<Self> {
+        if target_nul.starts_with(b"vs_5_0") || target_nul.starts_with(b"ps_5_0") {
+            Some(Self::Sm50)
+        } else if target_nul.starts_with(b"vs_4_0") || target_nul.starts_with(b"ps_4_0") {
+            Some(Self::Sm40)
+        } else {
+            None
+        }
+    }
+}
 
 /// Single shader prewarm descriptor: `(cache_key, hlsl_source, source_name_nul, target_nul)`.
 pub type PrewarmShaderJob = (&'static str, String, &'static [u8], &'static [u8]);
@@ -88,28 +191,38 @@ static ASYNC_COMPILER: Lazy<(Mutex<AsyncShaderState>, Condvar)> =
     Lazy::new(|| (Mutex::new(AsyncShaderState::default()), Condvar::new()));
 
 fn load_d3d_compiler() -> Option<D3DCompiler> {
-    const CANDIDATES: &[&[u16]] = &[
-        &[
-            b'd' as u16, b'3' as u16, b'd' as u16, b'c' as u16, b'o' as u16, b'm' as u16,
-            b'p' as u16, b'i' as u16, b'l' as u16, b'e' as u16, b'r' as u16, b'_' as u16,
-            b'4' as u16, b'7' as u16, b'.' as u16, b'd' as u16, b'l' as u16, b'l' as u16, 0,
-        ],
-        &[
-            b'd' as u16, b'3' as u16, b'd' as u16, b'c' as u16, b'o' as u16, b'm' as u16,
-            b'p' as u16, b'i' as u16, b'l' as u16, b'e' as u16, b'r' as u16, b'_' as u16,
-            b'4' as u16, b'6' as u16, b'.' as u16, b'd' as u16, b'l' as u16, b'l' as u16, 0,
-        ],
-        &[
-            b'd' as u16, b'3' as u16, b'd' as u16, b'c' as u16, b'o' as u16, b'm' as u16,
-            b'p' as u16, b'i' as u16, b'l' as u16, b'e' as u16, b'r' as u16, b'_' as u16,
-            b'4' as u16, b'3' as u16, b'.' as u16, b'd' as u16, b'l' as u16, b'l' as u16, 0,
-        ],
+    const CANDIDATES: &[(&str, &[u16])] = &[
+        (
+            "d3dcompiler_47.dll",
+            &[
+                b'd' as u16, b'3' as u16, b'd' as u16, b'c' as u16, b'o' as u16, b'm' as u16,
+                b'p' as u16, b'i' as u16, b'l' as u16, b'e' as u16, b'r' as u16, b'_' as u16,
+                b'4' as u16, b'7' as u16, b'.' as u16, b'd' as u16, b'l' as u16, b'l' as u16, 0,
+            ],
+        ),
+        (
+            "d3dcompiler_46.dll",
+            &[
+                b'd' as u16, b'3' as u16, b'd' as u16, b'c' as u16, b'o' as u16, b'm' as u16,
+                b'p' as u16, b'i' as u16, b'l' as u16, b'e' as u16, b'r' as u16, b'_' as u16,
+                b'4' as u16, b'6' as u16, b'.' as u16, b'd' as u16, b'l' as u16, b'l' as u16, 0,
+            ],
+        ),
+        (
+            "d3dcompiler_43.dll",
+            &[
+                b'd' as u16, b'3' as u16, b'd' as u16, b'c' as u16, b'o' as u16, b'm' as u16,
+                b'p' as u16, b'i' as u16, b'l' as u16, b'e' as u16, b'r' as u16, b'_' as u16,
+                b'4' as u16, b'3' as u16, b'.' as u16, b'd' as u16, b'l' as u16, b'l' as u16, 0,
+            ],
+        ),
     ];
     unsafe {
-        for &wide in CANDIDATES {
+        for &(label, wide) in CANDIDATES {
             if let Ok(hmod) = LoadLibraryW(PCWSTR(wide.as_ptr())) {
                 if let Some(proc_ptr) = GetProcAddress(hmod, PCSTR(b"D3DCompile\0".as_ptr())) {
                     let compile_fn: D3DCompileFn = std::mem::transmute(proc_ptr);
+                    crate::logger::info("viz_shader_cache", &format!("loaded {label}"));
                     return Some(D3DCompiler {
                         _module_addr: hmod.0 as usize,
                         compile_fn,
@@ -119,6 +232,10 @@ fn load_d3d_compiler() -> Option<D3DCompiler> {
             }
         }
     }
+    crate::logger::warn(
+        "viz_shader_cache",
+        "no d3dcompiler_47/46/43.dll available; GPU HLSL shaders will use fallback",
+    );
     None
 }
 
@@ -173,8 +290,14 @@ fn compute_shader_hash_with_flags(
     hash
 }
 
-fn compute_shader_hash(cache_key: &str, target_nul: &[u8], source: &str) -> u64 {
+pub fn compute_shader_hash(cache_key: &str, target_nul: &[u8], source: &str) -> u64 {
     compute_shader_hash_with_flags(cache_key, target_nul, source, SHADER_OPT_FLAGS)
+}
+
+/// Returns the deterministic disk cache filename for `(cache_key, target_nul, source)`.
+pub fn shader_cache_file_name(cache_key: &str, target_nul: &[u8], source: &str) -> String {
+    let hash = compute_shader_hash(cache_key, target_nul, source);
+    cache_file_name(cache_key, hash)
 }
 
 #[inline]
@@ -469,6 +592,7 @@ fn ensure_async_compiler_worker_locked(st: &mut AsyncShaderState) {
     st.worker_spawned = true;
     let spawn_res = std::thread::Builder::new()
         .name("viz-shader-async".to_string())
+        .stack_size(SHADER_COMPILER_THREAD_STACK_BYTES)
         .spawn(|| {
             loop {
                 let job = {
@@ -625,17 +749,21 @@ pub fn spawn_background_prewarm(
     }
     let spawn_result = std::thread::Builder::new()
         .name("viz-shader-prewarm".to_string())
+        .stack_size(SHADER_COMPILER_THREAD_STACK_BYTES)
         .spawn(move || {
             let started = Instant::now();
             let total = jobs.len();
             let mut compiled_ok = 0usize;
             for (cache_key, source, name_nul, target_nul) in jobs {
-                match get_or_compile_hlsl(cache_key, &source, name_nul, target_nul) {
+                let scoped_key = ShaderProfile::from_target_nul(target_nul)
+                    .map(|p| p.scoped_cache_key(cache_key))
+                    .unwrap_or_else(|| cache_key.to_string());
+                match get_or_compile_hlsl(&scoped_key, &source, name_nul, target_nul) {
                     Ok(_) => compiled_ok += 1,
                     Err(err) => {
                         crate::logger::warn(
                             "viz_shader_cache",
-                            &format!("prewarm shader '{cache_key}' failed: {err}"),
+                            &format!("prewarm shader '{scoped_key}' failed: {err}"),
                         );
                     }
                 }
@@ -650,6 +778,334 @@ pub fn spawn_background_prewarm(
         });
     if spawn_result.is_err() {
         PREWARM_STARTED.store(false, Ordering::Release);
+    }
+}
+
+// ============================================================================
+// Shared D3D11 / Direct2D State Isolation, Format Probing & Device-Lost Guards
+// ============================================================================
+
+/// Checks `ID3D11Device::GetDeviceRemovedReason()` and logs the exact HRESULT on device loss/TDR.
+pub(crate) fn check_device_removed(device: &ID3D11Device, scope: &str) -> Result<(), String> {
+    let res = unsafe { device.GetDeviceRemovedReason() };
+    if let Err(err) = res {
+        let msg = format!(
+            "D3D11 device removed/hung (hr=0x{:08X}: {err})",
+            err.code().0 as u32
+        );
+        crate::logger::warn(scope, &msg);
+        return Err(msg);
+    }
+    Ok(())
+}
+
+/// Probes `ID3D11Device::CheckFormatSupport` for a Direct2D-compatible offscreen render target
+/// format (`B8G8R8A8_UNORM` preferred, `R8G8B8A8_UNORM` fallback).
+pub(crate) fn pick_render_surface_format(device: &ID3D11Device) -> Result<DXGI_FORMAT, String> {
+    let required = (D3D11_FORMAT_SUPPORT_TEXTURE2D.0
+        | D3D11_FORMAT_SUPPORT_RENDER_TARGET.0
+        | D3D11_FORMAT_SUPPORT_SHADER_SAMPLE.0) as u32;
+    for fmt in [DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM] {
+        if let Ok(flags) = unsafe { device.CheckFormatSupport(fmt) } {
+            if (flags & required) == required {
+                return Ok(fmt);
+            }
+        }
+    }
+    Err("neither B8G8R8A8_UNORM nor R8G8B8A8_UNORM supports TEXTURE2D+RTV+SRV".to_string())
+}
+
+/// Reusable D3D11 context-isolation helper shared by `AudioLinkGpu` and `VizShadersGpu`.
+///
+/// Primary path uses D3D11.1 `ID3DDeviceContextState` (`SwapDeviceContextState`). When a legacy
+/// WDDM 1.1 / Win7 driver lacks `ID3D11Device1` or refuses `CreateDeviceContextState`, it falls
+/// back transparently to full manual pipeline state save/restore so Direct2D's cached D3D11 state
+/// (RTVs, DSV, depth-stencil, blend, rasterizer, viewports, scissors, shaders, IA) is never clobbered.
+/// Always brackets D3D11 work with `ID3D11Multithread::Enter()/Leave()` when available so shared
+/// Media Foundation DXVA decode threads cannot interleave during swapped state.
+pub(crate) struct D3D11ContextIsolation {
+    multithread: Option<ID3D11Multithread>,
+    state_swap: Option<(ID3D11DeviceContext1, ID3DDeviceContextState)>,
+    feature_level: D3D_FEATURE_LEVEL,
+}
+
+impl D3D11ContextIsolation {
+    pub(crate) fn new(device: &ID3D11Device, ctx: &ID3D11DeviceContext, scope: &str) -> Self {
+        unsafe {
+            let feature_level = device.GetFeatureLevel();
+            let multithread = ctx
+                .cast::<ID3D11Multithread>()
+                .ok()
+                .or_else(|| device.cast::<ID3D11Multithread>().ok());
+
+            let state_swap = Self::try_create_context_state(device, ctx, feature_level, scope);
+            Self {
+                multithread,
+                state_swap,
+                feature_level,
+            }
+        }
+    }
+
+    unsafe fn try_create_context_state(
+        device: &ID3D11Device,
+        ctx: &ID3D11DeviceContext,
+        feature_level: D3D_FEATURE_LEVEL,
+        scope: &str,
+    ) -> Option<(ID3D11DeviceContext1, ID3DDeviceContextState)> {
+        let device1: ID3D11Device1 = match device.cast() {
+            Ok(d1) => d1,
+            Err(err) => {
+                crate::logger::warn(
+                    scope,
+                    &format!(
+                        "ID3D11Device1 unavailable (hr=0x{:08X}); using manual D3D11 state save/restore",
+                        err.code().0 as u32
+                    ),
+                );
+                return None;
+            }
+        };
+        let ctx1: ID3D11DeviceContext1 = match ctx.cast() {
+            Ok(c1) => c1,
+            Err(err) => {
+                crate::logger::warn(
+                    scope,
+                    &format!(
+                        "ID3D11DeviceContext1 unavailable (hr=0x{:08X}); using manual D3D11 state save/restore",
+                        err.code().0 as u32
+                    ),
+                );
+                return None;
+            }
+        };
+        let fls = [feature_level];
+        let mut chosen_fl = feature_level;
+        let mut ctx_state_opt: Option<ID3DDeviceContextState> = None;
+        if let Err(err) = device1.CreateDeviceContextState(
+            0,
+            &fls,
+            D3D11_SDK_VERSION,
+            &ID3D11Device::IID,
+            Some(&mut chosen_fl),
+            Some(&mut ctx_state_opt),
+        ) {
+            crate::logger::warn(
+                scope,
+                &format!(
+                    "CreateDeviceContextState failed (fl=0x{:X}, hr=0x{:08X}: {err}); falling back to manual D3D11 state save/restore",
+                    feature_level.0,
+                    err.code().0 as u32
+                ),
+            );
+            return None;
+        }
+        ctx_state_opt.map(|st| (ctx1, st))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new_manual_fallback_for_test(
+        device: &ID3D11Device,
+        ctx: &ID3D11DeviceContext,
+    ) -> Self {
+        unsafe {
+            let feature_level = device.GetFeatureLevel();
+            let multithread = ctx
+                .cast::<ID3D11Multithread>()
+                .ok()
+                .or_else(|| device.cast::<ID3D11Multithread>().ok());
+            Self {
+                multithread,
+                state_swap: None,
+                feature_level,
+            }
+        }
+    }
+
+    #[cfg(test)]
+    #[inline]
+    pub(crate) fn uses_context_state_swap(&self) -> bool {
+        self.state_swap.is_some()
+    }
+
+    pub(crate) unsafe fn enter<'a>(&'a self, ctx: &'a ID3D11DeviceContext) -> D3D11StateGuard<'a> {
+        if let Some(ref mt) = self.multithread {
+            mt.Enter();
+        }
+        let restore = if let Some((ref ctx1, ref state)) = self.state_swap {
+            let mut prev: Option<ID3DDeviceContextState> = None;
+            ctx1.SwapDeviceContextState(state, Some(&mut prev));
+            StateRestoreKind::Swap { ctx1, prev }
+        } else {
+            StateRestoreKind::Manual(Box::new(ManualD3D11Snapshot::capture(ctx)))
+        };
+
+        // Ensure clean stage state before drawing: no stale depth-stencil or optional shader stages.
+        ctx.OMSetDepthStencilState(None::<&ID3D11DepthStencilState>, 0);
+        ctx.GSSetShader(None::<&ID3D11GeometryShader>, None);
+        if self.feature_level.0 >= D3D_FEATURE_LEVEL_11_0.0 {
+            ctx.HSSetShader(None::<&ID3D11HullShader>, None);
+            ctx.DSSetShader(None::<&ID3D11DomainShader>, None);
+            ctx.CSSetShader(None::<&ID3D11ComputeShader>, None);
+        }
+
+        D3D11StateGuard {
+            ctx,
+            multithread: self.multithread.as_ref(),
+            restore,
+        }
+    }
+}
+
+struct ManualD3D11Snapshot {
+    rtvs: [Option<ID3D11RenderTargetView>; 8],
+    dsv: Option<ID3D11DepthStencilView>,
+    depth_stencil: Option<ID3D11DepthStencilState>,
+    stencil_ref: u32,
+    blend_state: Option<ID3D11BlendState>,
+    blend_factor: [f32; 4],
+    sample_mask: u32,
+    rasterizer: Option<ID3D11RasterizerState>,
+    viewports: [D3D11_VIEWPORT; 16],
+    num_viewports: u32,
+    scissors: [RECT; 16],
+    num_scissors: u32,
+    input_layout: Option<ID3D11InputLayout>,
+    topology: D3D_PRIMITIVE_TOPOLOGY,
+    vs: Option<ID3D11VertexShader>,
+    ps: Option<ID3D11PixelShader>,
+    ps_cb0: [Option<ID3D11Buffer>; 1],
+    ps_srv0: [Option<ID3D11ShaderResourceView>; 1],
+}
+
+impl ManualD3D11Snapshot {
+    unsafe fn capture(ctx: &ID3D11DeviceContext) -> Self {
+        let mut rtvs: [Option<ID3D11RenderTargetView>; 8] = std::array::from_fn(|_| None);
+        let mut dsv: Option<ID3D11DepthStencilView> = None;
+        ctx.OMGetRenderTargets(Some(&mut rtvs), Some(&mut dsv));
+
+        let mut depth_stencil: Option<ID3D11DepthStencilState> = None;
+        let mut stencil_ref: u32 = 0;
+        ctx.OMGetDepthStencilState(Some(&mut depth_stencil), Some(&mut stencil_ref));
+
+        let mut blend_state: Option<ID3D11BlendState> = None;
+        let mut blend_factor = [0.0f32; 4];
+        let mut sample_mask: u32 = 0xFFFF_FFFF;
+        ctx.OMGetBlendState(
+            Some(&mut blend_state),
+            Some(&mut blend_factor),
+            Some(&mut sample_mask),
+        );
+
+        let rasterizer = ctx.RSGetState().ok();
+
+        let mut viewports = [D3D11_VIEWPORT::default(); 16];
+        let mut num_viewports: u32 = viewports.len() as u32;
+        ctx.RSGetViewports(&mut num_viewports, Some(viewports.as_mut_ptr()));
+        num_viewports = num_viewports.min(viewports.len() as u32);
+
+        let mut scissors = [RECT::default(); 16];
+        let mut num_scissors: u32 = scissors.len() as u32;
+        ctx.RSGetScissorRects(&mut num_scissors, Some(scissors.as_mut_ptr()));
+        num_scissors = num_scissors.min(scissors.len() as u32);
+
+        let input_layout = ctx.IAGetInputLayout().ok();
+        let topology = ctx.IAGetPrimitiveTopology();
+
+        let mut vs: Option<ID3D11VertexShader> = None;
+        ctx.VSGetShader(&mut vs, None, None);
+        let mut ps: Option<ID3D11PixelShader> = None;
+        ctx.PSGetShader(&mut ps, None, None);
+
+        let mut ps_cb0: [Option<ID3D11Buffer>; 1] = [None];
+        ctx.PSGetConstantBuffers(0, Some(&mut ps_cb0));
+        let mut ps_srv0: [Option<ID3D11ShaderResourceView>; 1] = [None];
+        ctx.PSGetShaderResources(0, Some(&mut ps_srv0));
+
+        Self {
+            rtvs,
+            dsv,
+            depth_stencil,
+            stencil_ref,
+            blend_state,
+            blend_factor,
+            sample_mask,
+            rasterizer,
+            viewports,
+            num_viewports,
+            scissors,
+            num_scissors,
+            input_layout,
+            topology,
+            vs,
+            ps,
+            ps_cb0,
+            ps_srv0,
+        }
+    }
+
+    unsafe fn restore(&self, ctx: &ID3D11DeviceContext) {
+        ctx.OMSetRenderTargets(Some(&self.rtvs), self.dsv.as_ref());
+        ctx.OMSetDepthStencilState(self.depth_stencil.as_ref(), self.stencil_ref);
+        ctx.OMSetBlendState(
+            self.blend_state.as_ref(),
+            Some(&self.blend_factor),
+            self.sample_mask,
+        );
+        ctx.RSSetState(self.rasterizer.as_ref());
+        ctx.RSSetViewports(Some(&self.viewports[..self.num_viewports as usize]));
+        ctx.RSSetScissorRects(Some(&self.scissors[..self.num_scissors as usize]));
+        ctx.IASetInputLayout(self.input_layout.as_ref());
+        ctx.IASetPrimitiveTopology(self.topology);
+        ctx.VSSetShader(self.vs.as_ref(), None);
+        ctx.PSSetShader(self.ps.as_ref(), None);
+        ctx.PSSetConstantBuffers(0, Some(&self.ps_cb0));
+        ctx.PSSetShaderResources(0, Some(&self.ps_srv0));
+    }
+}
+
+enum StateRestoreKind<'a> {
+    Swap {
+        ctx1: &'a ID3D11DeviceContext1,
+        prev: Option<ID3DDeviceContextState>,
+    },
+    Manual(Box<ManualD3D11Snapshot>),
+}
+
+pub(crate) struct D3D11StateGuard<'a> {
+    ctx: &'a ID3D11DeviceContext,
+    multithread: Option<&'a ID3D11Multithread>,
+    restore: StateRestoreKind<'a>,
+}
+
+impl Drop for D3D11StateGuard<'_> {
+    fn drop(&mut self) {
+        unsafe {
+            let empty_srvs: [Option<ID3D11ShaderResourceView>; 1] = [None];
+            self.ctx.PSSetShaderResources(0, Some(&empty_srvs));
+            let empty_cbs: [Option<ID3D11Buffer>; 1] = [None];
+            self.ctx.PSSetConstantBuffers(0, Some(&empty_cbs));
+            let empty_rtvs: [Option<ID3D11RenderTargetView>; 1] = [None];
+            self.ctx
+                .OMSetRenderTargets(Some(&empty_rtvs), None::<&ID3D11DepthStencilView>);
+            self.ctx
+                .OMSetDepthStencilState(None::<&ID3D11DepthStencilState>, 0);
+
+            match &self.restore {
+                StateRestoreKind::Swap { ctx1, prev } => {
+                    if let Some(ref prev_state) = prev {
+                        ctx1.SwapDeviceContextState(prev_state, None);
+                    }
+                }
+                StateRestoreKind::Manual(snap) => {
+                    snap.restore(self.ctx);
+                }
+            }
+
+            if let Some(mt) = self.multithread {
+                mt.Leave();
+            }
+        }
     }
 }
 
@@ -1042,6 +1498,42 @@ float4 main(PSInput input) : SV_TARGET {
             compute_shader_hash("ab", b"ps_4_0\0", "c"),
             compute_shader_hash("a", b"ps_4_0\0", "bc")
         );
+    }
+
+    #[test]
+    fn shader_profile_selection_and_dxbc_cache_key_separation() {
+        use windows::Win32::Graphics::Direct3D::{
+            D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_11_0,
+            D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_9_1, D3D_FEATURE_LEVEL_9_3,
+        };
+
+        assert!(!ShaderProfile::supports_sm4(D3D_FEATURE_LEVEL_9_1));
+        assert!(!ShaderProfile::supports_sm4(D3D_FEATURE_LEVEL_9_3));
+        assert!(ShaderProfile::supports_sm4(D3D_FEATURE_LEVEL_10_0));
+        assert!(ShaderProfile::supports_sm4(D3D_FEATURE_LEVEL_10_1));
+        assert!(ShaderProfile::supports_sm4(D3D_FEATURE_LEVEL_11_0));
+        assert!(ShaderProfile::supports_sm4(D3D_FEATURE_LEVEL_11_1));
+
+        assert_eq!(ShaderProfile::for_feature_level(D3D_FEATURE_LEVEL_9_3), ShaderProfile::Sm40);
+        assert_eq!(ShaderProfile::for_feature_level(D3D_FEATURE_LEVEL_10_0), ShaderProfile::Sm40);
+        assert_eq!(ShaderProfile::for_feature_level(D3D_FEATURE_LEVEL_10_1), ShaderProfile::Sm40);
+        assert_eq!(ShaderProfile::for_feature_level(D3D_FEATURE_LEVEL_11_0), ShaderProfile::Sm50);
+        assert_eq!(ShaderProfile::for_feature_level(D3D_FEATURE_LEVEL_11_1), ShaderProfile::Sm50);
+
+        assert_eq!(ShaderProfile::Sm50.fallback_profile(), Some(ShaderProfile::Sm40));
+        assert_eq!(ShaderProfile::Sm40.fallback_profile(), None);
+
+        let k40 = ShaderProfile::Sm40.scoped_cache_key("audiolink_curved_stage");
+        let k50 = ShaderProfile::Sm50.scoped_cache_key("audiolink_curved_stage");
+        assert_ne!(k40, k50);
+        assert!(k40.ends_with("_sm40"));
+        assert!(k50.ends_with("_sm50"));
+
+        let f40 = shader_cache_file_name(&k40, ShaderProfile::Sm40.ps_target_nul(), SAMPLE_PS_HLSL);
+        let f50 = shader_cache_file_name(&k50, ShaderProfile::Sm50.ps_target_nul(), SAMPLE_PS_HLSL);
+        assert_ne!(f40, f50);
+        assert!(f40.starts_with("audiolink_curved_stage_sm40_"));
+        assert!(f50.starts_with("audiolink_curved_stage_sm50_"));
     }
 
     #[test]

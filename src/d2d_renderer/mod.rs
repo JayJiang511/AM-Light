@@ -66,7 +66,7 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
 };
 use windows::Win32::Graphics::Direct3D::{
-    D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_10_0,
+    D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL, D3D_FEATURE_LEVEL_10_0,
     D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
 };
 use windows::Win32::Graphics::Direct3D11::{
@@ -534,10 +534,15 @@ pub struct D2DRenderer {
     pub waterfall_scroll_acc: f32,
     pub waterfall_display_max_hz: f32,
     viz_surfaces: Vec<Option<(u32, u32, ID2D1Bitmap1)>>,
+    d3d_feature_level: D3D_FEATURE_LEVEL,
+    d3d_is_warp: bool,
     viz_shaders_gpu: Option<crate::viz_shaders_gpu::VizShadersGpu>,
     viz_shaders_gpu_failed: bool,
+    viz_shaders_profile: crate::viz_shader_cache::ShaderProfile,
     audiolink_gpu: Option<crate::viz_audiolink_gpu::AudioLinkGpu>,
     audiolink_gpu_failed: bool,
+    audiolink_shader_profile: crate::viz_shader_cache::ShaderProfile,
+    audiolink_curved_stage_unavailable: bool,
 
     font_cache: HashMap<FontKey, IDWriteTextFormat>,
     ellipsis_cache: HashMap<FontKey, IDWriteInlineObject>,
