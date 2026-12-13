@@ -848,6 +848,10 @@ pub enum LyricsHitAction {
 /// Minimum edge fade required before a lyric line becomes hoverable or clickable.
 /// Prevents nearly-invisible edge-faded lines from hijacking pointer clicks or hover pills.
 pub const LYRIC_HIT_MIN_EDGE_FADE: f32 = 0.25;
+
+/// Top and bottom per-pixel smoothstep fade band heights (DIP) for the synced lyrics column.
+pub const LYRIC_TOP_FADE_DIP: f32 = 68.0;
+pub const LYRIC_BOT_FADE_DIP: f32 = 92.0;
 /// Minimum width/height (DIP) of a clipped lyric hit pill required to register interaction.
 pub const LYRIC_HIT_MIN_EXTENT_DIP: f32 = 8.0;
 
@@ -1876,25 +1880,43 @@ impl LyricsViewState {
             self.queue_scroll_vel_y = 0.0;
             return;
         }
-        let dt_s = dt_sec.clamp(0.001, 0.05);
-        let sub = ((dt_s / 0.004).ceil() as usize).clamp(1, 16);
-        let h = dt_s / (sub as f32);
+        let dt_clean = if dt_sec.is_finite() {
+            dt_sec.clamp(0.001, 2.0)
+        } else {
+            1.0 / 60.0
+        };
         const K: f32 = 280.0;
         const C: f32 = 33.5; // 2 * sqrt(280) = 33.47 -> critically damped!
-        for _ in 0..sub {
-            let err = self.queue_scroll_y - self.queue_scroll_target_y;
-            let acc = -K * err - C * self.queue_scroll_vel_y;
-            self.queue_scroll_vel_y += acc * h;
-            self.queue_scroll_y += self.queue_scroll_vel_y * h;
-            if self.queue_scroll_y < 0.0 {
-                self.queue_scroll_y = 0.0;
-                if self.queue_scroll_vel_y < 0.0 {
-                    self.queue_scroll_vel_y = 0.0;
-                }
-            } else if self.queue_scroll_y > max_s {
-                self.queue_scroll_y = max_s;
-                if self.queue_scroll_vel_y > 0.0 {
-                    self.queue_scroll_vel_y = 0.0;
+        if dt_clean > Spring1D::HITCH_DT_THRESHOLD_SEC {
+            let mut sp = Spring1D {
+                value: self.queue_scroll_y,
+                velocity: self.queue_scroll_vel_y,
+                target: self.queue_scroll_target_y,
+                mass: 1.0,
+                stiffness: K,
+                damping: C,
+            };
+            sp.step(dt_clean);
+            self.queue_scroll_y = sp.value.clamp(0.0, max_s);
+            self.queue_scroll_vel_y = sp.velocity;
+        } else {
+            let sub = ((dt_clean / Spring1D::MAX_SUBSTEP_SEC).ceil() as usize).clamp(1, 64);
+            let h = dt_clean / (sub as f32);
+            for _ in 0..sub {
+                let err = self.queue_scroll_y - self.queue_scroll_target_y;
+                let acc = -K * err - C * self.queue_scroll_vel_y;
+                self.queue_scroll_vel_y += acc * h;
+                self.queue_scroll_y += self.queue_scroll_vel_y * h;
+                if self.queue_scroll_y < 0.0 {
+                    self.queue_scroll_y = 0.0;
+                    if self.queue_scroll_vel_y < 0.0 {
+                        self.queue_scroll_vel_y = 0.0;
+                    }
+                } else if self.queue_scroll_y > max_s {
+                    self.queue_scroll_y = max_s;
+                    if self.queue_scroll_vel_y > 0.0 {
+                        self.queue_scroll_vel_y = 0.0;
+                    }
                 }
             }
         }
@@ -2513,27 +2535,42 @@ impl LyricsViewState {
             self.last_offset_track_meta = self.current_track_meta.clone();
         }
         self.animator.latin_by_word = latin_by_word;
-        let dt = dt_sec.clamp(0.001, 0.05);
+        // Preserve true elapsed frame dt (up to 2.0s) so low-end 15-25 FPS hardware does not
+        // run lyrics springs/staggers in slow motion and >250ms stutters trigger hitch recovery!
+        let dt = if dt_sec.is_finite() {
+            dt_sec.clamp(0.001, 2.0)
+        } else {
+            1.0 / 60.0
+        };
+        let phase_dt = dt.min(0.10);
         let speed = if is_playing {
             0.34 + bass_energy * 0.65
         } else {
             0.08
         };
         // Always advance flowing aurora phase so「减弱动态效果」/「降低透明度」never freeze the lyrics aurora!
-        self.mesh_phase = (self.mesh_phase + dt * speed) % 1000.0;
+        self.mesh_phase = (self.mesh_phase + phase_dt * speed) % 1000.0;
 
         if let Some(pal) = target_palette {
-            let k = (dt * 2.4).clamp(0.01, 0.25);
+            let k = (1.0 - (-dt * 2.4).exp()).clamp(0.01, 1.0);
             for i in 0..4 {
                 self.smooth_palette[i] = self.smooth_palette[i].lerp(pal[i], k);
             }
         }
 
-        // Apple Music cover spring: 1.00 when playing, 0.83 when paused
+        // Apple Music cover spring: 1.00 when playing, 0.83 when paused (sub-stepped & hitch-safe!)
         let cov_target = if is_playing { 1.0 } else { 0.83 };
-        let cov_force = -135.0 * (self.cover_scale - cov_target) - 18.0 * self.cover_vel;
-        self.cover_vel += cov_force * dt;
-        self.cover_scale = (self.cover_scale + self.cover_vel * dt).clamp(0.75, 1.06);
+        let mut cov_sp = Spring1D {
+            value: self.cover_scale,
+            velocity: self.cover_vel,
+            target: cov_target,
+            mass: 1.0,
+            stiffness: 135.0,
+            damping: 20.5,
+        };
+        cov_sp.step(dt);
+        self.cover_scale = cov_sp.value.clamp(0.75, 1.06);
+        self.cover_vel = cov_sp.velocity;
 
         // Smart centering spring:
         // - Queue open -> NEVER center cover (split layout for right-column Up Next queue!)
@@ -3620,6 +3657,7 @@ impl LyricsViewState {
                 let synced_playhead = if self.end_latched_playhead.is_some() {
                     self.calibrated_playhead(effective_raw)
                 } else if self.last_raw_playhead_sec >= 0.0
+                    && (smtc.status != "Playing" || smtc.position_sec <= self.last_raw_playhead_sec + 1e-6)
                     && (smtc.position_sec - self.last_raw_playhead_sec).abs() <= 0.25
                     && (self.sync_offset_sec - self.last_calibrated_offset_sec).abs() < 1e-6
                 {
@@ -4174,11 +4212,13 @@ impl LyricsViewState {
             let cl = &self.cached_line_layouts[i];
 
             let line_mid_y = screen_y + cl.total_h * 0.5;
-            let top_t = ((line_mid_y - col_clip_rect.y) / 68.0).clamp(0.0, 1.0);
-            let bot_t = ((col_clip_rect.bottom() - line_mid_y) / 76.0).clamp(0.0, 1.0);
+            let top_t = ((line_mid_y - col_clip_rect.y) / LYRIC_TOP_FADE_DIP).clamp(0.0, 1.0);
+            let bot_t = ((col_clip_rect.bottom() - line_mid_y) / LYRIC_BOT_FADE_DIP).clamp(0.0, 1.0);
             let st_top = top_t * top_t * (3.0 - 2.0 * top_t);
             let st_bot = bot_t * bot_t * (3.0 - 2.0 * bot_t);
             let edge_fade = (st_top * st_bot).clamp(0.0, 1.0);
+            let overlaps_viewport = screen_y + cl.total_h + 24.0 > col_clip_rect.y
+                && screen_y - 24.0 < col_clip_rect.bottom();
 
             let line = &lyr.lines[i];
             let left_inset = if self.center_axis { 0.0 } else { 16.0 };
@@ -4229,7 +4269,7 @@ impl LyricsViewState {
                 reduce_motion,
             );
 
-            if !use_vector_layer && edge_fade > 0.01 {
+            if !use_vector_layer && overlaps_viewport {
                 if render_sigma > 0.04 && blur_bakes_this_frame < max_blur_bakes {
                     r.ensure_lyrics_line_bitmap(
                         bmp_key,
@@ -4258,7 +4298,8 @@ impl LyricsViewState {
                 && !reduce_motion
                 && active_w > 0.012
                 && next_glow_slot < 2
-                && col_alpha * edge_fade * reveal_opacity_mul > 0.02
+                && overlaps_viewport
+                && col_alpha * reveal_opacity_mul > 0.02
                 && line_t_sweep <= main_end_sec + 0.95
             {
                 let units: &[LyricCharUnit] = if line.has_word_sync {
@@ -4284,7 +4325,7 @@ impl LyricsViewState {
                 };
                 if any_glow_candidate {
                     let slot = next_glow_slot;
-                    let vis_mul = active_w * col_alpha * edge_fade;
+                    let vis_mul = active_w * col_alpha;
                     let active_w_q = (vis_mul * 255.0).round().clamp(0.0, 255.0) as u16;
                     let fx_flags: u16 = ((non_emph_fx.glow() as u16) << 0)
                         | ((non_emph_fx.scale() as u16) << 1)
@@ -4407,8 +4448,10 @@ impl LyricsViewState {
             });
         }
 
-        // PASS 2: Fast hardware axis-aligned clip with +/- 64 DIP horizontal glow bleed
-        // (replaces expensive 4K full-column PushLayer; smooth vertical edge fade is applied per-line!)
+        // PASS 2: Hardware axis-aligned clip with +/- 64 DIP horizontal glow bleed.
+        // Interior lines draw directly with zero PushLayer cost; ONLY boundary-crossing lines
+        // push a tiny per-line vertical smoothstep fade tile so tall wrapped lines, translations,
+        // blur halos, glow halos, hover pills, and credits dissolve smoothly to exact zero alpha!
         let fade_left = (col_clip_rect.x - 64.0).max(0.0);
         let fade_rect = RectF::new(
             fade_left,
@@ -4436,24 +4479,43 @@ impl LyricsViewState {
             } - self.animator.user_scroll_offset
                 + reveal_slide_dy;
 
-            let env = self.animator.interlude.scale_alpha;
-            let prog = self.animator.interlude.progress;
-            let base_x = right_col.x + if self.center_axis { 6.0 } else { 22.0 };
-            for d in 0..3 {
-                let seg_p = ((prog * 3.0) - (d as f32)).clamp(0.0, 1.0);
-                let wave = if reduce_motion {
-                    0.0
+            let dots_top = dots_y + 4.0;
+            let dots_bot = dots_y + 28.0;
+            if dots_bot > fade_rect.y + 0.5 && dots_top < fade_rect.bottom() - 0.5 {
+                let dots_touches_fade = dots_top < fade_rect.y + LYRIC_TOP_FADE_DIP
+                    || dots_bot > fade_rect.bottom() - LYRIC_BOT_FADE_DIP;
+                let dots_pushed = if dots_touches_fade {
+                    r.push_vertical_fade_layer_bounds(
+                        fade_rect,
+                        RectF::new(fade_rect.x, dots_top, fade_rect.w, dots_bot - dots_top),
+                        LYRIC_TOP_FADE_DIP,
+                        LYRIC_BOT_FADE_DIP,
+                    )
                 } else {
-                    (self.mesh_phase * 4.2 - (d as f32) * 0.75).sin() * 2.5 * env
+                    false
                 };
-                let rad = (5.0 + seg_p * 2.2) * env;
-                let alpha = (0.26 + seg_p * 0.72) * env * col_alpha * reveal_opacity_mul;
-                r.fill_circle(
-                    base_x + (d as f32) * 20.0,
-                    dots_y + 16.0 + wave,
-                    rad,
-                    Color::rgba(255, 255, 255, alpha),
-                );
+                let env = self.animator.interlude.scale_alpha;
+                let prog = self.animator.interlude.progress;
+                let base_x = right_col.x + if self.center_axis { 6.0 } else { 22.0 };
+                for d in 0..3 {
+                    let seg_p = ((prog * 3.0) - (d as f32)).clamp(0.0, 1.0);
+                    let wave = if reduce_motion {
+                        0.0
+                    } else {
+                        (self.mesh_phase * 4.2 - (d as f32) * 0.75).sin() * 2.5 * env
+                    };
+                    let rad = (5.0 + seg_p * 2.2) * env;
+                    let alpha = (0.26 + seg_p * 0.72) * env * col_alpha * reveal_opacity_mul;
+                    r.fill_circle(
+                        base_x + (d as f32) * 20.0,
+                        dots_y + 16.0 + wave,
+                        rad,
+                        Color::rgba(255, 255, 255, alpha),
+                    );
+                }
+                if dots_pushed {
+                    r.pop_layer();
+                }
             }
         }
 
@@ -4464,6 +4526,51 @@ impl LyricsViewState {
             let cl = &self.cached_line_layouts[i];
             let line = &lyr.lines[i];
             let st = &self.animator.line_states[i];
+
+            let combined_scale = st.scale_spring.value * st.press_spring.value;
+            let pivot_x = if cl.align == TextAlign::Right {
+                pl.origin_x + vocal_max_w
+            } else {
+                pl.origin_x
+            };
+            let pivot_y = pl.screen_y + cl.main_h * 0.5;
+            let pad_y = (pl.render_sigma * 3.5)
+                .max(24.0)
+                .max(if pl.glow_slot.is_some() { 40.0 } else { 0.0 });
+            let scaled_top = pivot_y + (pl.screen_y - pivot_y) * combined_scale;
+            let scaled_bot = pivot_y + (pl.screen_y + cl.total_h - pivot_y) * combined_scale;
+            let paint_top = pl.screen_y.min(scaled_top) - pad_y;
+            let paint_bot = (pl.screen_y + cl.total_h).max(scaled_bot) + pad_y;
+
+            if paint_bot <= fade_rect.y + 0.5 || paint_top >= fade_rect.bottom() - 0.5 {
+                continue;
+            }
+
+            let touches_fade = paint_top < fade_rect.y + LYRIC_TOP_FADE_DIP
+                || paint_bot > fade_rect.bottom() - LYRIC_BOT_FADE_DIP;
+            let pushed_fade = if touches_fade {
+                r.push_vertical_fade_layer_bounds(
+                    fade_rect,
+                    RectF::new(
+                        fade_rect.x,
+                        paint_top,
+                        fade_rect.w,
+                        (paint_bot - paint_top).max(1.0),
+                    ),
+                    LYRIC_TOP_FADE_DIP,
+                    LYRIC_BOT_FADE_DIP,
+                )
+            } else {
+                false
+            };
+            // When the per-pixel gradient opacity layer is active, it handles smooth vertical
+            // fading across every row of the line (including hover pill, blur, glow, and translation).
+            // Fall back to scalar `pl.edge_fade` only if layer push was skipped/unavailable.
+            let line_edge_mul = if pushed_fade || !touches_fade {
+                1.0
+            } else {
+                pl.edge_fade
+            };
 
             let hit_pill = RectF::new(
                 pl.origin_x - 16.0,
@@ -4481,7 +4588,12 @@ impl LyricsViewState {
                     r.fill_rounded_rect(
                         hit_pill,
                         16.0,
-                        Color::rgba(255, 255, 255, 0.08 * col_alpha * reveal_opacity_mul),
+                        Color::rgba(
+                            255,
+                            255,
+                            255,
+                            0.08 * col_alpha * reveal_opacity_mul * line_edge_mul,
+                        ),
                     );
                 }
                 if !self.show_queue {
@@ -4494,13 +4606,6 @@ impl LyricsViewState {
                 }
             }
 
-            let combined_scale = st.scale_spring.value * st.press_spring.value;
-            let pivot_x = if cl.align == TextAlign::Right {
-                pl.origin_x + vocal_max_w
-            } else {
-                pl.origin_x
-            };
-            let pivot_y = pl.screen_y + cl.main_h * 0.5;
             let line_xform = Matrix3x2 {
                 M11: combined_scale,
                 M12: 0.0,
@@ -4528,9 +4633,12 @@ impl LyricsViewState {
 
             // Exclusive single-layer rendering: NEVER draw blurred Layer A and lifted/scaled Layer B
             // simultaneously so there is zero double-layer ghosting ("露馅")!
-            let line_vis_alpha = col_alpha * pl.edge_fade * reveal_opacity_mul;
+            let line_vis_alpha = col_alpha * line_edge_mul * reveal_opacity_mul;
             if line_vis_alpha <= 0.005 {
                 r.reset_transform();
+                if pushed_fade {
+                    r.pop_layer();
+                }
                 continue;
             }
             if !pl.use_vector_layer {
@@ -4715,6 +4823,9 @@ impl LyricsViewState {
             }
 
             r.reset_transform();
+            if pushed_fade {
+                r.pop_layer();
+            }
         }
 
         // Songwriters Credit Footer (`Specs.writtenByFont` / `songwritersNamesFont`)
@@ -4726,10 +4837,22 @@ impl LyricsViewState {
                     + 42.0
                     - self.animator.user_scroll_offset
                     + reveal_slide_dy;
-                if credit_y < col_clip_rect.bottom() + 40.0 && credit_y + 60.0 > col_clip_rect.y {
+                let credit_h = (48.0 * r.lyrics_font_scale()).clamp(40.0, 88.0);
+                if credit_y < fade_rect.bottom() - 0.5 && credit_y + credit_h > fade_rect.y + 0.5 {
+                    let credit_touches_fade = credit_y < fade_rect.y + LYRIC_TOP_FADE_DIP
+                        || credit_y + credit_h > fade_rect.bottom() - LYRIC_BOT_FADE_DIP;
+                    let credit_pushed = if credit_touches_fade {
+                        r.push_vertical_fade_layer_bounds(
+                            fade_rect,
+                            RectF::new(fade_rect.x, credit_y, fade_rect.w, credit_h),
+                            LYRIC_TOP_FADE_DIP,
+                            LYRIC_BOT_FADE_DIP,
+                        )
+                    } else {
+                        false
+                    };
                     let credit_txt = format!("词曲作者：{}", lyr.songwriters.join("、"));
                     let credit_x = right_col.x + if self.center_axis { 0.0 } else { 16.0 };
-                    let credit_h = (48.0 * r.lyrics_font_scale()).clamp(40.0, 88.0);
                     r.draw_lyrics_text(
                         &credit_txt,
                         RectF::new(credit_x, credit_y, vocal_max_w, credit_h),
@@ -4740,6 +4863,9 @@ impl LyricsViewState {
                         false,
                         true,
                     );
+                    if credit_pushed {
+                        r.pop_layer();
+                    }
                 }
             }
         }

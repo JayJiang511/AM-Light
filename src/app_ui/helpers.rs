@@ -1611,7 +1611,7 @@ pub(in crate::app_ui) fn pick_custom_bg_file_dialog() -> Option<PathBuf> {
         };
 
         let mut file_buf = [0u16; 1024];
-        let filter: Vec<u16> = "背景图片、矢量与动态文件 (*.png;*.jpg;*.jpeg;*.bmp;*.webp;*.gif;*.svg;*.mp4;*.webm;*.mov)\0*.png;*.jpg;*.jpeg;*.bmp;*.webp;*.gif;*.svg;*.mp4;*.webm;*.mov\0图片与动图 (*.png;*.jpg;*.jpeg;*.bmp;*.webp;*.gif)\0*.png;*.jpg;*.jpeg;*.bmp;*.webp;*.gif\0矢量 SVG (*.svg)\0*.svg\0视频 (*.mp4;*.webm;*.mov)\0*.mp4;*.webm;*.mov\0所有文件 (*.*)\0*.*\0\0"
+        let filter: Vec<u16> = "背景图片、矢量与动态文件 (*.png;*.jpg;*.jpeg;*.bmp;*.webp;*.gif;*.svg;*.mp4;*.webm;*.mov;*.m4v;*.mkv;*.avi)\0*.png;*.jpg;*.jpeg;*.bmp;*.webp;*.gif;*.svg;*.mp4;*.webm;*.mov;*.m4v;*.mkv;*.avi\0图片与动图 (*.png;*.jpg;*.jpeg;*.bmp;*.webp;*.gif)\0*.png;*.jpg;*.jpeg;*.bmp;*.webp;*.gif\0矢量 SVG (*.svg)\0*.svg\0视频 (*.mp4;*.webm;*.mov;*.m4v;*.mkv;*.avi)\0*.mp4;*.webm;*.mov;*.m4v;*.mkv;*.avi\0所有文件 (*.*)\0*.*\0\0"
             .encode_utf16()
             .collect();
 

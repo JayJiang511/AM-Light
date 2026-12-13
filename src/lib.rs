@@ -3495,7 +3495,7 @@ mod win_app {
                         continue;
                     }
 
-                    let dt = last_frame.elapsed().as_secs_f32().clamp(0.001, 0.05);
+                    let dt = last_frame.elapsed().as_secs_f32().clamp(0.001, 2.0);
                     last_frame = Instant::now();
 
                     let mut pacing = (1u32, 60u32, None::<u64>);
@@ -3633,7 +3633,7 @@ mod win_app {
                         if IsIconic(hwnd).as_bool() || !IsWindowVisible(hwnd).as_bool() {
                             continue;
                         }
-                        let dt = last_frame.elapsed().as_secs_f32().clamp(0.004, 0.05);
+                        let dt = last_frame.elapsed().as_secs_f32().clamp(0.004, 2.0);
                         last_frame = Instant::now();
                         WIN_CTX.with(|cell| {
                             if let Ok(mut borrow) = cell.try_borrow_mut() {

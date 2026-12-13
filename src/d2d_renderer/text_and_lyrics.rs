@@ -1548,58 +1548,94 @@ impl D2DRenderer {
         self.pop_clip();
     }
 
-    /// Pushes an `ID2D1Layer` with a cached smooth vertical alpha-gradient mask (`0 -> 1 -> 1 -> 0`)
-    /// so scrolling lyrics smoothly dissolve into any animated background with zero per-frame brush allocation!
+    /// Pushes an `ID2D1Layer` with a cached smooth cubic vertical alpha-gradient mask
+    /// (`0 -> 1 -> 1 -> 0`) covering the full `rect`.
     pub fn push_vertical_fade_layer(
         &mut self,
         rect: RectF,
         top_fade_dip: f32,
         bot_fade_dip: f32,
     ) -> bool {
-        if rect.w <= 2.0 || rect.h <= 8.0 {
+        self.push_vertical_fade_layer_bounds(rect, rect, top_fade_dip, bot_fade_dip)
+    }
+
+    /// Pushes an `ID2D1Layer` whose vertical smoothstep opacity gradient is anchored to `fade_rect`
+    /// while allocating scratch pixels strictly for `content_bounds ∩ fade_rect`.
+    /// This lets scrolling lyrics dissolve pixel-smoothly to exact zero alpha at both clip edges
+    /// while keeping interior lines at zero `PushLayer` cost and boundary lines to tiny tiles.
+    pub fn push_vertical_fade_layer_bounds(
+        &mut self,
+        fade_rect: RectF,
+        content_bounds: RectF,
+        top_fade_dip: f32,
+        bot_fade_dip: f32,
+    ) -> bool {
+        if fade_rect.w <= 2.0 || fade_rect.h <= 8.0 {
             return false;
         }
+        let cx0 = content_bounds.x.max(fade_rect.x);
+        let cy0 = content_bounds.y.max(fade_rect.y);
+        let cx1 = content_bounds.right().min(fade_rect.right());
+        let cy1 = content_bounds.bottom().min(fade_rect.bottom());
+        if cx1 - cx0 <= 0.5 || cy1 - cy0 <= 0.5 {
+            return false;
+        }
+        let clipped_bounds = RectF::new(cx0, cy0, cx1 - cx0, cy1 - cy0);
+
         let key = (
-            (rect.x * 2.0).round() as i32,
-            (rect.y * 2.0).round() as i32,
-            (rect.w * 2.0).round() as i32,
-            (rect.h * 2.0).round() as i32,
+            (fade_rect.x * 2.0).round() as i32,
+            (fade_rect.y * 2.0).round() as i32,
+            (fade_rect.w * 2.0).round() as i32,
+            (fade_rect.h * 2.0).round() as i32,
             (top_fade_dip * 2.0).round() as i32,
             (bot_fade_dip * 2.0).round() as i32,
         );
         unsafe {
             if self.fade_mask_key != Some(key) || self.fade_mask_brush.is_none() {
-                let t_stop = (top_fade_dip / rect.h).clamp(0.01, 0.35);
-                let b_stop = (1.0 - (bot_fade_dip / rect.h)).clamp(t_stop + 0.1, 0.99);
+                // Reserve a 3 DIP zero-alpha safety apron inside both edges so glyphs, blur skirts,
+                // and glow halos always reach exact alpha = 0 before meeting the hardware clip.
+                let guard = (3.0 / fade_rect.h).clamp(0.0, 0.015);
+                let t_end = (top_fade_dip / fade_rect.h).clamp(guard + 0.02, 0.35);
+                let b_start =
+                    (1.0 - (bot_fade_dip / fade_rect.h)).clamp(t_end + 0.05, 1.0 - guard - 0.02);
+                let b_end = (1.0 - guard).max(b_start + 0.02);
+                let stop = |pos: f32, a: f32| D2D1_GRADIENT_STOP {
+                    position: pos.clamp(0.0, 1.0),
+                    color: D2D1_COLOR_F {
+                        r: 1.0,
+                        g: 1.0,
+                        b: 1.0,
+                        a,
+                    },
+                };
+                let t_span = t_end - guard;
+                let b_span = b_end - b_start;
+                // Cubic smoothstep S(u) = u^2 * (3 - 2u) at u = 0, 0.25, 0.50, 0.75, 1.0
                 let stops = [
-                    D2D1_GRADIENT_STOP {
-                        position: 0.0,
-                        color: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.0 },
-                    },
-                    D2D1_GRADIENT_STOP {
-                        position: t_stop,
-                        color: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 },
-                    },
-                    D2D1_GRADIENT_STOP {
-                        position: b_stop,
-                        color: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 },
-                    },
-                    D2D1_GRADIENT_STOP {
-                        position: 1.0,
-                        color: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.0 },
-                    },
+                    stop(0.0, 0.0),
+                    stop(guard, 0.0),
+                    stop(guard + t_span * 0.25, 0.15625),
+                    stop(guard + t_span * 0.50, 0.5),
+                    stop(guard + t_span * 0.75, 0.84375),
+                    stop(t_end, 1.0),
+                    stop(b_start, 1.0),
+                    stop(b_start + b_span * 0.25, 0.84375),
+                    stop(b_start + b_span * 0.50, 0.5),
+                    stop(b_start + b_span * 0.75, 0.15625),
+                    stop(b_end, 0.0),
+                    stop(1.0, 0.0),
                 ];
                 let Ok(coll) = ID2D1RenderTarget::CreateGradientStopCollection(
                     &self.dc,
                     &stops,
-                    D2D1_GAMMA_2_2,
+                    D2D1_GAMMA_1_0,
                     D2D1_EXTEND_MODE_CLAMP,
                 ) else {
                     return false;
                 };
                 let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                    startPoint: pt2(rect.x, rect.y),
-                    endPoint: pt2(rect.x, rect.bottom()),
+                    startPoint: pt2(fade_rect.x, fade_rect.y),
+                    endPoint: pt2(fade_rect.x, fade_rect.bottom()),
                 };
                 let Ok(mask_brush) = self.dc.CreateLinearGradientBrush(&props, None, &coll) else {
                     return false;
@@ -1612,7 +1648,7 @@ impl D2DRenderer {
                 return false;
             };
             let layer_params = D2D1_LAYER_PARAMETERS1 {
-                contentBounds: to_d2d_rect(rect),
+                contentBounds: to_d2d_rect(clipped_bounds),
                 geometricMask: std::mem::ManuallyDrop::new(None),
                 maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
                 maskTransform: Matrix3x2::identity(),

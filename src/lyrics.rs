@@ -701,9 +701,15 @@ impl Spring1D {
         }
     }
 
-    /// Fluid line-scroll spring (`(1.0, 92.0, 16.0)`, zeta ≈ 0.834 — supple organic cushion settle)
+    /// Maximum physics substep (<= 1/250s) for unconditional stability across 4..240+ Hz.
+    pub const MAX_SUBSTEP_SEC: f32 = 0.004;
+    /// Large frame-stall threshold (`> 250ms`) above which stale pre-stall velocity is damped
+    /// and the spring relaxes analytically with critical damping (zero overshoot/spasm).
+    pub const HITCH_DT_THRESHOLD_SEC: f32 = 0.25;
+
+    /// Fluid line-scroll spring (`(1.0, 92.0, 19.2)`, zeta ≈ 1.00 — strictly monotonic cushion settle)
     pub const fn line_change(initial: f32) -> Self {
-        Self::new(initial, 1.0, 92.0, 16.0)
+        Self::new(initial, 1.0, 92.0, 19.2)
     }
 
     /// `SyncedLyricsViewController.Specs.liftSpringTimingParameters()` -> (1.0, 14.0, 7.0)
@@ -738,19 +744,50 @@ impl Spring1D {
     }
 
     pub fn step(&mut self, dt_sec: f32) {
-        let dt_total = dt_sec.clamp(0.0, 0.08);
+        if !self.target.is_finite() {
+            self.target = 0.0;
+        }
+        if !self.value.is_finite() || !self.velocity.is_finite() {
+            self.snap(self.target);
+            return;
+        }
+        if !dt_sec.is_finite() || dt_sec <= 0.0 {
+            return;
+        }
         if (self.value - self.target).abs() < 1e-4 && self.velocity.abs() < 1e-3 {
             self.value = self.target;
             self.velocity = 0.0;
             return;
         }
-        // Sub-step at <= 4ms for unconditional stability even on stiff highlight springs (k=322)
-        let steps = ((dt_total / 0.004).ceil() as usize).clamp(1, 20);
-        let h = dt_total / (steps as f32);
+
         let inv_m = 1.0 / self.mass.max(0.05);
+        let omega = (self.stiffness.max(1.0) * inv_m).sqrt();
+
+        // Large frame stall / hitch (`dt > 0.25s`, e.g. 300ms-2000ms GC/IO/GPU stutter):
+        // Kill stale pre-stall momentum and relax via exact analytical critically-damped decay
+        // so the spring converges monotonically toward `target` with zero overshoot or whip-back!
+        if dt_sec > Self::HITCH_DT_THRESHOLD_SEC {
+            let t = dt_sec.min(2.0);
+            let e = self.value - self.target;
+            let exp_term = (-omega * t).exp();
+            let decay = (1.0 + omega * t) * exp_term;
+            self.value = self.target + e * decay;
+            self.velocity = (-omega * omega * e * t * exp_term).clamp(-20_000.0, 20_000.0);
+            if (self.value - self.target).abs() < 1e-4 && self.velocity.abs() < 1e-3 {
+                self.value = self.target;
+                self.velocity = 0.0;
+            }
+            return;
+        }
+
+        // Fixed sub-stepping covering 4..240+ FPS (including 15-25 FPS low-end hardware without
+        // slow-motion truncation or semi-implicit Euler divergence even for k=420 springs!).
+        let max_h = (0.25 / omega.max(1.0)).min(Self::MAX_SUBSTEP_SEC);
+        let steps = ((dt_sec / max_h).ceil() as usize).clamp(1, 128);
+        let h = dt_sec / (steps as f32);
         for _ in 0..steps {
             let force = -self.stiffness * (self.value - self.target) - self.damping * self.velocity;
-            self.velocity += force * inv_m * h;
+            self.velocity = (self.velocity + force * inv_m * h).clamp(-20_000.0, 20_000.0);
             self.value += self.velocity * h;
         }
         if (self.value - self.target).abs() < 1e-4 && self.velocity.abs() < 1e-3 {
@@ -1179,6 +1216,13 @@ impl LyricsAnimator {
             self.last_playhead_sec = playhead_sec;
         }
 
+        let dt_clean = if dt_sec.is_finite() {
+            dt_sec.clamp(0.0, 2.0)
+        } else {
+            1.0 / 60.0
+        };
+        let is_hitch = dt_clean > Spring1D::HITCH_DT_THRESHOLD_SEC;
+
         // Smooth 2nd-order critically-damped manual scroll + auto-return to synced anchor
         if let Some(until) = self.user_scroll_until {
             if Instant::now() >= until {
@@ -1189,17 +1233,19 @@ impl LyricsAnimator {
             self.user_scroll_target = 0.0;
         }
         {
-            let dt_s = dt_sec.clamp(0.001, 0.05);
-            let sub = ((dt_s / 0.004).ceil() as usize).clamp(1, 16);
-            let h = dt_s / (sub as f32);
             let k = if self.user_scroll_until.is_some() { 320.0f32 } else { 90.0f32 };
             let c = if self.user_scroll_until.is_some() { 35.8f32 } else { 19.2f32 };
-            for _ in 0..sub {
-                let err = self.user_scroll_offset - self.user_scroll_target;
-                let acc = -k * err - c * self.user_scroll_vel;
-                self.user_scroll_vel += acc * h;
-                self.user_scroll_offset += self.user_scroll_vel * h;
-            }
+            let mut scroll_sp = Spring1D {
+                value: self.user_scroll_offset,
+                velocity: self.user_scroll_vel,
+                target: self.user_scroll_target,
+                mass: 1.0,
+                stiffness: k,
+                damping: c,
+            };
+            scroll_sp.step(dt_clean);
+            self.user_scroll_offset = scroll_sp.value;
+            self.user_scroll_vel = scroll_sp.velocity;
             if (self.user_scroll_offset - self.user_scroll_target).abs() < 0.08
                 && self.user_scroll_vel.abs() < 0.25
             {
@@ -1302,7 +1348,7 @@ impl LyricsAnimator {
         } else {
             0.0
         };
-        self.interlude_height_spring.step(dt_sec);
+        self.interlude_height_spring.step(dt_clean);
 
         // 2. Find up to `Specs.maxSelectedLines = 2` active lines (extending across attached `x-bg`
         //    background vocals so a trailing secondary vocal never blurs out when main finishes!):
@@ -1419,7 +1465,14 @@ impl LyricsAnimator {
         };
 
         let scroll_ref_idx = anchor_idx;
-        let line_changed = self.layout_initialized && self.last_anchor_idx != anchor_idx;
+        let prev_anchor_idx = self.last_anchor_idx;
+        let line_changed = self.layout_initialized && prev_anchor_idx != anchor_idx;
+        let anchor_jump = if self.layout_initialized {
+            anchor_idx.abs_diff(prev_anchor_idx)
+        } else {
+            0
+        };
+        let flush_stagger = is_hitch || anchor_jump >= 2;
         self.primary_active_idx = active_1;
         self.secondary_active_idx = active_2;
         self.last_anchor_idx = anchor_idx;
@@ -1455,9 +1508,23 @@ impl LyricsAnimator {
                 st.y_spring.snap(desired_y);
                 st.pending_target_y = desired_y;
                 st.stagger_delay_rem = 0.0;
+            } else if flush_stagger {
+                // After a large frame stall (`>250ms`) or multi-line jump (`>=2` lines), flush
+                // all cascade delays immediately so every line converges smoothly in lockstep
+                // instead of freezing at stale pre-stall positions and colliding/whipping!
+                st.pending_target_y = desired_y;
+                st.stagger_delay_rem = 0.0;
+                st.y_spring.target = desired_y;
             } else if (st.pending_target_y - desired_y).abs() > 0.5 {
+                let prev_pending = st.pending_target_y;
                 st.pending_target_y = desired_y;
                 if line_changed && self.user_scroll_until.is_none() && active_1.is_some() {
+                    // If a prior stagger delay had not finished yet (e.g. rapid consecutive lines
+                    // on slow 18 FPS hardware), commit the prior pending target first so a line
+                    // is never starved at a 2-lines-ago coordinate.
+                    if st.stagger_delay_rem > 0.0 {
+                        st.y_spring.target = prev_pending;
+                    }
                     // Bidirectional cascade wave stagger: lines from anchor downward stagger by 50ms each,
                     // while recently passed lines above anchor follow with a subtle 24ms ripple so the
                     // whole lyric column breathes organically instead of moving as a rigid top slab.
@@ -1472,7 +1539,7 @@ impl LyricsAnimator {
             }
 
             if st.stagger_delay_rem > 0.0 {
-                st.stagger_delay_rem = (st.stagger_delay_rem - dt_sec).max(0.0);
+                st.stagger_delay_rem = (st.stagger_delay_rem - dt_clean).max(0.0);
                 if st.stagger_delay_rem <= 0.0 {
                     st.y_spring.target = st.pending_target_y;
                 }
@@ -1507,11 +1574,11 @@ impl LyricsAnimator {
                 st.blur_spring.target = target_sigma;
             }
 
-            st.y_spring.step(dt_sec);
-            st.scale_spring.step(dt_sec);
-            st.press_spring.step(dt_sec);
-            st.active_blend.step(dt_sec);
-            st.blur_spring.step(dt_sec);
+            st.y_spring.step(dt_clean);
+            st.scale_spring.step(dt_clean);
+            st.press_spring.step(dt_clean);
+            st.active_blend.step(dt_clean);
+            st.blur_spring.step(dt_clean);
 
             // Unified +0.10s word time (`synced_playhead + 0.10`, identical to sweep!) with per-line `<0.50s` monotonic clamp
             let t_word = if is_sel {
@@ -1529,7 +1596,11 @@ impl LyricsAnimator {
             // Step per-syllable & per-unit lift springs ONLY for active lines OR recently-active lines
             // settling back to 0.0 (skips 98%+ of idle offscreen lines in O(1)!).
             if is_sel || st.has_active_lifts {
-                let lift_dt = if is_sel { dt_sec } else { (dt_sec * 2.5).min(0.05) };
+                let lift_dt = if is_sel || is_hitch {
+                    dt_clean
+                } else {
+                    (dt_clean * 2.5).min(0.25)
+                };
                 let mut any_lift_active =
                     is_sel && (line.has_word_sync || !line.bg_syllables.is_empty());
 

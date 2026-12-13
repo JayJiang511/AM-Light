@@ -3480,6 +3480,7 @@ pub mod win_engine {
 
     struct CustomBgVideoPlayer {
         stop_flag: Arc<AtomicBool>,
+        worker_done: Arc<AtomicBool>,
         shared: Arc<Mutex<VideoFrameShared>>,
         worker: Option<std::thread::JoinHandle<()>>,
         gpu_bmp: Option<(ID2D1Bitmap1, u32, u32)>,
@@ -3500,14 +3501,15 @@ pub mod win_engine {
     const MFSTARTUP_NOSOCKET: u32 = 0x1;
     const MF_SOURCE_READER_FIRST_VIDEO_STREAM: u32 = 0xFFFF_FFFC;
     const MF_SOURCE_READERF_ENDOFSTREAM: u32 = 0x0000_0002;
-    const MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING: GUID =
-        GUID::from_u128(0xfb394f3d_ccf1_42ee_bbb3_32b07ca6efc7);
-    const MF_MT_MAJOR_TYPE: GUID = GUID::from_u128(0x48eba18e_f8c9_4687_bf11_0a74c9f96a8f);
-    const MF_MT_SUBTYPE: GUID = GUID::from_u128(0xf7e34c9a_42e8_4714_b74b_cb29d72c35e5);
-    const MF_MT_FRAME_SIZE: GUID = GUID::from_u128(0x1652c33d_d6b2_4012_b834_72030849a37d);
-    const MF_MT_DEFAULT_STRIDE: GUID = GUID::from_u128(0x644b4e48_1e02_4516_b0eb_c01ca9d49ac6);
-    const MF_MEDIA_TYPE_VIDEO: GUID = GUID::from_u128(0x73646976_0000_0010_8000_00aa00389b71);
-    const MF_VIDEO_FORMAT_RGB32: GUID = GUID::from_u128(0x00000016_0000_0010_8000_00aa00389b71);
+    const MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED: u32 = 0x0000_0010;
+    const IID_IMF2DBUFFER: GUID = GUID::from_u128(0x7dc9d5f9_9ed9_44ec_9bbf_0600bb589fbb);
+    // GUIDs come from the SDK bindings (data only, no link-time dependency on mfplat.dll).
+    use windows::Win32::Media::MediaFoundation::{
+        MFMediaType_Video as MF_MEDIA_TYPE_VIDEO, MFVideoFormat_NV12 as MF_VIDEO_FORMAT_NV12,
+        MFVideoFormat_RGB32 as MF_VIDEO_FORMAT_RGB32, MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_RATE,
+        MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE,
+        MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING,
+    };
 
     #[repr(C)]
     struct PropVariantI8 {
@@ -3519,7 +3521,7 @@ pub mod win_engine {
 
     #[repr(C)]
     struct UnknownVtbl {
-        _qi: *const c_void,
+        qi: unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> HRESULT,
         _add_ref: *const c_void,
         release: unsafe extern "system" fn(*mut c_void) -> u32,
     }
@@ -3592,6 +3594,14 @@ pub mod win_engine {
             *mut i64,
             *mut *mut c_void,
         ) -> HRESULT,
+        flush: unsafe extern "system" fn(*mut c_void, u32) -> HRESULT,
+    }
+
+    #[repr(C)]
+    struct Buf2dVtbl {
+        _unk: [usize; 3],
+        lock2d: unsafe extern "system" fn(*mut c_void, *mut *mut u8, *mut i32) -> HRESULT,
+        unlock2d: unsafe extern "system" fn(*mut c_void) -> HRESULT,
     }
 
     #[repr(C)]
@@ -3631,8 +3641,138 @@ pub mod win_engine {
         *mut *mut c_void,
     ) -> HRESULT;
 
+    /// Copies strided top-down (`pitch > 0`) or bottom-up (`pitch < 0`) `MFVideoFormat_RGB32`
+    /// (`X8R8G8B8`) into tightly-packed opaque BGRA (`alpha = 255`) scaled to `(dw, dh)`.
+    /// Forcing `alpha = 255` is mandatory because `D2D1_ALPHA_MODE_PREMULTIPLIED` treats the
+    /// undefined/zero X byte of RGB32 as 100% transparent.
+    pub(crate) unsafe fn copy_rgb32_scan0_to_bgra_opaque(
+        scan0: *const u8,
+        pitch: isize,
+        vw: u32,
+        vh: u32,
+        dst: &mut [u8],
+        dw: u32,
+        dh: u32,
+    ) {
+        if scan0.is_null() || vw < 2 || vh < 2 || dw < 2 || dh < 2 {
+            return;
+        }
+        let need = (dw as usize) * (dh as usize) * 4;
+        if dst.len() < need {
+            return;
+        }
+        for dy in 0..dh {
+            let sy = ((dy as u64 * vh as u64) / dh as u64).min(vh as u64 - 1) as isize;
+            let row_ptr = scan0.offset(sy * pitch);
+            for dx in 0..dw {
+                let sx = ((dx as u64 * vw as u64) / dw as u64).min(vw as u64 - 1) as usize;
+                let si = sx * 4;
+                let di = ((dy * dw + dx) * 4) as usize;
+                dst[di] = *row_ptr.add(si);
+                dst[di + 1] = *row_ptr.add(si + 1);
+                dst[di + 2] = *row_ptr.add(si + 2);
+                dst[di + 3] = 255;
+            }
+        }
+    }
+
+    /// Converts an NV12 frame (`Y` plane + interleaved `UV` plane at half resolution, BT.709
+    /// studio range) into tightly-packed opaque BGRA (`alpha = 255`) scaled to `(dw, dh)`.
+    pub(crate) fn convert_nv12_to_bgra_opaque(
+        src: &[u8],
+        y_stride: usize,
+        vw: u32,
+        vh: u32,
+        dst: &mut [u8],
+        dw: u32,
+        dh: u32,
+    ) -> bool {
+        if vw < 2 || vh < 2 || dw < 2 || dh < 2 || y_stride < vw as usize {
+            return false;
+        }
+        let uv_off = y_stride.saturating_mul(vh as usize);
+        let uv_rows = (vh as usize + 1) / 2;
+        if src.len() < uv_off.saturating_add(y_stride.saturating_mul(uv_rows)) {
+            return false;
+        }
+        if dst.len() < (dw as usize) * (dh as usize) * 4 {
+            return false;
+        }
+        for dy in 0..dh {
+            let sy = ((dy as u64 * vh as u64) / dh as u64).min(vh as u64 - 1) as usize;
+            let y_row = sy * y_stride;
+            let uv_row = uv_off + (sy / 2) * y_stride;
+            for dx in 0..dw {
+                let sx = ((dx as u64 * vw as u64) / dw as u64).min(vw as u64 - 1) as usize;
+                let yv = src[y_row + sx] as i32;
+                let uv_i = uv_row + (sx & !1);
+                let u = src[uv_i] as i32 - 128;
+                let v = src[uv_i + 1] as i32 - 128;
+                let c = (yv - 16).max(0);
+                // BT.709 integer fixed-point (scaled by 256)
+                let r = ((298 * c + 459 * v + 128) >> 8).clamp(0, 255) as u8;
+                let g = ((298 * c - 55 * u - 136 * v + 128) >> 8).clamp(0, 255) as u8;
+                let b = ((298 * c + 541 * u + 128) >> 8).clamp(0, 255) as u8;
+                let di = ((dy * dw + dx) * 4) as usize;
+                dst[di] = b;
+                dst[di + 1] = g;
+                dst[di + 2] = r;
+                dst[di + 3] = 255;
+            }
+        }
+        true
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum VideoOutputFormat {
+        Rgb32,
+        Nv12,
+    }
+
+    unsafe fn query_reader_video_geom(
+        reader: &RawCom,
+        fmt: VideoOutputFormat,
+    ) -> (u32, u32, i32, Duration) {
+        let mut cur_mt_raw: *mut c_void = std::ptr::null_mut();
+        let _ = (reader.vtbl::<ReaderVtbl>().get_current_mt)(
+            reader.0,
+            MF_SOURCE_READER_FIRST_VIDEO_STREAM,
+            &mut cur_mt_raw,
+        );
+        let (mut vw, mut vh, mut raw_stride) = (0u32, 0u32, 0i32);
+        let mut frame_interval = Duration::from_millis(33);
+        if let Some(cmt) = RawCom::new(cur_mt_raw) {
+            let mut fsz = 0u64;
+            if (cmt.vtbl::<AttrVtbl>().get_uint64)(cmt.0, &MF_MT_FRAME_SIZE, &mut fsz).is_ok() {
+                vw = (fsz >> 32) as u32;
+                vh = (fsz & 0xFFFF_FFFF) as u32;
+            }
+            let mut st = 0u32;
+            if (cmt.vtbl::<AttrVtbl>().get_uint32)(cmt.0, &MF_MT_DEFAULT_STRIDE, &mut st).is_ok() {
+                raw_stride = st as i32;
+            }
+            let mut fr = 0u64;
+            if (cmt.vtbl::<AttrVtbl>().get_uint64)(cmt.0, &MF_MT_FRAME_RATE, &mut fr).is_ok() {
+                let num = (fr >> 32) as u32;
+                let den = (fr & 0xFFFF_FFFF) as u32;
+                if num > 0 && den > 0 {
+                    let fps = (num as f64 / den as f64).clamp(15.0, 60.0);
+                    frame_interval = Duration::from_secs_f64(1.0 / fps);
+                }
+            }
+        }
+        if raw_stride == 0 && vw >= 2 {
+            raw_stride = match fmt {
+                VideoOutputFormat::Rgb32 => (vw * 4) as i32,
+                VideoOutputFormat::Nv12 => vw as i32,
+            };
+        }
+        (vw, vh, raw_stride, frame_interval)
+    }
+
     fn spawn_video_worker(path: String) -> CustomBgVideoPlayer {
         let stop_flag = Arc::new(AtomicBool::new(false));
+        let worker_done = Arc::new(AtomicBool::new(false));
         let shared = Arc::new(Mutex::new(VideoFrameShared {
             width: 0,
             height: 0,
@@ -3640,11 +3780,20 @@ pub mod win_engine {
             seq: 0,
         }));
         let stop_c = stop_flag.clone();
+        let done_c = worker_done.clone();
         let shared_c = shared.clone();
 
         let worker = std::thread::Builder::new()
             .name("am-custom-bg-video".to_string())
             .spawn(move || {
+                struct DoneGuard(Arc<AtomicBool>);
+                impl Drop for DoneGuard {
+                    fn drop(&mut self) {
+                        self.0.store(true, Ordering::Release);
+                    }
+                }
+                let _done_guard = DoneGuard(done_c);
+
                 unsafe {
                     let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
                     let Ok(mfplat) = LoadLibraryW(w!("mfplat.dll")) else {
@@ -3696,9 +3845,12 @@ pub mod win_engine {
                         let hr = mf_create_rdr(wide.as_ptr(), attrs.0, &mut rdr_raw);
                         if hr.is_ok() {
                             if let Some(reader) = RawCom::new(rdr_raw) {
-                                let mut mt_raw: *mut c_void = std::ptr::null_mut();
-                                let _ = mf_create_mt(&mut mt_raw);
-                                if let Some(mt) = RawCom::new(mt_raw) {
+                                let try_set_fmt = |subtype: &GUID| -> bool {
+                                    let mut mt_raw: *mut c_void = std::ptr::null_mut();
+                                    let _ = mf_create_mt(&mut mt_raw);
+                                    let Some(mt) = RawCom::new(mt_raw) else {
+                                        return false;
+                                    };
                                     let _ = (mt.vtbl::<AttrVtbl>().set_guid)(
                                         mt.0,
                                         &MF_MT_MAJOR_TYPE,
@@ -3707,101 +3859,174 @@ pub mod win_engine {
                                     let _ = (mt.vtbl::<AttrVtbl>().set_guid)(
                                         mt.0,
                                         &MF_MT_SUBTYPE,
-                                        &MF_VIDEO_FORMAT_RGB32,
+                                        subtype,
                                     );
-                                    let ok = (reader.vtbl::<ReaderVtbl>().set_current_mt)(
+                                    (reader.vtbl::<ReaderVtbl>().set_current_mt)(
                                         reader.0,
                                         MF_SOURCE_READER_FIRST_VIDEO_STREAM,
                                         std::ptr::null(),
                                         mt.0,
                                     )
-                                    .is_ok();
-                                    if ok {
-                                        let mut cur_mt_raw: *mut c_void = std::ptr::null_mut();
-                                        let _ = (reader.vtbl::<ReaderVtbl>().get_current_mt)(
+                                    .is_ok()
+                                };
+
+                                let out_fmt = if try_set_fmt(&MF_VIDEO_FORMAT_RGB32) {
+                                    Some(VideoOutputFormat::Rgb32)
+                                } else if try_set_fmt(&MF_VIDEO_FORMAT_NV12) {
+                                    Some(VideoOutputFormat::Nv12)
+                                } else {
+                                    None
+                                };
+
+                                if let Some(fmt) = out_fmt {
+                                    let (mut vw, mut vh, mut raw_stride, mut frame_interval) =
+                                        query_reader_video_geom(&reader, fmt);
+                                    let compute_out = |w: u32, h: u32| -> (u32, u32) {
+                                        let scale =
+                                            (MAX_VIDEO_DIM as f32 / w.max(h).max(1) as f32).min(1.0);
+                                        (
+                                            ((w as f32 * scale).round() as u32).max(2),
+                                            ((h as f32 * scale).round() as u32).max(2),
+                                        )
+                                    };
+                                    let (mut dw, mut dh) = if vw >= 2 && vh >= 2 {
+                                        compute_out(vw, vh)
+                                    } else {
+                                        (0, 0)
+                                    };
+                                    let mut scratch = vec![0u8; (dw * dh * 4) as usize];
+                                    let mut seq = 0u64;
+                                    let mut eofs_since_frame = 0u32;
+
+                                    while !stop_c.load(Ordering::Acquire) {
+                                        let t0 = Instant::now();
+                                        let mut stream_idx = 0u32;
+                                        let mut flags = 0u32;
+                                        let mut ts = 0i64;
+                                        let mut smp_raw: *mut c_void = std::ptr::null_mut();
+                                        let hr = (reader.vtbl::<ReaderVtbl>().read_sample)(
                                             reader.0,
                                             MF_SOURCE_READER_FIRST_VIDEO_STREAM,
-                                            &mut cur_mt_raw,
+                                            0,
+                                            &mut stream_idx,
+                                            &mut flags,
+                                            &mut ts,
+                                            &mut smp_raw,
                                         );
-                                        let (mut vw, mut vh, mut raw_stride) = (0u32, 0u32, 0i32);
-                                        if let Some(cmt) = RawCom::new(cur_mt_raw) {
-                                            let mut fsz = 0u64;
-                                            if (cmt.vtbl::<AttrVtbl>().get_uint64)(
-                                                cmt.0,
-                                                &MF_MT_FRAME_SIZE,
-                                                &mut fsz,
-                                            )
-                                            .is_ok()
-                                            {
-                                                vw = (fsz >> 32) as u32;
-                                                vh = (fsz & 0xFFFF_FFFF) as u32;
-                                            }
-                                            let mut st = 0u32;
-                                            if (cmt.vtbl::<AttrVtbl>().get_uint32)(
-                                                cmt.0,
-                                                &MF_MT_DEFAULT_STRIDE,
-                                                &mut st,
-                                            )
-                                            .is_ok()
-                                            {
-                                                raw_stride = st as i32;
+                                        if hr.is_err() {
+                                            break;
+                                        }
+                                        if (flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED) != 0
+                                        {
+                                            let (nw, nh, nstride, nint) =
+                                                query_reader_video_geom(&reader, fmt);
+                                            if nw >= 2 && nh >= 2 {
+                                                vw = nw;
+                                                vh = nh;
+                                                raw_stride = nstride;
+                                                frame_interval = nint;
+                                                let (ndw, ndh) = compute_out(vw, vh);
+                                                if ndw != dw || ndh != dh {
+                                                    dw = ndw;
+                                                    dh = ndh;
+                                                    scratch.resize((dw * dh * 4) as usize, 0);
+                                                }
                                             }
                                         }
-                                        if vw >= 2 && vh >= 2 {
-                                            let scale = (MAX_VIDEO_DIM as f32
-                                                / vw.max(vh) as f32)
-                                                .min(1.0);
-                                            let dw = ((vw as f32 * scale).round() as u32).max(2);
-                                            let dh = ((vh as f32 * scale).round() as u32).max(2);
-                                            let mut scratch = vec![0u8; (dw * dh * 4) as usize];
-                                            let mut seq = 0u64;
-                                            while !stop_c.load(Ordering::Acquire) {
-                                                let t0 = Instant::now();
-                                                let mut stream_idx = 0u32;
-                                                let mut flags = 0u32;
-                                                let mut ts = 0i64;
-                                                let mut smp_raw: *mut c_void = std::ptr::null_mut();
-                                                let hr = (reader.vtbl::<ReaderVtbl>().read_sample)(
+                                        if (flags & MF_SOURCE_READERF_ENDOFSTREAM) != 0 {
+                                            eofs_since_frame += 1;
+                                            if eofs_since_frame >= 2 {
+                                                // Unseekable or empty stream -> exit instead of spinning 100% CPU
+                                                break;
+                                            }
+                                            let pv = PropVariantI8 {
+                                                vt: 20, // VT_I8
+                                                _res: [0; 3],
+                                                val: 0,
+                                                _pad: 0,
+                                            };
+                                            let zero_guid = GUID::zeroed();
+                                            let hr_pos =
+                                                (reader.vtbl::<ReaderVtbl>().set_current_pos)(
                                                     reader.0,
-                                                    MF_SOURCE_READER_FIRST_VIDEO_STREAM,
-                                                    0,
-                                                    &mut stream_idx,
-                                                    &mut flags,
-                                                    &mut ts,
-                                                    &mut smp_raw,
+                                                    &zero_guid,
+                                                    &pv,
                                                 );
-                                                if hr.is_err() {
-                                                    break;
-                                                }
-                                                if (flags & MF_SOURCE_READERF_ENDOFSTREAM) != 0 {
-                                                    let pv = PropVariantI8 {
-                                                        vt: 20, // VT_I8
-                                                        _res: [0; 3],
-                                                        val: 0,
-                                                        _pad: 0,
-                                                    };
-                                                    let zero_guid = GUID::zeroed();
-                                                    let _ = (reader
-                                                        .vtbl::<ReaderVtbl>()
-                                                        .set_current_pos)(
-                                                        reader.0,
-                                                        &zero_guid,
-                                                        &pv,
-                                                    );
-                                                    continue;
-                                                }
-                                                if let Some(smp) = RawCom::new(smp_raw) {
-                                                    let mut buf_raw: *mut c_void =
-                                                        std::ptr::null_mut();
-                                                    if (smp
-                                                        .vtbl::<SampleVtbl>()
-                                                        .convert_to_contiguous)(
-                                                        smp.0,
-                                                        &mut buf_raw,
-                                                    )
-                                                    .is_ok()
-                                                    {
-                                                        if let Some(mbuf) = RawCom::new(buf_raw) {
+                                            let _ = (reader.vtbl::<ReaderVtbl>().flush)(
+                                                reader.0,
+                                                MF_SOURCE_READER_FIRST_VIDEO_STREAM,
+                                            );
+                                            if hr_pos.is_err() {
+                                                break;
+                                            }
+                                            continue;
+                                        }
+
+                                        let mut produced_frame = false;
+                                        if vw >= 2 && vh >= 2 && dw >= 2 && dh >= 2 {
+                                            if let Some(smp) = RawCom::new(smp_raw) {
+                                                let mut buf_raw: *mut c_void = std::ptr::null_mut();
+                                                if (smp
+                                                    .vtbl::<SampleVtbl>()
+                                                    .convert_to_contiguous)(
+                                                    smp.0,
+                                                    &mut buf_raw,
+                                                )
+                                                .is_ok()
+                                                {
+                                                    if let Some(mbuf) = RawCom::new(buf_raw) {
+                                                        // Prefer IMF2DBuffer::Lock2D for exact scanline0 & signed pitch on RGB32
+                                                        if fmt == VideoOutputFormat::Rgb32 {
+                                                            let mut b2d_raw: *mut c_void =
+                                                                std::ptr::null_mut();
+                                                            if (mbuf.vtbl::<UnknownVtbl>().qi)(
+                                                                mbuf.0,
+                                                                &IID_IMF2DBUFFER,
+                                                                &mut b2d_raw,
+                                                            )
+                                                            .is_ok()
+                                                            {
+                                                                if let Some(b2d) =
+                                                                    RawCom::new(b2d_raw)
+                                                                {
+                                                                    let mut scan0: *mut u8 =
+                                                                        std::ptr::null_mut();
+                                                                    let mut pitch: i32 = 0;
+                                                                    if (b2d
+                                                                        .vtbl::<Buf2dVtbl>()
+                                                                        .lock2d)(
+                                                                        b2d.0,
+                                                                        &mut scan0,
+                                                                        &mut pitch,
+                                                                    )
+                                                                    .is_ok()
+                                                                    {
+                                                                        if !scan0.is_null()
+                                                                            && pitch.unsigned_abs()
+                                                                                >= vw * 4
+                                                                        {
+                                                                            copy_rgb32_scan0_to_bgra_opaque(
+                                                                                scan0,
+                                                                                pitch as isize,
+                                                                                vw,
+                                                                                vh,
+                                                                                &mut scratch,
+                                                                                dw,
+                                                                                dh,
+                                                                            );
+                                                                            produced_frame = true;
+                                                                        }
+                                                                        let _ = (b2d
+                                                                            .vtbl::<Buf2dVtbl>()
+                                                                            .unlock2d)(
+                                                                            b2d.0
+                                                                        );
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+
+                                                        if !produced_frame {
                                                             let mut ptr: *mut u8 =
                                                                 std::ptr::null_mut();
                                                             let mut cur_len = 0u32;
@@ -3814,52 +4039,84 @@ pub mod win_engine {
                                                             .is_ok()
                                                                 && !ptr.is_null()
                                                             {
-                                                                let abs_stride =
-                                                                    if raw_stride == 0 {
-                                                                        (vw * 4) as usize
-                                                                    } else {
-                                                                        raw_stride.unsigned_abs()
-                                                                            as usize
-                                                                    };
-                                                                let bottom_up = raw_stride < 0;
                                                                 let src_slice =
                                                                     std::slice::from_raw_parts(
                                                                         ptr,
                                                                         cur_len as usize,
                                                                     );
-                                                                for dy in 0..dh {
-                                                                    let sy = ((dy as u64 * vh as u64)
-                                                                        / dh as u64)
-                                                                        .min(vh as u64 - 1)
-                                                                        as usize;
-                                                                    let row_idx = if bottom_up {
-                                                                        (vh as usize - 1) - sy
-                                                                    } else {
-                                                                        sy
-                                                                    };
-                                                                    let row_off =
-                                                                        row_idx * abs_stride;
-                                                                    if row_off + (vw as usize) * 4
-                                                                        > src_slice.len()
-                                                                    {
-                                                                        continue;
+                                                                match fmt {
+                                                                    VideoOutputFormat::Rgb32 => {
+                                                                        let abs_stride =
+                                                                            if raw_stride == 0 {
+                                                                                (vw * 4) as usize
+                                                                            } else {
+                                                                                (raw_stride
+                                                                                    .unsigned_abs()
+                                                                                    as usize)
+                                                                                    .max(
+                                                                                        (vw * 4)
+                                                                                            as usize,
+                                                                                    )
+                                                                            };
+                                                                        let need = (vh as usize)
+                                                                            .saturating_mul(
+                                                                                abs_stride,
+                                                                            );
+                                                                        if need <= src_slice.len() {
+                                                                            let (scan0, pitch) =
+                                                                                if raw_stride < 0 {
+                                                                                    (
+                                                                                        ptr.add(
+                                                                                            (vh as usize
+                                                                                                - 1)
+                                                                                                * abs_stride,
+                                                                                        )
+                                                                                            as *const u8,
+                                                                                        -(abs_stride
+                                                                                            as isize),
+                                                                                    )
+                                                                                } else {
+                                                                                    (
+                                                                                        ptr
+                                                                                            as *const u8,
+                                                                                        abs_stride
+                                                                                            as isize,
+                                                                                    )
+                                                                                };
+                                                                            copy_rgb32_scan0_to_bgra_opaque(
+                                                                                scan0,
+                                                                                pitch,
+                                                                                vw,
+                                                                                vh,
+                                                                                &mut scratch,
+                                                                                dw,
+                                                                                dh,
+                                                                            );
+                                                                            produced_frame = true;
+                                                                        }
                                                                     }
-                                                                    for dx in 0..dw {
-                                                                        let sx = ((dx as u64
-                                                                            * vw as u64)
-                                                                            / dw as u64)
-                                                                            .min(vw as u64 - 1)
-                                                                            as usize;
-                                                                        let si = row_off + sx * 4;
-                                                                        let di = ((dy * dw + dx)
-                                                                            * 4)
-                                                                            as usize;
-                                                                        scratch[di] = src_slice[si];
-                                                                        scratch[di + 1] =
-                                                                            src_slice[si + 1];
-                                                                        scratch[di + 2] =
-                                                                            src_slice[si + 2];
-                                                                        scratch[di + 3] = 255;
+                                                                    VideoOutputFormat::Nv12 => {
+                                                                        let y_stride =
+                                                                            if raw_stride == 0 {
+                                                                                vw as usize
+                                                                            } else {
+                                                                                (raw_stride
+                                                                                    .unsigned_abs()
+                                                                                    as usize)
+                                                                                    .max(
+                                                                                        vw as usize,
+                                                                                    )
+                                                                            };
+                                                                        produced_frame =
+                                                                            convert_nv12_to_bgra_opaque(
+                                                                                src_slice,
+                                                                                y_stride,
+                                                                                vw,
+                                                                                vh,
+                                                                                &mut scratch,
+                                                                                dw,
+                                                                                dh,
+                                                                            );
                                                                     }
                                                                 }
                                                                 let _ = (mbuf
@@ -3867,36 +4124,37 @@ pub mod win_engine {
                                                                     .unlock)(
                                                                     mbuf.0
                                                                 );
-                                                                seq = seq.wrapping_add(1);
-                                                                if let Ok(mut guard) =
-                                                                    shared_c.lock()
-                                                                {
-                                                                    guard.width = dw;
-                                                                    guard.height = dh;
-                                                                    if guard.bgra.len()
-                                                                        != scratch.len()
-                                                                    {
-                                                                        guard.bgra.resize(
-                                                                            scratch.len(),
-                                                                            0,
-                                                                        );
-                                                                    }
-                                                                    guard
-                                                                        .bgra
-                                                                        .copy_from_slice(&scratch);
-                                                                    guard.seq = seq;
-                                                                }
                                                             }
                                                         }
                                                     }
                                                 }
-                                                let spent = t0.elapsed();
-                                                if spent < Duration::from_millis(33) {
-                                                    std::thread::sleep(
-                                                        Duration::from_millis(33) - spent,
-                                                    );
-                                                }
                                             }
+                                        } else {
+                                            // Drop unused raw COM sample if geometry wasn't ready yet
+                                            let _ = RawCom::new(smp_raw);
+                                        }
+
+                                        if produced_frame {
+                                            eofs_since_frame = 0;
+                                            seq = seq.wrapping_add(1);
+                                            if let Ok(mut guard) = shared_c.lock() {
+                                                guard.width = dw;
+                                                guard.height = dh;
+                                                if guard.bgra.len() != scratch.len() {
+                                                    guard.bgra.resize(scratch.len(), 0);
+                                                }
+                                                guard.bgra.copy_from_slice(&scratch);
+                                                guard.seq = seq;
+                                            }
+                                            let spent = t0.elapsed();
+                                            if spent < frame_interval {
+                                                std::thread::sleep(frame_interval - spent);
+                                            }
+                                        } else if (flags
+                                            & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED)
+                                            == 0
+                                        {
+                                            std::thread::sleep(Duration::from_millis(8));
                                         }
                                     }
                                 }
@@ -3914,6 +4172,7 @@ pub mod win_engine {
 
         CustomBgVideoPlayer {
             stop_flag,
+            worker_done,
             shared,
             worker,
             gpu_bmp: None,
@@ -4070,7 +4329,7 @@ pub mod win_engine {
         }
 
         pub fn has_active_animation(&self, cfg: &CustomBgConfig, reduce_motion: bool) -> bool {
-            if reduce_motion || cfg.mode != CustomBgMode::CustomMedia {
+            if cfg.mode != CustomBgMode::CustomMedia {
                 return false;
             }
             let path = cfg.media_path.trim();
@@ -4078,16 +4337,33 @@ pub mod win_engine {
                 return false;
             }
             if self.loaded_path == path {
-                self.media_kind.is_animated()
+                match &self.media {
+                    LoadedMedia::Video(vp) => {
+                        let done = vp.worker_done.load(Ordering::Acquire);
+                        if reduce_motion {
+                            // Keep waking only until the initial poster frame is uploaded.
+                            vp.gpu_bmp.is_none() && !done
+                        } else {
+                            !done
+                        }
+                    }
+                    _ => !reduce_motion && self.media_kind.is_animated(),
+                }
             } else {
-                // Before first draw/load, infer conservatively from extension
-                matches!(
-                    detect_media_kind_from_path(path),
-                    CustomBgMediaKind::AnimatedImage
-                        | CustomBgMediaKind::Video
-                        | CustomBgMediaKind::StaticSvg
-                        | CustomBgMediaKind::AnimatedSvg
-                )
+                // Before first draw/load: wake for videos even under reduce_motion so the
+                // background decoder's first poster frame is uploaded once ready.
+                let ext_kind = detect_media_kind_from_path(path);
+                if reduce_motion {
+                    ext_kind == CustomBgMediaKind::Video
+                } else {
+                    matches!(
+                        ext_kind,
+                        CustomBgMediaKind::AnimatedImage
+                            | CustomBgMediaKind::Video
+                            | CustomBgMediaKind::StaticSvg
+                            | CustomBgMediaKind::AnimatedSvg
+                    )
+                }
             }
         }
 
@@ -4531,12 +4807,14 @@ pub mod win_engine {
                     && self.blur_cache_key == cache_key
                     && self.blur_out_bmp.is_some();
 
+                let mut blur_ready = cache_hit;
                 if !cache_hit {
                     let baked = self.bake_blurred_media(
                         bw,
                         bh,
                         clean.blur_dip * s / div,
                         eval_t,
+                        reduce_motion,
                         is_static,
                         dpi_scale,
                         active_target,
@@ -4546,27 +4824,34 @@ pub mod win_engine {
                         round_stroke,
                     );
                     self.blur_cache_key = if baked { cache_key } else { None };
+                    blur_ready = baked;
                 }
 
-                if let Some(ref out_bmp) = self.blur_out_bmp {
-                    unsafe {
-                        let dst = D2D_RECT_F {
-                            left: area.x,
-                            top: area.y,
-                            right: area.right(),
-                            bottom: area.bottom(),
-                        };
-                        dc.DrawBitmap(
-                            out_bmp,
-                            Some(&dst),
-                            1.0,
-                            D2D1_INTERPOLATION_MODE_LINEAR,
-                            None,
-                            None,
-                        );
+                if blur_ready {
+                    if let Some(ref out_bmp) = self.blur_out_bmp {
+                        unsafe {
+                            let dst = D2D_RECT_F {
+                                left: area.x,
+                                top: area.y,
+                                right: area.right(),
+                                bottom: area.bottom(),
+                            };
+                            dc.DrawBitmap(
+                                out_bmp,
+                                Some(&dst),
+                                1.0,
+                                D2D1_INTERPOLATION_MODE_LINEAR,
+                                None,
+                                None,
+                            );
+                        }
+                        self.draw_dim_scrim(area, clean.dim, dc, solid_brush);
+                        return true;
                     }
-                    self.draw_dim_scrim(area, clean.dim, dc, solid_brush);
-                    return true;
+                } else if matches!(self.media, LoadedMedia::Video(_)) {
+                    // Video decoder hasn't published its first frame yet; keep default backdrop
+                    // visible instead of falling through or painting a blank blurred rectangle.
+                    return false;
                 }
             }
 
@@ -4592,6 +4877,7 @@ pub mod win_engine {
             let drew = self.draw_media_raw(
                 area,
                 eval_t,
+                reduce_motion,
                 d2d_factory,
                 dc,
                 solid_brush,
@@ -4624,7 +4910,10 @@ pub mod win_engine {
                         // Freeze on the first uploaded frame; keep re-baking until one exists.
                         return vp.gpu_bmp.as_ref().map(|_| 0);
                     }
-                    vp.shared.lock().ok().map(|g| g.seq)
+                    vp.shared
+                        .lock()
+                        .ok()
+                        .and_then(|g| (g.seq > 0).then_some(g.seq))
                 }
                 LoadedMedia::Svg(_) => {
                     if reduce_motion || self.media_kind == CustomBgMediaKind::StaticSvg {
@@ -4733,7 +5022,7 @@ pub mod win_engine {
                         a: 0.0,
                     }));
                     let local = RectF::new(0.0, 0.0, w_px as f32, h_px as f32);
-                    self.draw_media_raw(local, eval_t, d2d_factory, &off_dc, &off_brush, round_stroke);
+                    self.draw_media_raw(local, eval_t, true, d2d_factory, &off_dc, &off_brush, round_stroke);
                     let end_ok = off_dc.EndDraw(None, None).is_ok();
                     off_dc.SetTarget(None::<&ID2D1Image>);
                     if !end_ok {
@@ -4802,6 +5091,7 @@ pub mod win_engine {
             bh: u32,
             sigma_px: f32,
             eval_t: f64,
+            reduce_motion: bool,
             high_quality: bool,
             dpi_scale: f32,
             active_target: &ID2D1Bitmap1,
@@ -4870,7 +5160,22 @@ pub mod win_engine {
                 dc.SetTransform(&Matrix3x2::identity());
                 dc.Clear(Some(&to_d2d_color(Color::rgb(12, 12, 16))));
                 let local_area = RectF::new(0.0, 0.0, bw as f32, bh as f32);
-                self.draw_media_raw(local_area, eval_t, d2d_factory, dc, solid_brush, round_stroke);
+                let drew_raw = self.draw_media_raw(
+                    local_area,
+                    eval_t,
+                    reduce_motion,
+                    d2d_factory,
+                    dc,
+                    solid_brush,
+                    round_stroke,
+                );
+                if !drew_raw {
+                    dc.SetTarget(active_target);
+                    let main_dpi = 96.0 * dpi_scale.max(1.0);
+                    dc.SetDpi(main_dpi, main_dpi);
+                    dc.SetTransform(&saved_xf);
+                    return false;
+                }
                 // No explicit `Flush`: switching targets via `SetTarget` lets D2D order the
                 // src -> blur -> out dependency inside the same batch.
 
@@ -4928,10 +5233,12 @@ pub mod win_engine {
             true
         }
 
+        #[allow(clippy::too_many_arguments)]
         fn draw_media_raw(
             &mut self,
             area: RectF,
             eval_t: f64,
+            reduce_motion: bool,
             d2d_factory: &ID2D1Factory1,
             dc: &ID2D1DeviceContext,
             solid_brush: &ID2D1SolidColorBrush,
@@ -5000,46 +5307,51 @@ pub mod win_engine {
                         true
                     }
                     LoadedMedia::Video(vp) => {
-                        if let Ok(guard) = vp.shared.lock() {
-                            if guard.width >= 2
-                                && guard.height >= 2
-                                && guard.seq > 0
-                                && guard.seq != vp.uploaded_seq
-                            {
-                                let need_new = match &vp.gpu_bmp {
-                                    Some((_, bw, bh)) => *bw != guard.width || *bh != guard.height,
-                                    None => true,
-                                };
-                                if need_new {
-                                    let props = D2D1_BITMAP_PROPERTIES1 {
-                                        pixelFormat: D2D1_PIXEL_FORMAT {
-                                            format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                                            alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-                                        },
-                                        dpiX: 96.0,
-                                        dpiY: 96.0,
-                                        bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
-                                        colorContext: std::mem::ManuallyDrop::new(None),
+                        let should_upload = !reduce_motion || vp.gpu_bmp.is_none();
+                        if should_upload {
+                            if let Ok(guard) = vp.shared.lock() {
+                                if guard.width >= 2
+                                    && guard.height >= 2
+                                    && guard.seq > 0
+                                    && guard.seq != vp.uploaded_seq
+                                {
+                                    let need_new = match &vp.gpu_bmp {
+                                        Some((_, bw, bh)) => {
+                                            *bw != guard.width || *bh != guard.height
+                                        }
+                                        None => true,
                                     };
-                                    if let Ok(bmp) = dc.CreateBitmap(
-                                        D2D_SIZE_U {
-                                            width: guard.width,
-                                            height: guard.height,
-                                        },
-                                        Some(guard.bgra.as_ptr() as *const c_void),
-                                        guard.width * 4,
-                                        &props,
-                                    ) {
-                                        vp.gpu_bmp = Some((bmp, guard.width, guard.height));
+                                    if need_new {
+                                        let props = D2D1_BITMAP_PROPERTIES1 {
+                                            pixelFormat: D2D1_PIXEL_FORMAT {
+                                                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                                                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                                            },
+                                            dpiX: 96.0,
+                                            dpiY: 96.0,
+                                            bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
+                                            colorContext: std::mem::ManuallyDrop::new(None),
+                                        };
+                                        if let Ok(bmp) = dc.CreateBitmap(
+                                            D2D_SIZE_U {
+                                                width: guard.width,
+                                                height: guard.height,
+                                            },
+                                            Some(guard.bgra.as_ptr() as *const c_void),
+                                            guard.width * 4,
+                                            &props,
+                                        ) {
+                                            vp.gpu_bmp = Some((bmp, guard.width, guard.height));
+                                            vp.uploaded_seq = guard.seq;
+                                        }
+                                    } else if let Some((ref bmp, w, _)) = vp.gpu_bmp {
+                                        let _ = bmp.CopyFromMemory(
+                                            None,
+                                            guard.bgra.as_ptr() as *const c_void,
+                                            w * 4,
+                                        );
                                         vp.uploaded_seq = guard.seq;
                                     }
-                                } else if let Some((ref bmp, w, _)) = vp.gpu_bmp {
-                                    let _ = bmp.CopyFromMemory(
-                                        None,
-                                        guard.bgra.as_ptr() as *const c_void,
-                                        w * 4,
-                                    );
-                                    vp.uploaded_seq = guard.seq;
                                 }
                             }
                         }
@@ -5536,9 +5848,163 @@ pub mod win_engine {
         dc.SetTransform(&saved_xf);
     }
 
+    /// Test fixture: encodes `frames` H.264 frames (top half red, bottom half blue) into an MP4
+    /// through the system MediaFoundation sink writer. Returns `false` when no H.264 encoder is
+    /// installed (e.g. Windows N without the Media Feature Pack).
+    #[cfg(test)]
+    pub(crate) fn write_test_h264_mp4(path: &std::path::Path, w: u32, h: u32, frames: u32) -> bool {
+        use windows::core::HSTRING;
+        use windows::Win32::Media::MediaFoundation::{
+            MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample, MFCreateSinkWriterFromURL,
+            MFMediaType_Video, MFShutdown, MFStartup, MFVideoFormat_H264, MFVideoFormat_RGB32,
+            MFVideoInterlace_Progressive, MF_MT_AVG_BITRATE, MF_MT_DEFAULT_STRIDE,
+            MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE,
+            MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE,
+        };
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            if MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET).is_err() {
+                return false;
+            }
+            let encode = || -> windows::core::Result<()> {
+                let url = HSTRING::from(path.as_os_str());
+                let writer = MFCreateSinkWriterFromURL(&url, None, None)?;
+                let size = ((w as u64) << 32) | h as u64;
+                let out = MFCreateMediaType()?;
+                out.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+                out.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)?;
+                out.SetUINT32(&MF_MT_AVG_BITRATE, 1_000_000)?;
+                out.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
+                out.SetUINT64(&MF_MT_FRAME_SIZE, size)?;
+                out.SetUINT64(&MF_MT_FRAME_RATE, (30u64 << 32) | 1)?;
+                out.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, (1u64 << 32) | 1)?;
+                let stream = writer.AddStream(&out)?;
+                let inp = MFCreateMediaType()?;
+                inp.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+                inp.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)?;
+                inp.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
+                inp.SetUINT32(&MF_MT_DEFAULT_STRIDE, w * 4)?;
+                inp.SetUINT64(&MF_MT_FRAME_SIZE, size)?;
+                inp.SetUINT64(&MF_MT_FRAME_RATE, (30u64 << 32) | 1)?;
+                inp.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, (1u64 << 32) | 1)?;
+                writer.SetInputMediaType(stream, &inp, None)?;
+                writer.BeginWriting()?;
+                let len = w * h * 4;
+                for i in 0..frames {
+                    let buf = MFCreateMemoryBuffer(len)?;
+                    let mut p: *mut u8 = std::ptr::null_mut();
+                    buf.Lock(&mut p, None, None)?;
+                    let px = std::slice::from_raw_parts_mut(p, len as usize);
+                    for (idx, c) in px.chunks_exact_mut(4).enumerate() {
+                        let top = (idx as u32 / w) < h / 2;
+                        // RGB32 is X8R8G8B8: the X byte is undefined and typically 0.
+                        c.copy_from_slice(if top { &[0, 0, 255, 0] } else { &[255, 0, 0, 0] });
+                    }
+                    buf.Unlock()?;
+                    buf.SetCurrentLength(len)?;
+                    let sample = MFCreateSample()?;
+                    sample.AddBuffer(&buf)?;
+                    sample.SetSampleTime(i as i64 * 333_333)?;
+                    sample.SetSampleDuration(333_333)?;
+                    writer.WriteSample(stream, &sample)?;
+                }
+                writer.Finalize()
+            };
+            let ok = encode().is_ok();
+            let _ = MFShutdown();
+            ok
+        }
+    }
+
     #[cfg(test)]
     mod engine_tests {
         use super::*;
+
+        #[test]
+        fn video_worker_publishes_opaque_upright_frames_from_h264() {
+            let path = std::env::temp_dir().join(format!(
+                "amlight_custom_bg_video_{}.mp4",
+                std::process::id()
+            ));
+            if !write_test_h264_mp4(&path, 320, 240, 30) {
+                eprintln!("SKIP: no MediaFoundation H.264 encoder on this host");
+                return;
+            }
+            let player = spawn_video_worker(path.to_string_lossy().into_owned());
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let frame = loop {
+                if let Ok(g) = player.shared.lock() {
+                    if g.seq > 0 {
+                        break Some((g.width, g.height, g.bgra.clone()));
+                    }
+                }
+                if Instant::now() > deadline {
+                    break None;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            };
+            drop(player);
+            let _ = std::fs::remove_file(&path);
+            let (w, h, px) = frame.expect("video worker never published a decoded frame");
+            assert_eq!((w, h), (320, 240));
+            assert!(px.chunks_exact(4).all(|c| c[3] == 255), "frames must be opaque");
+            let at = |x: u32, y: u32| {
+                let i = ((y * w + x) * 4) as usize;
+                (px[i], px[i + 1], px[i + 2])
+            };
+            let (b, g, r) = at(w / 2, h / 4);
+            assert!(r > 180 && b < 80 && g < 80, "top must be red, got bgr=({b},{g},{r})");
+            let (b, g, r) = at(w / 2, h * 3 / 4);
+            assert!(b > 180 && r < 80 && g < 80, "bottom must be blue, got bgr=({b},{g},{r})");
+        }
+
+        #[test]
+        fn rgb32_and_nv12_converters_force_opaque_alpha_and_preserve_orientation() {
+            // 1. RGB32 top-down & bottom-up with X byte = 0 (Direct2D premultiplied alpha trap!)
+            let mut src = vec![0u8; 4 * 4 * 4]; // 4x4
+            for y in 0..4usize {
+                for x in 0..4usize {
+                    let i = (y * 4 + x) * 4;
+                    if y < 2 {
+                        src[i..i + 4].copy_from_slice(&[10, 20, 240, 0]); // red, alpha=0
+                    } else {
+                        src[i..i + 4].copy_from_slice(&[240, 20, 10, 0]); // blue, alpha=0
+                    }
+                }
+            }
+            let mut out = vec![0u8; 4 * 4 * 4];
+            unsafe {
+                copy_rgb32_scan0_to_bgra_opaque(src.as_ptr(), 16, 4, 4, &mut out, 4, 4);
+            }
+            assert!(out.chunks_exact(4).all(|px| px[3] == 255));
+            assert_eq!(&out[0..4], &[10, 20, 240, 255]);
+            assert_eq!(&out[(3 * 4 * 4)..(3 * 4 * 4 + 4)], &[240, 20, 10, 255]);
+
+            // Bottom-up (negative pitch starting at last row): top & bottom swap cleanly
+            let mut out_bu = vec![0u8; 4 * 4 * 4];
+            unsafe {
+                let last_row = src.as_ptr().add(3 * 16);
+                copy_rgb32_scan0_to_bgra_opaque(last_row, -16, 4, 4, &mut out_bu, 4, 4);
+            }
+            assert!(out_bu.chunks_exact(4).all(|px| px[3] == 255));
+            assert_eq!(&out_bu[0..4], &[240, 20, 10, 255]);
+            assert_eq!(&out_bu[(3 * 4 * 4)..(3 * 4 * 4 + 4)], &[10, 20, 240, 255]);
+
+            // 2. NV12 fallback converter produces opaque vivid red/neutral pixels
+            let (vw, vh) = (4u32, 4u32);
+            let mut nv12 = vec![0u8; (vw * vh + vw * (vh / 2)) as usize];
+            // Y = 81, U = 90, V = 240 (~saturated BT.709 red)
+            for p in &mut nv12[..(vw * vh) as usize] {
+                *p = 81;
+            }
+            for uv in nv12[(vw * vh) as usize..].chunks_exact_mut(2) {
+                uv[0] = 90;
+                uv[1] = 240;
+            }
+            let mut nv_out = vec![0u8; (vw * vh * 4) as usize];
+            assert!(convert_nv12_to_bgra_opaque(&nv12, vw as usize, vw, vh, &mut nv_out, vw, vh));
+            assert!(nv_out.chunks_exact(4).all(|px| px[3] == 255 && px[2] > 200 && px[0] < 60));
+        }
 
         #[test]
         fn ensure_loaded_stat_probe_is_throttled_for_unchanged_path() {

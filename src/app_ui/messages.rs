@@ -3483,7 +3483,7 @@ impl AppUi {
         // `spotify_player`, `web_am_player`, `agent`) and external SMTC whenever playing & calibrated.
         if let Some(sampled) = st.sampled_at.take() {
             if st.status == "Playing" && (st.position_is_calibrated || st.position_sec > 0.02) {
-                let age = sampled.elapsed().as_secs_f64().clamp(0.0, 2.0);
+                let age = sampled.elapsed().as_secs_f64().clamp(0.0, 10.0);
                 st.position_sec += age;
                 if st.duration_sec > 0.0 {
                     st.position_sec = st.position_sec.min(st.duration_sec);
@@ -4033,7 +4033,7 @@ impl AppUi {
                                     self.playhead_anchor_inst = now;
                                     self.smtc_anchor_calibrated = true;
                                     self.post_resume_sync_until = None;
-                                } else if err.abs() <= 0.035 {
+                                } else if err.abs() <= 0.012 {
                                     st.position_sec = pred_clamped;
                                 } else if err.abs() <= 0.65 {
                                     let nudged = (pred + err * 0.45)

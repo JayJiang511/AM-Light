@@ -2724,3 +2724,451 @@ fn test_lyrics_lift_distance_3_tiers_and_minimal_mode_visual_png() {
         let _ = DestroyWindow(hwnd_set);
     }
 }
+
+/// A lyric line scrolling through the bottom of the lyrics column must fade to zero before it
+/// reaches the column clip: no visible text may sit on the last row inside the clip, otherwise the
+/// axis-aligned clip slices the glyphs into a hard horizontal edge (most visible on tall wrapped
+/// lines with a translation, whose vertical centre is still far from the edge).
+#[test]
+fn test_lyrics_bottom_edge_fades_to_zero_without_hard_cut() {
+    use am_light_lib::app_ui::{AppUi, PageRoute};
+    use am_light_lib::backends::PlaybackBackend;
+    use am_light_lib::d2d_renderer::D2DRenderer;
+    use am_light_lib::lyrics_view::lyrics_column_clip_rect;
+    use am_light_lib::smtc::SmtcState;
+    use am_light_lib::theme::RectF;
+    use windows::core::{w, PCWSTR};
+    use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassW, CS_HREDRAW, CS_VREDRAW,
+        WNDCLASSW, WS_EX_NOREDIRECTIONBITMAP, WS_POPUP,
+    };
+
+    unsafe extern "system" fn wnd_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+        DefWindowProcW(h, m, w, l)
+    }
+    let make_hwnd = |w_px: i32, h_px: i32| -> HWND {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let hinst: HINSTANCE = GetModuleHandleW(None).unwrap_or_default().into();
+            let cls = w!("AMLightLyricsBottomFadeQa");
+            let wc = WNDCLASSW {
+                style: CS_HREDRAW | CS_VREDRAW,
+                lpfnWndProc: Some(wnd_proc),
+                hInstance: hinst,
+                lpszClassName: cls,
+                ..Default::default()
+            };
+            let _ = RegisterClassW(&wc);
+            CreateWindowExW(
+                WS_EX_NOREDIRECTIONBITMAP,
+                cls,
+                PCWSTR(w!("AM Light Lyrics Bottom Fade QA").as_ptr()),
+                WS_POPUP,
+                0,
+                0,
+                w_px,
+                h_px,
+                None,
+                None,
+                Some(hinst),
+                None,
+            )
+            .expect("CreateWindowExW")
+        }
+    };
+
+    // Tall lines: long wrapped vocals plus a translation row, 3 s each.
+    let mut body = String::new();
+    let mut trans = String::new();
+    for i in 0..16 {
+        let b = 1.0 + i as f64 * 3.0;
+        body.push_str(&format!(
+            r#"<p begin="{b:.2}s" end="{:.2}s" itunes:key="L{i}">Line {i} keeps drifting across the midnight skyline while the city hums along</p>"#,
+            b + 2.8
+        ));
+        trans.push_str(&format!(r#"<text for="L{i}">第 {i} 行歌词在午夜的天际线缓缓漂流</text>"#));
+    }
+    let ttml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><tt xmlns="http://www.w3.org/ns/ttml" xmlns:itunes="http://music.apple.com/lyric-ttml-internal"><head><metadata><iTunesMetadata><translations><translation xml:lang="zh-Hans-CN">{trans}</translation></translations></iTunesMetadata></metadata></head><body><div>{body}</div></body></tt>"#
+    );
+    let parsed = parse_ttml_lyrics(&ttml, "Apple Music TTML").expect("parse qa ttml");
+    assert_eq!(parsed.lines.len(), 16);
+
+    let proof_dir = std::env::var_os("AM_LIGHT_PROOF_DIR")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from);
+
+    for &(win_w, win_h) in &[(1280u32, 680u32), (1280, 720), (1280, 820)] {
+        let hwnd = make_hwnd(win_w as i32, win_h as i32);
+        let mut renderer = D2DRenderer::new(hwnd, win_w, win_h, 1.0).expect("D2DRenderer::new");
+        let mut ui = AppUi::new(0);
+        ui.settings.reduce_motion = false;
+        ui.settings.playback_backend = PlaybackBackend::NetEase;
+        ui.route = PageRoute::Home;
+        ui.show_lyrics_overlay = true;
+        ui.is_window_minimized = false;
+        ui.is_window_focused = true;
+        let mut smtc = SmtcState {
+            title: "Bottom Fade QA".to_string(),
+            artist: "AM Light".to_string(),
+            status: "Playing".to_string(),
+            position_sec: 0.5,
+            duration_sec: 240.0,
+            ..Default::default()
+        };
+        ui.on_playback_state_changed(smtc.clone());
+        ui.current_lyrics_key = "qa:bottom-fade".to_string();
+        ui.current_lyrics = Some(parsed.clone());
+        ui.lyrics_view.show_lyrics = true;
+        ui.lyrics_view.show_queue = false;
+        ui.lyrics_view.show_translation = true;
+
+        let luma = |px: &[u8], x: u32, y: u32| -> f32 {
+            let i = ((y * win_w + x) * 4) as usize;
+            0.0722 * px[i] as f32 + 0.7152 * px[i + 1] as f32 + 0.2126 * px[i + 2] as f32
+        };
+        // Worst luma step across the clip edge: (step, playhead, x).
+        let mut worst = (0.0f32, 0.0f64, 0u32);
+        let mut frames_checked = 0;
+        let mut saw_upper_fade_text = false;
+        let mut saved_proof = false;
+        for f in 0..360 {
+            smtc.position_sec = 0.5 + f as f64 * (1.0 / 15.0);
+            ui.on_playback_state_changed(smtc.clone());
+            ui.step_and_render_ex(&mut renderer, 1.0 / 60.0, false);
+            // Skip the sheet-open transition (column not yet at its resting geometry).
+            if f < 45 || f % 3 != 0 {
+                continue;
+            }
+            let col = ui.lyrics_view.lyrics_column_rect;
+            if col.w <= 0.0 {
+                continue;
+            }
+            let clip = lyrics_column_clip_rect(RectF::new(0.0, 0.0, win_w as f32, win_h as f32), col);
+            let cb = clip.bottom().round() as u32;
+            assert!(cb + 2 < win_h, "lyrics clip must end above the window bottom");
+            let (_, _, px) = renderer.readback_backbuffer_bgra().expect("readback");
+            // Left-aligned text spans the left part of the column; the right quarter hosts the
+            // bottom-right control capsule, which straddles the clip edge by design.
+            let x0 = clip.x.ceil() as u32;
+            let x1 = ((clip.x + clip.w * 0.75).floor() as u32).min(win_w);
+            for x in x0..x1 {
+                let step = (luma(&px, x, cb - 1) - luma(&px, x, cb + 1)).abs();
+                if step > worst.0 {
+                    worst = (step, smtc.position_sec, x);
+                }
+            }
+            // Confirm text still renders visibly just above the bottom fade band (proving tall
+            // lines smoothly fade out rather than disappearing prematurely!).
+            let band_top = cb.saturating_sub(110);
+            let band_mid = cb.saturating_sub(70);
+            let mut max_delta_above = 0.0f32;
+            for y in band_top..band_mid {
+                for x in (x0..x1).step_by(2) {
+                    let bg = luma(&px, x, cb + 2);
+                    let d = (luma(&px, x, y) - bg).abs();
+                    if d > max_delta_above {
+                        max_delta_above = d;
+                    }
+                }
+            }
+            if max_delta_above > 18.0 {
+                saw_upper_fade_text = true;
+            }
+            // Capture apples-to-apples proof PNG at playhead ~5.10s (where a tall wrapped+translated
+            // line actively straddles the bottom fade band) for 1280x720 and 1280x820.
+            if !saved_proof && (win_h == 720 || win_h == 820) && smtc.position_sec >= 5.05 {
+                if let Some(dir) = proof_dir.as_ref() {
+                    let _ = std::fs::create_dir_all(dir);
+                    let _ = renderer.save_backbuffer_to_png(
+                        &dir.join(format!("lyrics_bottom_fade_{win_w}x{win_h}.png")),
+                    );
+                    saved_proof = true;
+                }
+            }
+            frames_checked += 1;
+        }
+        assert!(frames_checked > 60, "lyrics column never became visible");
+        assert!(
+            saw_upper_fade_text,
+            "{win_w}x{win_h}: lines must remain visible above the bottom fade band instead of disappearing early"
+        );
+        assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+
+        println!(
+            "{win_w}x{win_h}: worst clip-edge luma step {:.1} at playhead {:.2}s x={}",
+            worst.0, worst.1, worst.2
+        );
+        assert!(
+            worst.0 <= 4.0,
+            "{win_w}x{win_h}: lyric text is sliced by the column clip (luma step {:.1} at playhead {:.2}s, x={})",
+            worst.0,
+            worst.1,
+            worst.2
+        );
+        unsafe {
+            let _ = DestroyWindow(hwnd);
+        }
+    }
+}
+
+/// Low-end 18 FPS hardware + 600ms/1500ms frame stalls must NEVER cause:
+/// (a) lyric playhead drift >= 25ms from true elapsed audio time (including aged polls & calibrated clock drift),
+/// (b) Spring1D / cover_scale Euler explosion or post-stutter whip/overshoot, or
+/// (c) line Y spring spasm, stagger-rearm freeze, or line-order collision during forward playback.
+#[test]
+fn test_low_end_18fps_and_large_frame_stutters_keep_lyrics_synced_and_monotonic() {
+    use am_light_lib::app_ui::AppUi;
+    use am_light_lib::backends::PlaybackBackend;
+    use am_light_lib::lyrics::LyricsAnimator;
+    use am_light_lib::lyrics_view::LyricsViewState;
+    use am_light_lib::smtc::SmtcState;
+    use std::time::{Duration, Instant};
+
+    // --- Part A: Spring1D monotonicity & hitch recovery (18 FPS + 600ms & 1500ms stalls + NaN) ---
+    let mut sp_18 = Spring1D::line_change(300.0);
+    sp_18.target = 100.0;
+    let mut prev_y = sp_18.value;
+    for _ in 0..36 {
+        sp_18.step(1.0 / 18.0);
+        assert!(
+            sp_18.value <= prev_y + 1e-3 && sp_18.value >= 100.0 - 0.1,
+            "18 FPS line_change spring must descend monotonically without overshoot: prev={prev_y}, cur={}",
+            sp_18.value
+        );
+        prev_y = sp_18.value;
+    }
+    assert!(
+        (sp_18.value - 100.0).abs() < 0.5,
+        "18 FPS line_change spring must converge within 2s, got {}",
+        sp_18.value
+    );
+
+    // Hitch with hostile pre-stall velocity (moving opposite / fast before 600ms & 1500ms stall)
+    let mut sp_hitch = Spring1D::line_change(400.0);
+    sp_hitch.target = 150.0;
+    sp_hitch.velocity = -1400.0; // rapid mid-scroll momentum before stall
+    sp_hitch.step(0.60);
+    assert!(
+        sp_hitch.value >= 150.0 - 0.05 && sp_hitch.value <= 200.0,
+        "600ms hitch must converge smoothly close to target (150) without overshoot/spasm, got val={} vel={}",
+        sp_hitch.value,
+        sp_hitch.velocity
+    );
+    // Subsequent 18 FPS frames must finish settling without bouncing past target
+    let mut prev_h = sp_hitch.value;
+    for _ in 0..10 {
+        sp_hitch.step(1.0 / 18.0);
+        assert!(
+            sp_hitch.value >= 150.0 - 0.1 && sp_hitch.value <= prev_h + 0.05,
+            "post-600ms-hitch settle must be monotonic without twitch: prev={prev_h}, cur={}",
+            sp_hitch.value
+        );
+        prev_h = sp_hitch.value;
+    }
+
+    let mut sp_hitch2 = Spring1D::line_change(500.0);
+    sp_hitch2.target = 120.0;
+    sp_hitch2.velocity = 800.0; // stale opposite velocity
+    sp_hitch2.step(1.50);
+    assert!(
+        (sp_hitch2.value - 120.0).abs() < 1.0 && sp_hitch2.velocity.abs() < 5.0,
+        "1500ms hitch must cleanly land on target with damped velocity, got val={} vel={}",
+        sp_hitch2.value,
+        sp_hitch2.velocity
+    );
+
+    // NaN dt must never poison spring state
+    sp_hitch2.step(f32::NAN);
+    assert!(sp_hitch2.value.is_finite() && sp_hitch2.velocity.is_finite());
+
+    // --- Part B: LyricsViewState + LyricsAnimator at 18 FPS with sudden 600ms & 1500ms stalls ---
+    let mut body = String::new();
+    for i in 0..14 {
+        let b = 1.0 + i as f64 * 2.0;
+        body.push_str(&format!(
+            r#"<p begin="{b:.2}s" end="{:.2}s"><span begin="{b:.2}s" end="{:.2}s">Line</span> <span begin="{:.2}s" end="{:.2}s">{i}</span></p>"#,
+            b + 1.8,
+            b + 0.8,
+            b + 0.85,
+            b + 1.8
+        ));
+    }
+    let ttml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><tt xmlns="http://www.w3.org/ns/ttml"><body><div>{body}</div></body></tt>"#
+    );
+    let parsed = parse_ttml_lyrics(&ttml, "Apple Music TTML").expect("parse stress ttml");
+
+    let mut view = LyricsViewState::default();
+    view.cover_scale = 0.83;
+    view.cover_vel = 0.0;
+
+    // Seed initial layout at t=1.2s
+    view.step(
+        Some(&parsed),
+        false,
+        "stress:low-end",
+        1.2,
+        true,
+        0.2,
+        None,
+        720.0,
+        1.0 / 60.0,
+        false,
+        true,
+    );
+    for st in &mut view.animator.line_states {
+        st.measured_height = 60.0;
+    }
+    view.animator.snap_y_layout_to_measured_heights(0.0);
+
+    let mut sim_t = 1.2f64;
+    let mut prev_anchor_y = view.animator.line_states[0].y_spring.value;
+    let mut prev_ys: Vec<f32> = view.animator.line_states.iter().map(|s| s.y_spring.value).collect();
+
+    // Schedule of frame dts: steady 18 FPS, then a 600ms stall mid-line-change, more 18 FPS,
+    // then a 1500ms stall skipping lines, then more 18 FPS!
+    let mut frame_dts = Vec::new();
+    frame_dts.extend(std::iter::repeat(1.0 / 18.0f32).take(40)); // ~2.22s (crosses into Line 1)
+    frame_dts.push(0.60); // 600ms stutter!
+    frame_dts.extend(std::iter::repeat(1.0 / 18.0f32).take(36)); // ~2.0s
+    frame_dts.push(1.50); // 1500ms stutter!
+    frame_dts.extend(std::iter::repeat(1.0 / 18.0f32).take(40)); // ~2.22s
+
+    for (frame_idx, &dt) in frame_dts.iter().enumerate() {
+        sim_t += dt as f64;
+        view.step(
+            Some(&parsed),
+            false,
+            "stress:low-end",
+            sim_t,
+            true,
+            0.2,
+            None,
+            720.0,
+            dt,
+            false,
+            true,
+        );
+
+        // 1. Cover scale must stay finite and bounded without violent Euler slam
+        assert!(
+            view.cover_scale.is_finite()
+                && view.cover_vel.is_finite()
+                && (0.80..=1.04).contains(&view.cover_scale),
+            "frame {frame_idx} (dt={dt}): cover_scale out of bounds: val={} vel={}",
+            view.cover_scale,
+            view.cover_vel
+        );
+
+        // 2. Lyric synced_playhead_sec must track true audio time within < 25ms (accounting for 10ms acoustic latency)
+        let expected_synced = (sim_t - 0.010).max(0.0);
+        let sync_err_ms = ((view.synced_playhead_sec - expected_synced).abs()) * 1000.0;
+        assert!(
+            sync_err_ms < 25.0,
+            "frame {frame_idx} (dt={dt}, sim_t={sim_t:.3}): lyric playhead drifted by {sync_err_ms:.1}ms"
+        );
+
+        // 3. Every line Y must move strictly upward/monotonically (zero backward bounce/spasm > 0.5px!)
+        //    and preserve vertical ordering (no lower line overtaking an upper line during stagger!).
+        for (i, st) in view.animator.line_states.iter().enumerate() {
+            assert!(
+                st.y_spring.value.is_finite() && st.y_spring.velocity.is_finite(),
+                "frame {frame_idx}: line {i} spring became non-finite"
+            );
+            assert!(
+                st.y_spring.value <= prev_ys[i] + 0.5,
+                "frame {frame_idx} (dt={dt}): line {i} twitched backward from {:.2} -> {:.2} (target {:.2}, vel {:.1})",
+                prev_ys[i],
+                st.y_spring.value,
+                st.y_spring.target,
+                st.y_spring.velocity
+            );
+            prev_ys[i] = st.y_spring.value;
+        }
+        for i in 0..view.animator.line_states.len().saturating_sub(1) {
+            let y_cur = view.animator.line_states[i].y_spring.value;
+            let y_nxt = view.animator.line_states[i + 1].y_spring.value;
+            assert!(
+                y_nxt > y_cur + 10.0,
+                "frame {frame_idx} (dt={dt}): line {i} ({y_cur:.1}) collided with line {} ({y_nxt:.1})",
+                i + 1
+            );
+        }
+
+        // Right after the 1500ms stall, the active line must already be close to its desired anchor
+        // (not frozen 200px behind due to dt clamp + stagger re-arm!).
+        if dt >= 1.49 {
+            let a_idx = view.animator.anchor_idx();
+            let a_st = &view.animator.line_states[a_idx];
+            assert!(
+                (a_st.y_spring.value - a_st.pending_target_y).abs() < 5.0
+                    && a_st.stagger_delay_rem == 0.0,
+                "after 1500ms stall, anchor line {a_idx} must re-anchor cleanly instead of lagging/spasming: val={:.1} target={:.1} stagger={:.3}",
+                a_st.y_spring.value,
+                a_st.pending_target_y,
+                a_st.stagger_delay_rem
+            );
+        }
+        prev_anchor_y = view.animator.line_states[0].y_spring.value;
+    }
+    let _ = prev_anchor_y;
+
+    // --- Part C: AppUi calibrated audio clock stays within <25ms across stalls & subtle clock drift ---
+    let mut ui = AppUi::new(0);
+    ui.settings.playback_backend = PlaybackBackend::Local;
+    let make_local = |pos: f64, sampled_ago_ms: u64, epoch: i64| SmtcState {
+        active: true,
+        title: "Stutter Clock Test".to_string(),
+        artist: "AM Light".to_string(),
+        status: "Playing".to_string(),
+        position_sec: pos,
+        duration_sec: 240.0,
+        backend_mode: "local".to_string(),
+        position_is_calibrated: true,
+        sampled_at: Some(Instant::now() - Duration::from_millis(sampled_ago_ms)),
+        timeline_updated_univ: epoch,
+        ..Default::default()
+    };
+
+    // 1. Calibrate at 10.00s
+    ui.on_playback_state_changed(make_local(10.0, 0, 1));
+    let (a0, _) = ui.playhead_anchor_snapshot();
+    assert!((a0 - 10.0).abs() < 0.015);
+
+    // 2. Simulate a 25ms calibrated hardware clock drift (old 35ms deadband ignored this permanently!)
+    //    After 2 calibrated polls at +25ms offset, anchor must pull within < 15ms of true audio time.
+    ui.on_playback_state_changed(make_local(10.028, 0, 2));
+    ui.on_playback_state_changed(make_local(10.028, 0, 3));
+    let (a1, _) = ui.playhead_anchor_snapshot();
+    let drift_ms = (10.028 - a1).abs() * 1000.0;
+    assert!(
+        drift_ms < 15.0,
+        "calibrated clock drift (+28ms) must converge within <15ms instead of being dropped by deadband (got {drift_ms:.1}ms)"
+    );
+
+    // 3. Simulate a 2400ms UI stall where a backend snapshot waited in rx for 2400ms
+    //    (old sampled_at.clamp(0.0, 2.0) dropped 400ms and yanked anchor backward!)
+    let mut ui2 = AppUi::new(0);
+    ui2.settings.playback_backend = PlaybackBackend::Local;
+    ui2.on_playback_state_changed(make_local(20.0, 0, 10));
+    // Emulate 2400ms wall-clock elapsed since anchor at 20.0s -> true audio is at 22.40s.
+    // A snapshot sampled 2400ms ago at pos=20.0s arrives when UI unfreezes:
+    let st_after_stall = make_local(20.0, 2400, 11);
+    // Advance anchor timestamp back by 2400ms via on_playback_state_changed's pred:
+    // we instead verify st_after_stall's compensated position against fresh anchor at 22.40s!
+    ui2.on_playback_state_changed(make_local(22.40, 0, 11));
+    ui2.on_playback_state_changed(SmtcState {
+        timeline_updated_univ: 12,
+        ..st_after_stall
+    });
+    let (a2, _) = ui2.playhead_anchor_snapshot();
+    let stall_err_ms = (a2 - 22.40).abs() * 1000.0;
+    assert!(
+        stall_err_ms < 25.0,
+        "2400ms stall must not truncate sampled_at age and pull playhead backward (got anchor={a2:.3}, err={stall_err_ms:.1}ms)"
+    );
+}

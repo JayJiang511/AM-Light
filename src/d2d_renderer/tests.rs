@@ -1061,6 +1061,132 @@ fn custom_font_import_validation_and_live_dwrite_lyrics_styling() {
     }
 }
 
+/// Picking an MP4 as the custom background must put decoded video pixels on screen
+/// (regression: a mistyped `MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING` GUID left H.264 unable to
+/// convert to RGB32, so the worker never produced a frame and the default canvas stayed visible).
+#[cfg(feature = "full-app")]
+#[test]
+fn custom_video_background_renders_decoded_frames() {
+    let video = std::env::temp_dir().join(format!("amlight_bg_video_qa_{}.mp4", std::process::id()));
+    if !crate::custom_bg::win_engine::write_test_h264_mp4(&video, 320, 240, 30) {
+        eprintln!("SKIP: no MediaFoundation H.264 encoder on this host");
+        return;
+    }
+    unsafe extern "system" fn test_wnd_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+        DefWindowProcW(h, m, w, l)
+    }
+    let (win_w, win_h) = (1280u32, 720u32);
+    let hwnd = unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let hinst: HINSTANCE = GetModuleHandleW(None).unwrap_or_default().into();
+        let cls = w!("AMLightCustomVideoBgTestHost");
+        let wc = WNDCLASSW {
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(test_wnd_proc),
+            hInstance: hinst,
+            lpszClassName: cls,
+            ..Default::default()
+        };
+        let _ = RegisterClassW(&wc);
+        CreateWindowExW(
+            WS_EX_NOREDIRECTIONBITMAP,
+            cls,
+            PCWSTR(w!("AM Light Custom Video Bg Test").as_ptr()),
+            WS_POPUP,
+            0,
+            0,
+            win_w as i32,
+            win_h as i32,
+            None,
+            None,
+            Some(hinst),
+            None,
+        )
+        .expect("CreateWindowExW for custom video bg test")
+    };
+    let mut renderer = D2DRenderer::new(hwnd, win_w, win_h, 1.0).expect("D2DRenderer::new");
+    let cfg = CustomBgConfig {
+        mode: CustomBgMode::CustomMedia,
+        color_rgb: [18, 22, 32],
+        media_path: video.to_string_lossy().into_owned(),
+        dim: 0.0,
+        blur_dip: 0.0,
+    };
+    let area = RectF::new(0.0, 0.0, win_w as f32, win_h as f32);
+    assert!(renderer.has_active_custom_bg_animation(&cfg, false));
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let drew = loop {
+        renderer.begin_draw(Color::rgb(0, 0, 0));
+        let drew = renderer.draw_custom_background(area, &cfg, false);
+        unsafe {
+            assert!(renderer.dc.EndDraw(None, None).is_ok());
+        }
+        if drew || std::time::Instant::now() > deadline {
+            break drew;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(30));
+    };
+    assert_eq!(renderer.loaded_custom_bg_media_kind(), CustomBgMediaKind::Video);
+    assert!(drew, "video background never produced a frame");
+    assert!(renderer.has_active_custom_bg_animation(&cfg, false));
+
+    let (w, _h, px) = renderer.readback_backbuffer_bgra().expect("readback video bg");
+    let at = |x: u32, y: u32| {
+        let i = ((y * w + x) * 4) as usize;
+        (px[i], px[i + 1], px[i + 2])
+    };
+    let (b, g, r) = at(640, 180);
+    assert!(r > 180 && g < 80 && b < 80, "upper half must show red video pixels, got bgr=({b},{g},{r})");
+    let (b, g, r) = at(640, 540);
+    assert!(b > 180 && g < 80 && r < 80, "lower half must show blue video pixels, got bgr=({b},{g},{r})");
+
+    // Verify blur path also renders real blurred video pixels (not a dark blank cache)
+    let blur_cfg = CustomBgConfig {
+        blur_dip: 12.0,
+        ..cfg.clone()
+    };
+    renderer.begin_draw(Color::rgb(0, 0, 0));
+    assert!(renderer.draw_custom_background(area, &blur_cfg, false));
+    unsafe {
+        assert!(renderer.dc.EndDraw(None, None).is_ok());
+    }
+    let (bw, _, bpx) = renderer.readback_backbuffer_bgra().expect("readback blurred video bg");
+    let bi_top = ((120 * bw + 640) * 4) as usize;
+    let bi_bot = ((600 * bw + 640) * 4) as usize;
+    assert!(
+        bpx[bi_top + 2] > 180 && bpx[bi_bot] > 180,
+        "blurred video bg must preserve vivid red top & blue bottom"
+    );
+
+    // Re-render crisp unblurred video frame for visual proof PNG
+    renderer.begin_draw(Color::rgb(0, 0, 0));
+    assert!(renderer.draw_custom_background(area, &cfg, false));
+    unsafe {
+        assert!(renderer.dc.EndDraw(None, None).is_ok());
+    }
+    assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+
+    // Under reduce_motion=true, once the first video frame is uploaded, animation wakes stop (0% CPU)
+    assert!(!renderer.has_active_custom_bg_animation(&cfg, true));
+
+    if let Some(dir) = std::env::var_os("AM_LIGHT_PROOF_DIR").filter(|v| !v.is_empty()) {
+        let dir = std::path::PathBuf::from(dir);
+        let _ = std::fs::create_dir_all(&dir);
+        renderer
+            .save_backbuffer_to_png(&dir.join("custom_video_bg_1280x720.png"))
+            .expect("save video bg png");
+    }
+    renderer.release_custom_bg_resources();
+
+    // Verify reduce_motion=true still wakes BEFORE first frame arrives so poster frame displays!
+    assert!(renderer.has_active_custom_bg_animation(&cfg, true));
+    let _ = std::fs::remove_file(&video);
+    unsafe {
+        let _ = DestroyWindow(hwnd);
+    }
+}
+
 #[test]
 fn draw_rounded_artwork_with_underlay_and_crisp_repeat_one() {
     unsafe extern "system" fn test_wnd_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
