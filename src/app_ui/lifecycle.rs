@@ -270,6 +270,9 @@ impl AppUi {
             lib_songs: Vec::new(),
             sidebar_playlists: initial_sidebar_pls,
             sidebar_epoch: 0,
+            sidebar_playlists_refreshing: false,
+            last_manual_playlist_refresh: None,
+            last_manual_detail_refresh: None,
             spotify_auth_epoch: 0,
             detail_data: None,
             detail_loading: false,
@@ -1705,6 +1708,7 @@ impl AppUi {
 
     pub(in crate::app_ui) fn bump_sidebar_epoch(&mut self) -> u64 {
         self.sidebar_epoch = self.sidebar_epoch.wrapping_add(1);
+        self.sidebar_playlists_refreshing = false;
         self.sidebar_epoch
     }
 
@@ -3128,7 +3132,9 @@ impl AppUi {
         self.playback_loading_track_id.hash(&mut ch);
         self.playback_loading_container_id.hash(&mut ch);
         self.playback_mismatch_unread_count.hash(&mut ch);
+        self.sidebar_playlists_refreshing.hash(&mut ch);
         if self.playback_loading
+            || self.sidebar_playlists_refreshing
             || (self.route == PageRoute::Search && self.search_loading)
             || (self.route == PageRoute::LocalMusic && self.local_scanning)
         {
@@ -3817,6 +3823,69 @@ impl AppUi {
         self.detail_mem_meta_cache.clear();
         self.detail_mem_lru.clear();
         self.lib_route_fetched_at.clear();
+    }
+
+    pub fn clear_source_playlist_cache(&mut self, backend: PlaybackBackend) {
+        self.playlist_cache.clear_for_backend(backend);
+        let matches_backend_key = |k: &str| -> bool {
+            if backend.is_apple_music() {
+                k.starts_with("AppleMusicNative:") || k.starts_with("AppleMusicWeb:")
+            } else {
+                let prefix = format!("{backend:?}:");
+                k.starts_with(&prefix)
+            }
+        };
+        self.detail_mem_cache
+            .retain(|k, _| !matches_backend_key(k));
+        self.detail_mem_meta_cache
+            .retain(|k, _| !matches_backend_key(k));
+        self.detail_mem_lru
+            .retain(|k, _| !matches_backend_key(k));
+        self.detail_history_cache
+            .retain(|(k, _, _)| !matches_backend_key(k));
+        if backend.is_apple_music() {
+            for be in [
+                PlaybackBackend::AppleMusicNative,
+                PlaybackBackend::AppleMusicWeb,
+            ] {
+                self.lib_route_fetched_at
+                    .remove(&Self::lib_route_cache_key(be, "playlists"));
+            }
+        } else {
+            self.lib_route_fetched_at
+                .remove(&Self::lib_route_cache_key(backend, "playlists"));
+        }
+        if backend == self.settings.playback_backend {
+            self.lib_cards.remove("playlists");
+            self.lib_cards_rev = self.lib_cards_rev.wrapping_add(1);
+            self.sidebar_playlists.clear();
+        }
+        self.save_playlist_cache_async();
+    }
+
+    pub(in crate::app_ui) fn invalidate_container_detail_cache(
+        &mut self,
+        backend: PlaybackBackend,
+        kind: &str,
+        id: &str,
+    ) {
+        let k = Self::detail_cache_key(backend, kind, id);
+        self.detail_mem_cache.remove(&k);
+        self.detail_mem_meta_cache.remove(&k);
+        self.detail_mem_lru.remove(&k);
+        self.detail_history_cache.retain(|(hk, _, _)| hk != &k);
+        if let Some(ref cur) = self.detail_data {
+            if cur.id == id && cur.kind != kind {
+                let k2 = Self::detail_cache_key(backend, &cur.kind, &cur.id);
+                self.detail_mem_cache.remove(&k2);
+                self.detail_mem_meta_cache.remove(&k2);
+                self.detail_mem_lru.remove(&k2);
+                self.detail_history_cache.retain(|(hk, _, _)| hk != &k2);
+            }
+        }
+        if self.playlist_cache.details.remove(id).is_some() {
+            self.save_playlist_cache_async();
+        }
     }
 
     pub(in crate::app_ui) fn sync_lyrics_queue_if_needed(&mut self, force: bool) {
@@ -4663,7 +4732,8 @@ impl AppUi {
             return true;
         }
         if !self.show_lyrics_overlay
-            && ((self.route == PageRoute::Search && self.search_loading)
+            && (self.sidebar_playlists_refreshing
+                || (self.route == PageRoute::Search && self.search_loading)
                 || (self.route == PageRoute::LocalMusic
                     && (self.local_scanning || self.local_cover_match_running)))
             && !self.settings.reduce_motion

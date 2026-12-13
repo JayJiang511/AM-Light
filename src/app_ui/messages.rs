@@ -39,6 +39,60 @@ pub(crate) fn should_refetch_lyrics_on_duration_update(
 }
 
 impl AppUi {
+    fn apply_sidebar_playlists_loaded(
+        &mut self,
+        backend: PlaybackBackend,
+        epoch: u64,
+        pls: Vec<MediaCardItem>,
+        manual: bool,
+    ) {
+        if epoch != self.sidebar_epoch || backend != self.settings.playback_backend {
+            return;
+        }
+        self.sidebar_playlists_refreshing = false;
+        if !self.has_sidebar_playlist_credentials(backend) {
+            return;
+        }
+        let filtered: Vec<MediaCardItem> = pls
+            .into_iter()
+            .filter(|c| is_sidebar_playlist_kind_for_backend(&c.kind, backend))
+            .collect();
+        self.playlist_cache
+            .upsert_sidebar_for(backend, &filtered, current_unix_sec());
+        self.save_playlist_cache_async();
+        self.lib_cards
+            .insert("playlists".to_string(), filtered.clone());
+        self.lib_cards_rev = self.lib_cards_rev.wrapping_add(1);
+        self.lib_route_fetched_at.insert(
+            Self::lib_route_cache_key(backend, "playlists"),
+            Instant::now(),
+        );
+        let count = filtered.len();
+        self.sidebar_playlists = filtered;
+        if !self.search_query.trim().is_empty() {
+            self.refresh_local_search_matches();
+        }
+        if manual {
+            self.set_banner(format!("已刷新歌单（共 {count} 个）"), false);
+            if let PageRoute::ContainerDetail {
+                kind,
+                id,
+                title_hint,
+            } = self.route.clone()
+            {
+                let is_playlist_detail = is_sidebar_playlist_kind_for_backend(&kind, backend)
+                    && (kind.contains("playlist")
+                        || matches!(kind.as_str(), "bili-fav" | "bili-toview" | "bili-history"))
+                    && kind != "am-virtual-playlist"
+                    && !am_import::is_virtual_playlist_id(&id);
+                if is_playlist_detail {
+                    self.invalidate_container_detail_cache(backend, &kind, &id);
+                    self.fetch_container_detail_ex(kind, id, title_hint, true);
+                }
+            }
+        }
+    }
+
     pub fn drain_messages(&mut self, renderer: &mut D2DRenderer) -> bool {
         let mut changed = false;
 
@@ -1506,32 +1560,22 @@ impl AppUi {
                     epoch,
                     playlists: pls,
                 } => {
-                    if epoch == self.sidebar_epoch
-                        && backend == self.settings.playback_backend
-                        && self.has_sidebar_playlist_credentials(backend)
-                    {
-                        let filtered: Vec<MediaCardItem> = pls
-                            .into_iter()
-                            .filter(|c| is_sidebar_playlist_kind_for_backend(&c.kind, backend))
-                            .collect();
-                        self.playlist_cache.upsert_sidebar_for(
-                            backend,
-                            &filtered,
-                            current_unix_sec(),
-                        );
-                        self.save_playlist_cache_async();
-                        if !filtered.is_empty() {
-                            self.lib_cards
-                                .insert("playlists".to_string(), filtered.clone());
-                            self.lib_cards_rev = self.lib_cards_rev.wrapping_add(1);
-                            self.lib_route_fetched_at.insert(
-                                Self::lib_route_cache_key(backend, "playlists"),
-                                Instant::now(),
-                            );
-                        }
-                        self.sidebar_playlists = filtered;
-                        if !self.search_query.trim().is_empty() {
-                            self.refresh_local_search_matches();
+                    self.apply_sidebar_playlists_loaded(backend, epoch, pls, false);
+                }
+                AsyncMsg::SidebarPlaylistsRefreshDone {
+                    backend,
+                    epoch,
+                    res,
+                } => {
+                    if epoch == self.sidebar_epoch && backend == self.settings.playback_backend {
+                        self.sidebar_playlists_refreshing = false;
+                        match res {
+                            Ok(pls) => {
+                                self.apply_sidebar_playlists_loaded(backend, epoch, pls, true);
+                            }
+                            Err(err) => {
+                                self.set_banner(format!("刷新歌单失败：{err}"), true);
+                            }
                         }
                     }
                 }
@@ -1616,7 +1660,10 @@ impl AppUi {
                                 self.detail_loading = false;
                                 self.detail_load_fx
                                     .on_loading_finished(false, self.settings.reduce_motion);
-                                if self.detail_data.is_none() {
+                                let recent_manual = self
+                                    .last_manual_detail_refresh
+                                    .is_some_and(|t| t.elapsed().as_secs_f64() < 20.0);
+                                if self.detail_data.is_none() || recent_manual {
                                     self.set_banner(e, true);
                                 }
                             }

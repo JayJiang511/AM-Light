@@ -16228,3 +16228,732 @@ fn login_onboarding_step_transitions_across_all_backends() {
     );
     assert!(!ui.listen_together.modal_open);
 }
+
+#[test]
+fn playlist_disk_cache_clear_for_backend_isolates_netease_only() {
+    let mut cache = PlaylistDiskCache::default();
+    let now = 1_700_000_200;
+
+    cache.upsert_sidebar_for(
+        PlaybackBackend::NetEase,
+        &[
+            make_sidebar_test_card("ne_pl_1", "ne-playlist", "网易云歌单 1"),
+            make_sidebar_test_card("ne_pl_2", "ne-playlist", "网易云歌单 2"),
+        ],
+        now,
+    );
+    cache.upsert_sidebar_for(
+        PlaybackBackend::AppleMusicNative,
+        &[make_sidebar_test_card("p.am_1", "library-playlists", "AM 歌单")],
+        now,
+    );
+    cache.upsert_sidebar_for(
+        PlaybackBackend::QQMusic,
+        &[make_sidebar_test_card("qq_1", "qq-playlist", "QQ 歌单")],
+        now,
+    );
+    cache.upsert_sidebar_for(
+        PlaybackBackend::Bilibili,
+        &[make_sidebar_test_card("fav_1", "bili-fav", "B站收藏夹")],
+        now,
+    );
+
+    let mk_det = |id: &str, kind: &str, title: &str| ContainerDetailData {
+        id: id.to_string(),
+        kind: kind.to_string(),
+        title: title.to_string(),
+        subtitle: String::new(),
+        description: String::new(),
+        artwork_url: None,
+        motion_video_url: None,
+        tracks: vec![],
+        related_albums: vec![],
+        release_sections: vec![],
+    };
+    cache.upsert_detail(&mk_det("ne_pl_1", "ne-playlist", "网易云歌单 1"), now);
+    cache.upsert_detail(&mk_det("ne_pl_2", "ne-playlist", "网易云歌单 2"), now);
+    cache.upsert_detail(&mk_det("p.am_1", "library-playlists", "AM 歌单"), now);
+    cache.upsert_detail(&mk_det("qq_1", "qq-playlist", "QQ 歌单"), now);
+    cache.upsert_detail(&mk_det("fav_1", "bili-fav", "B站收藏夹"), now);
+
+    cache.clear_for_backend(PlaybackBackend::NetEase);
+
+    assert!(
+        cache.sidebar_for(PlaybackBackend::NetEase).is_empty(),
+        "NetEase sidebar cache must be cleared"
+    );
+    assert!(
+        !cache.details.contains_key("ne_pl_1") && !cache.details.contains_key("ne_pl_2"),
+        "NetEase playlist details must be cleared"
+    );
+    assert_eq!(cache.sidebar_for(PlaybackBackend::AppleMusicNative).len(), 1);
+    assert_eq!(cache.sidebar_for(PlaybackBackend::QQMusic).len(), 1);
+    assert_eq!(cache.sidebar_for(PlaybackBackend::Bilibili).len(), 1);
+    assert!(cache.details.contains_key("p.am_1"));
+    assert!(cache.details.contains_key("qq_1"));
+    assert!(cache.details.contains_key("fav_1"));
+}
+
+#[test]
+fn manual_playlist_refresh_deduplicates_enforces_cooldown_and_clears_deleted_playlists() {
+    use windows::core::w;
+
+    let (hwnd, com_init, mut renderer) =
+        create_offscreen_test_renderer(w!("AMLightIssue10ManualRefreshTest"));
+    let mut ui = AppUi::new(0);
+    ui.execute_action(UiAction::SetPlaybackBackend(PlaybackBackend::NetEase));
+
+    // 1. Logged-out guard shows helpful toast and does not enter refreshing state.
+    ui.execute_action(UiAction::RefreshPlaylistsManual);
+    assert!(!ui.sidebar_playlists_refreshing);
+    assert_eq!(
+        ui.banner_text.as_ref().map(|(s, is_err, _)| (s.as_str(), *is_err)),
+        Some(("请先登录当前音乐源账号后再刷新歌单", true))
+    );
+
+    // 2. Seed logged-in NetEase credentials + 2 cached playlists (also open one as ContainerDetail).
+    ui.settings.netease_uid = 10086;
+    ui.settings.netease_cookie = "MUSIC_U=valid_issue10_cookie".to_string();
+    ui.netease_account.logged_in = true;
+    let initial_pls = vec![
+        make_sidebar_test_card("ne_101", "ne-playlist", "歌单 A"),
+        make_sidebar_test_card("ne_102", "ne-playlist", "已删除歌单 B"),
+    ];
+    ui.sidebar_playlists = initial_pls.clone();
+    ui.lib_cards.insert("playlists".to_string(), initial_pls.clone());
+    ui.playlist_cache
+        .upsert_sidebar_for(PlaybackBackend::NetEase, &initial_pls, 1_700_000_000);
+
+    // 3. First manual refresh arms refreshing state & cooldown.
+    ui.execute_action(UiAction::RefreshPlaylistsManual);
+    assert!(ui.sidebar_playlists_refreshing);
+    assert!(ui.last_manual_playlist_refresh.is_some());
+    assert_eq!(
+        ui.banner_text.as_ref().map(|(s, _, _)| s.as_str()),
+        Some("正在刷新歌单，请稍候…")
+    );
+
+    // 4. Concurrent click while refreshing deduplicates cleanly.
+    let first_ts = ui.last_manual_playlist_refresh;
+    ui.execute_action(UiAction::RefreshPlaylistsManual);
+    assert!(ui.sidebar_playlists_refreshing);
+    assert_eq!(ui.last_manual_playlist_refresh, first_ts);
+    assert_eq!(
+        ui.banner_text.as_ref().map(|(s, _, _)| s.as_str()),
+        Some("正在刷新歌单，请稍候…")
+    );
+
+    // 5. Refreshed list becomes empty (all playlists deleted): lib_cards["playlists"] MUST be updated!
+    let ep = ui.sidebar_epoch;
+    let _ = ui.tx.send(AsyncMsg::SidebarPlaylistsRefreshDone {
+        backend: PlaybackBackend::NetEase,
+        epoch: ep,
+        res: Ok(Vec::new()),
+    });
+    ui.drain_messages(&mut renderer);
+    assert!(!ui.sidebar_playlists_refreshing);
+    assert!(ui.sidebar_playlists.is_empty());
+    assert_eq!(
+        ui.lib_cards.get("playlists").map(Vec::len),
+        Some(0),
+        "empty refreshed playlist list must overwrite stale lib_cards[\"playlists\"]"
+    );
+    assert!(ui.playlist_cache.sidebar_for(PlaybackBackend::NetEase).is_empty());
+    assert_eq!(
+        ui.banner_text.as_ref().map(|(s, is_err, _)| (s.as_str(), *is_err)),
+        Some(("已刷新歌单（共 0 个）", false))
+    );
+
+    // 6. Immediate repeat click within 3.0s cooldown is blocked to protect against rate-limit risk control.
+    ui.execute_action(UiAction::RefreshPlaylistsManual);
+    assert!(
+        !ui.sidebar_playlists_refreshing,
+        "cooldown must skip network hit within 3.0s"
+    );
+    assert_eq!(
+        ui.banner_text.as_ref().map(|(s, _, _)| s.as_str()),
+        Some("刷新过于频繁，请稍候再试（已规避风控）")
+    );
+
+    // 7. After cooldown expires, manual refresh error is surfaced (never swallowed).
+    ui.last_manual_playlist_refresh =
+        Some(Instant::now() - std::time::Duration::from_secs(4));
+    ui.execute_action(UiAction::RefreshPlaylistsManual);
+    assert!(ui.sidebar_playlists_refreshing);
+    let _ = ui.tx.send(AsyncMsg::SidebarPlaylistsRefreshDone {
+        backend: PlaybackBackend::NetEase,
+        epoch: ui.sidebar_epoch,
+        res: Err("HTTP 460 Cheating".to_string()),
+    });
+    ui.drain_messages(&mut renderer);
+    assert!(!ui.sidebar_playlists_refreshing);
+    assert_eq!(
+        ui.banner_text.as_ref().map(|(s, is_err, _)| (s.as_str(), *is_err)),
+        Some(("刷新歌单失败：HTTP 460 Cheating", true))
+    );
+
+    // 8. When open on a NetEase playlist detail, manual playlist refresh also invalidates & refetches it.
+    ui.route = PageRoute::ContainerDetail {
+        kind: "ne-playlist".to_string(),
+        id: "ne_101".to_string(),
+        title_hint: "歌单 A".to_string(),
+    };
+    let det_a = ContainerDetailData {
+        id: "ne_101".to_string(),
+        kind: "ne-playlist".to_string(),
+        title: "歌单 A".to_string(),
+        subtitle: String::new(),
+        description: String::new(),
+        artwork_url: None,
+        motion_video_url: None,
+        tracks: vec![],
+        related_albums: vec![],
+        release_sections: vec![],
+    };
+    ui.put_detail_mem_cache(PlaybackBackend::NetEase, "ne-playlist", "ne_101", det_a.clone());
+    ui.playlist_cache.upsert_detail(&det_a, 1_700_000_050);
+    let seq_before = ui.detail_req_seq;
+    let _ = ui.tx.send(AsyncMsg::SidebarPlaylistsRefreshDone {
+        backend: PlaybackBackend::NetEase,
+        epoch: ui.sidebar_epoch,
+        res: Ok(vec![make_sidebar_test_card("ne_101", "ne-playlist", "歌单 A")]),
+    });
+    ui.drain_messages(&mut renderer);
+    assert_eq!(ui.sidebar_playlists.len(), 1);
+    assert_eq!(ui.lib_cards.get("playlists").map(Vec::len), Some(1));
+    assert!(
+        !ui.playlist_cache.details.contains_key("ne_101"),
+        "manual playlist refresh must invalidate open playlist disk detail cache"
+    );
+    assert!(
+        ui.get_detail_mem_cache("ne-playlist", "ne_101").is_none(),
+        "manual playlist refresh must invalidate open playlist memory detail cache"
+    );
+    assert_eq!(ui.detail_req_seq, seq_before + 1);
+    assert!(ui.detail_task_abort.is_some());
+    ui.abort_pending_detail_fetch();
+
+    drop(ui);
+    drop(renderer);
+    destroy_offscreen_test_window(hwnd, com_init);
+}
+
+#[test]
+fn clear_source_playlist_cache_and_refresh_wipes_mem_and_disk_for_active_backend_only() {
+    let mut ui = AppUi::new(0);
+    ui.settings.page_cache_enabled = true;
+    ui.settings.netease_uid = 20042;
+    ui.settings.netease_cookie = "MUSIC_U=valid_clear_cache_tok".to_string();
+    ui.netease_account.logged_in = true;
+    ui.execute_action(UiAction::SetPlaybackBackend(PlaybackBackend::NetEase));
+
+    let ne_cards = vec![make_sidebar_test_card("ne_501", "ne-playlist", "网易云缓存歌单")];
+    let am_cards = vec![make_sidebar_test_card("p.am_501", "library-playlists", "AM 保留歌单")];
+    ui.sidebar_playlists = ne_cards.clone();
+    ui.lib_cards.insert("playlists".to_string(), ne_cards.clone());
+    ui.lib_route_fetched_at.insert(
+        AppUi::lib_route_cache_key(PlaybackBackend::NetEase, "playlists"),
+        Instant::now(),
+    );
+    ui.lib_route_fetched_at.insert(
+        AppUi::lib_route_cache_key(PlaybackBackend::AppleMusicNative, "playlists"),
+        Instant::now(),
+    );
+    ui.playlist_cache
+        .upsert_sidebar_for(PlaybackBackend::NetEase, &ne_cards, 1_700_000_100);
+    ui.playlist_cache
+        .upsert_sidebar_for(PlaybackBackend::AppleMusicNative, &am_cards, 1_700_000_100);
+
+    let ne_det = ContainerDetailData {
+        id: "ne_501".to_string(),
+        kind: "ne-playlist".to_string(),
+        title: "网易云缓存歌单".to_string(),
+        subtitle: String::new(),
+        description: String::new(),
+        artwork_url: None,
+        motion_video_url: None,
+        tracks: vec![],
+        related_albums: vec![],
+        release_sections: vec![],
+    };
+    let am_det = ContainerDetailData {
+        id: "p.am_501".to_string(),
+        kind: "library-playlists".to_string(),
+        title: "AM 保留歌单".to_string(),
+        subtitle: String::new(),
+        description: String::new(),
+        artwork_url: None,
+        motion_video_url: None,
+        tracks: vec![],
+        related_albums: vec![],
+        release_sections: vec![],
+    };
+    ui.playlist_cache.upsert_detail(&ne_det, 1_700_000_100);
+    ui.playlist_cache.upsert_detail(&am_det, 1_700_000_100);
+    ui.put_detail_mem_cache_arc_with_meta(
+        PlaybackBackend::NetEase,
+        "ne-playlist",
+        "ne_501",
+        std::sync::Arc::new(ne_det),
+        Some(DetailExtraMeta {
+            extra_tags: vec!["华语".to_string()],
+            ..Default::default()
+        }),
+    );
+    ui.put_detail_mem_cache_arc_with_meta(
+        PlaybackBackend::AppleMusicNative,
+        "library-playlists",
+        "p.am_501",
+        std::sync::Arc::new(am_det),
+        Some(DetailExtraMeta {
+            extra_tags: vec!["Lossless".to_string()],
+            ..Default::default()
+        }),
+    );
+
+    ui.execute_action(UiAction::ClearSourcePlaylistCacheAndRefresh);
+
+    // NetEase memory & disk caches are wiped and refresh is armed.
+    assert!(ui.playlist_cache.sidebar_for(PlaybackBackend::NetEase).is_empty());
+    assert!(!ui.playlist_cache.details.contains_key("ne_501"));
+    assert!(!ui
+        .detail_mem_cache
+        .contains_key(&AppUi::detail_cache_key(PlaybackBackend::NetEase, "ne-playlist", "ne_501")));
+    assert!(!ui
+        .detail_mem_meta_cache
+        .contains_key(&AppUi::detail_cache_key(PlaybackBackend::NetEase, "ne-playlist", "ne_501")));
+    assert!(!ui
+        .detail_mem_lru
+        .contains_key(&AppUi::detail_cache_key(PlaybackBackend::NetEase, "ne-playlist", "ne_501")));
+    assert!(!ui
+        .lib_route_fetched_at
+        .contains_key(&AppUi::lib_route_cache_key(PlaybackBackend::NetEase, "playlists")));
+    assert!(!ui.lib_cards.contains_key("playlists"));
+    assert!(ui.sidebar_playlists.is_empty());
+    assert!(ui.sidebar_playlists_refreshing);
+    assert_eq!(
+        ui.banner_text.as_ref().map(|(s, is_err, _)| (s.as_str(), *is_err)),
+        Some(("已清除歌单缓存，正在重新拉取…", false))
+    );
+
+    // Apple Music memory & disk caches remain 100% intact.
+    assert_eq!(
+        ui.playlist_cache.sidebar_for(PlaybackBackend::AppleMusicNative).len(),
+        1
+    );
+    assert!(ui.playlist_cache.details.contains_key("p.am_501"));
+    assert!(ui.detail_mem_cache.contains_key(&AppUi::detail_cache_key(
+        PlaybackBackend::AppleMusicNative,
+        "library-playlists",
+        "p.am_501"
+    )));
+    assert!(ui.detail_mem_meta_cache.contains_key(&AppUi::detail_cache_key(
+        PlaybackBackend::AppleMusicNative,
+        "library-playlists",
+        "p.am_501"
+    )));
+    assert!(ui.lib_route_fetched_at.contains_key(&AppUi::lib_route_cache_key(
+        PlaybackBackend::AppleMusicNative,
+        "playlists"
+    )));
+}
+
+#[test]
+fn refresh_current_detail_invalidates_open_playlist_and_enforces_cooldown() {
+    let mut ui = AppUi::new(0);
+    ui.settings.page_cache_enabled = true;
+    ui.execute_action(UiAction::SetPlaybackBackend(PlaybackBackend::NetEase));
+
+    let det = ContainerDetailData {
+        id: "ne_777".to_string(),
+        kind: "ne-playlist".to_string(),
+        title: "深夜歌单".to_string(),
+        subtitle: "网易云歌单".to_string(),
+        description: "精选曲目".to_string(),
+        artwork_url: None,
+        motion_video_url: None,
+        tracks: vec![],
+        related_albums: vec![],
+        release_sections: vec![],
+    };
+    ui.route = PageRoute::ContainerDetail {
+        kind: det.kind.clone(),
+        id: det.id.clone(),
+        title_hint: det.title.clone(),
+    };
+    ui.detail_data = Some(det.clone());
+    ui.put_detail_mem_cache_arc_with_meta(
+        PlaybackBackend::NetEase,
+        &det.kind,
+        &det.id,
+        std::sync::Arc::new(det.clone()),
+        Some(DetailExtraMeta {
+            extra_tags: vec!["流行".to_string()],
+            ..Default::default()
+        }),
+    );
+    ui.playlist_cache.upsert_detail(&det, 1_700_000_200);
+
+    let seq_before = ui.detail_req_seq;
+    ui.execute_action(UiAction::RefreshCurrentDetail);
+
+    let mem_key = AppUi::detail_cache_key(PlaybackBackend::NetEase, "ne-playlist", "ne_777");
+    assert!(!ui.detail_mem_cache.contains_key(&mem_key));
+    assert!(!ui.detail_mem_meta_cache.contains_key(&mem_key));
+    assert!(!ui.playlist_cache.details.contains_key("ne_777"));
+    assert_eq!(ui.detail_req_seq, seq_before + 1);
+    assert!(ui.detail_task_abort.is_some());
+    ui.abort_pending_detail_fetch();
+    assert!(ui.last_manual_detail_refresh.is_some());
+    assert_eq!(
+        ui.banner_text.as_ref().map(|(s, is_err, _)| (s.as_str(), *is_err)),
+        Some(("正在刷新当前歌单曲目…", false))
+    );
+
+    // Repeat within 3.0s cooldown is blocked and does NOT advance detail_req_seq.
+    ui.execute_action(UiAction::RefreshCurrentDetail);
+    assert_eq!(ui.detail_req_seq, seq_before + 1);
+    assert_eq!(
+        ui.banner_text.as_ref().map(|(s, _, _)| s.as_str()),
+        Some("刷新过于频繁，请稍候再试（已规避风控）")
+    );
+}
+
+#[test]
+fn issue10_netease_refresh_offscreen_d2d_hit_regions_and_proof_pngs() {
+    use settings_nav::SettingsSectionId;
+    use windows::core::w;
+    use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+    use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, WS_EX_TOOLWINDOW, WS_POPUP};
+
+    let com_init = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
+    let hwnd = unsafe {
+        CreateWindowExW(
+            WS_EX_TOOLWINDOW,
+            w!("STATIC"),
+            w!("AMLightIssue10RefreshProof"),
+            WS_POPUP,
+            -32000,
+            -32000,
+            1280,
+            820,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("create 1280x820 offscreen test hwnd")
+    };
+    let mut renderer = D2DRenderer::new(hwnd, 1280, 820, 1.0).expect("D2DRenderer::new 1280x820");
+    let dump_dir = std::env::var_os("AM_LIGHT_ISSUE10_PROOF_DIR").map(PathBuf::from);
+    if let Some(ref dir) = dump_dir {
+        let _ = std::fs::create_dir_all(dir);
+    }
+
+    let mut ui = AppUi::new(0);
+    ui.settings.language = AppLanguage::ZhCn;
+    i18n::set_active_language(AppLanguage::ZhCn);
+    ui.settings.reduce_motion = true;
+    ui.settings.liquid_glass_enabled = true;
+    ui.settings.reduce_transparency = false;
+    ui.settings.visual_render_tier = VisualRenderTier::Eco;
+    ui.settings.theme_mode = AppThemeMode::Dark;
+    Theme::set_light_mode(false);
+
+    // Seed realistic logged-in NetEase account & playlists
+    ui.settings.netease_uid = 1880246;
+    ui.settings.netease_cookie = "MUSIC_U=proof_netease_session_cookie".to_string();
+    ui.settings.netease_nickname = "夜航听歌人".to_string();
+    ui.settings.netease_is_vip = true;
+    ui.settings.netease_vip_level = 6;
+    ui.settings.netease_vip_label = "黑胶 VIP · Lv.6".to_string();
+    ui.netease_account = netease_api::NetEaseAccountInfo {
+        logged_in: true,
+        uid: 1880246,
+        nickname: "夜航听歌人".to_string(),
+        vip_type: 11,
+        vip_level: 6,
+        vip_label: "黑胶 VIP · Lv.6".to_string(),
+        is_vip: true,
+        message: "已保存登录：夜航听歌人 · 黑胶 VIP · Lv.6 (UID 1880246)".to_string(),
+    };
+    ui.execute_action(UiAction::SetPlaybackBackend(PlaybackBackend::NetEase));
+
+    let sample_pls = vec![
+        MediaCardItem {
+            id: "ne_9001".to_string(),
+            kind: "ne-playlist".to_string(),
+            title: "我喜欢的音乐".to_string(),
+            subtitle: "128 首 · 网易云歌单".to_string(),
+            description: "红心收藏".to_string(),
+            artwork_url: None,
+            badge: Some("红心".to_string()),
+            track_input: None,
+        },
+        MediaCardItem {
+            id: "ne_9002".to_string(),
+            kind: "ne-playlist".to_string(),
+            title: "深夜歌单 · 城市微风".to_string(),
+            subtitle: "46 首 · 自建歌单".to_string(),
+            description: "夜班循环".to_string(),
+            artwork_url: None,
+            badge: None,
+            track_input: None,
+        },
+        MediaCardItem {
+            id: "ne_9003".to_string(),
+            kind: "ne-playlist".to_string(),
+            title: "日系 City Pop 精选".to_string(),
+            subtitle: "62 首 · 收藏歌单".to_string(),
+            description: "复古合成器".to_string(),
+            artwork_url: None,
+            badge: None,
+            track_input: None,
+        },
+        MediaCardItem {
+            id: "ne_9004".to_string(),
+            kind: "ne-playlist".to_string(),
+            title: "专注编码 · 纯音乐".to_string(),
+            subtitle: "38 首 · 自建歌单".to_string(),
+            description: "白噪音与后摇".to_string(),
+            artwork_url: None,
+            badge: None,
+            track_input: None,
+        },
+    ];
+    ui.sidebar_playlists = sample_pls.clone();
+    ui.lib_cards.insert("playlists".to_string(), sample_pls.clone());
+    ui.lib_cards_rev = ui.lib_cards_rev.wrapping_add(1);
+
+    // Proof 1: Sidebar Playlists header icon + All Playlists (`LibPlaylists`) header pill (Dark Mode)
+    ui.route = PageRoute::LibPlaylists;
+    ui.route_trans = 1.0;
+    for _ in 0..3 {
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+    }
+    assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+
+    let sb_toggle_idx = ui
+        .hit_regions
+        .iter()
+        .position(|hr| matches!(hr.action, UiAction::ToggleSectionPlaylists))
+        .expect("Sidebar Playlists accordion ToggleSectionPlaylists hit region must exist");
+    let sb_refresh_idx = ui
+        .hit_regions
+        .iter()
+        .position(|hr| {
+            matches!(hr.action, UiAction::RefreshPlaylistsManual)
+                && hr.rect.right() <= Theme::SIDEBAR_WIDTH
+        })
+        .expect("Sidebar Playlists header RefreshPlaylistsManual hit region must exist");
+    assert!(
+        sb_refresh_idx > sb_toggle_idx,
+        "Sidebar refresh hit region must be pushed AFTER ToggleSectionPlaylists so clicking refresh never collapses accordion"
+    );
+    let sb_ref_rect = ui.hit_regions[sb_refresh_idx].rect;
+    assert!((sb_ref_rect.w - 22.0).abs() <= 1.0 && (sb_ref_rect.h - 22.0).abs() <= 1.0);
+
+    let hdr_refresh_rect = ui
+        .hit_regions
+        .iter()
+        .find(|hr| {
+            matches!(hr.action, UiAction::RefreshPlaylistsManual)
+                && hr.rect.x > Theme::SIDEBAR_WIDTH
+        })
+        .expect("LibPlaylists header RefreshPlaylistsManual pill hit region must exist")
+        .rect;
+    assert!(hdr_refresh_rect.w >= 100.0 && hdr_refresh_rect.h >= 30.0);
+
+    // Clicking sidebar refresh center triggers RefreshPlaylistsManual without collapsing playlists section!
+    assert!(ui.sec_playlists_open);
+    let top_hit = ui
+        .hit_regions
+        .iter()
+        .rev()
+        .find(|hr| hr.rect.contains(sb_ref_rect.center_x(), sb_ref_rect.center_y()))
+        .expect("top-most hit at sidebar refresh center");
+    assert!(matches!(top_hit.action, UiAction::RefreshPlaylistsManual));
+
+    if let Some(ref dir) = dump_dir {
+        renderer
+            .save_backbuffer_to_png(&dir.join("issue10_sidebar_and_libplaylists_refresh_dark_1280x820.png"))
+            .expect("save issue10_sidebar_and_libplaylists_refresh_dark_1280x820.png");
+    }
+
+    // Verify spinning state and Light Mode on LibPlaylists also render with 0 D2D errors
+    ui.sidebar_playlists_refreshing = true;
+    ui.spinner_phase = 0.35;
+    ui.step_and_render_ex(&mut renderer, 0.016, false);
+    assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+    ui.sidebar_playlists_refreshing = false;
+
+    ui.settings.theme_mode = AppThemeMode::Light;
+    Theme::set_light_mode(true);
+    ui.step_and_render_ex(&mut renderer, 0.016, false);
+    assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+    assert!(ui.hit_regions.iter().any(|hr| {
+        matches!(hr.action, UiAction::RefreshPlaylistsManual)
+            && hr.rect.x > Theme::SIDEBAR_WIDTH
+    }));
+
+    // Proof 2: Settings -> Sources -> NetEase Account Card (`刷新歌单` + `清除歌单缓存`) in Dark Mode
+    ui.settings.theme_mode = AppThemeMode::Dark;
+    Theme::set_light_mode(false);
+    ui.execute_action(UiAction::OpenSettingsSubpage(SettingsSectionId::Sources));
+    ui.route_trans = 1.0;
+    for _ in 0..3 {
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+    }
+    assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+
+    let settings_refresh_rect = ui
+        .hit_regions
+        .iter()
+        .find(|hr| {
+            matches!(hr.action, UiAction::RefreshPlaylistsManual)
+                && hr.rect.x > Theme::SIDEBAR_WIDTH
+        })
+        .expect("Settings NetEase card RefreshPlaylistsManual button must exist")
+        .rect;
+    let settings_clear_rect = ui
+        .hit_regions
+        .iter()
+        .find(|hr| matches!(hr.action, UiAction::ClearSourcePlaylistCacheAndRefresh))
+        .expect("Settings NetEase card ClearSourcePlaylistCacheAndRefresh button must exist")
+        .rect;
+    let settings_logout_rect = ui
+        .hit_regions
+        .iter()
+        .find(|hr| matches!(hr.action, UiAction::ClearNetEaseAuth))
+        .expect("Settings NetEase card ClearNetEaseAuth button must exist")
+        .rect;
+    assert!(
+        settings_refresh_rect.right() <= settings_clear_rect.x + 0.5
+            || (settings_refresh_rect.y - settings_clear_rect.y).abs() >= 28.0,
+        "Refresh and Clear Cache pills must never overlap"
+    );
+    assert!(
+        settings_logout_rect.right() <= 1280.0 - 20.0,
+        "All NetEase action pills must stay cleanly within card bounds"
+    );
+    if let Some(ref dir) = dump_dir {
+        renderer
+            .save_backbuffer_to_png(&dir.join("issue10_netease_settings_refresh_clear_cache_dark_1280x820.png"))
+            .expect("save issue10_netease_settings_refresh_clear_cache_dark_1280x820.png");
+    }
+
+    // Verify English locale multi-row wrapping & Light Mode on NetEase Settings card never clip
+    ui.settings.language = AppLanguage::En;
+    i18n::set_active_language(AppLanguage::En);
+    ui.settings.theme_mode = AppThemeMode::Light;
+    Theme::set_light_mode(true);
+    ui.step_and_render_ex(&mut renderer, 0.016, false);
+    assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+    assert!(ui
+        .hit_regions
+        .iter()
+        .any(|hr| matches!(hr.action, UiAction::ClearSourcePlaylistCacheAndRefresh)));
+    ui.settings.language = AppLanguage::ZhCn;
+    i18n::set_active_language(AppLanguage::ZhCn);
+
+    // Proof 3: Playlist Detail (`ContainerDetail`) Hero Action Row circular refresh button in Light Mode
+    let detail_tracks = vec![
+        AgentTrackInput {
+            id: "ne:1901371647".to_string(),
+            catalog_id: Some("1901371647".to_string()),
+            name: "夜航星".to_string(),
+            artist_name: "不才 / 三体宇宙".to_string(),
+            album_name: "我的三体之章北海传".to_string(),
+            duration_sec: 256.0,
+            ..Default::default()
+        },
+        AgentTrackInput {
+            id: "ne:186016".to_string(),
+            catalog_id: Some("186016".to_string()),
+            name: "晴天".to_string(),
+            artist_name: "周杰伦".to_string(),
+            album_name: "叶惠美".to_string(),
+            duration_sec: 269.0,
+            ..Default::default()
+        },
+        AgentTrackInput {
+            id: "ne:28854182".to_string(),
+            catalog_id: Some("28854182".to_string()),
+            name: "Plastic Love".to_string(),
+            artist_name: "竹内まりや".to_string(),
+            album_name: "VARIETY".to_string(),
+            duration_sec: 293.0,
+            ..Default::default()
+        },
+    ];
+    let detail_sample = ContainerDetailData {
+        id: "ne_9002".to_string(),
+        kind: "ne-playlist".to_string(),
+        title: "深夜歌单 · 城市微风".to_string(),
+        subtitle: "夜航听歌人 · 网易云歌单 · 3 首曲目".to_string(),
+        description: "手动刷新歌单与单页曲目缓存验证视图：支持 3 秒防风控冷却与自动去重。".to_string(),
+        artwork_url: None,
+        motion_video_url: None,
+        tracks: detail_tracks,
+        related_albums: vec![],
+        release_sections: vec![],
+    };
+    ui.settings.theme_mode = AppThemeMode::Light;
+    Theme::set_light_mode(true);
+    ui.route = PageRoute::ContainerDetail {
+        kind: detail_sample.kind.clone(),
+        id: detail_sample.id.clone(),
+        title_hint: detail_sample.title.clone(),
+    };
+    ui.detail_data = Some(detail_sample);
+    ui.detail_data_rev = ui.detail_data_rev.wrapping_add(1);
+    ui.detail_loading = false;
+    ui.route_trans = 1.0;
+    for _ in 0..3 {
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+    }
+    assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+
+    let detail_refresh_rect = ui
+        .hit_regions
+        .iter()
+        .find(|hr| matches!(hr.action, UiAction::RefreshCurrentDetail))
+        .expect("Playlist Detail hero action bar RefreshCurrentDetail button must exist")
+        .rect;
+    assert!((detail_refresh_rect.w - 42.0).abs() <= 0.5 && (detail_refresh_rect.h - 42.0).abs() <= 0.5);
+
+    if let Some(ref dir) = dump_dir {
+        renderer
+            .save_backbuffer_to_png(&dir.join("issue10_playlist_detail_refresh_light_1280x820.png"))
+            .expect("save issue10_playlist_detail_refresh_light_1280x820.png");
+    }
+
+    // Verify Dark Mode on Playlist Detail also registers RefreshCurrentDetail with 0 D2D errors
+    ui.settings.theme_mode = AppThemeMode::Dark;
+    Theme::set_light_mode(false);
+    ui.step_and_render_ex(&mut renderer, 0.016, false);
+    assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+    assert!(ui
+        .hit_regions
+        .iter()
+        .any(|hr| matches!(hr.action, UiAction::RefreshCurrentDetail)));
+
+    // Artist detail must NOT show RefreshCurrentDetail
+    ui.detail_data.as_mut().unwrap().kind = "ne-artist".to_string();
+    ui.route = PageRoute::ContainerDetail {
+        kind: "ne-artist".to_string(),
+        id: "ne_artist_1".to_string(),
+        title_hint: "艺人页".to_string(),
+    };
+    ui.step_and_render_ex(&mut renderer, 0.016, false);
+    assert!(
+        !ui.hit_regions
+            .iter()
+            .any(|hr| matches!(hr.action, UiAction::RefreshCurrentDetail)),
+        "Artist detail page must not render RefreshCurrentDetail button"
+    );
+
+    drop(ui);
+    drop(renderer);
+    destroy_offscreen_test_window(hwnd, com_init);
+}

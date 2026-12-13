@@ -976,8 +976,15 @@ impl AppUi {
         let pl_t = self.sec_playlists_spring.value.clamp(0.0, 1.0);
         let pl_hdr = RectF::new(x0 + pad_x, y, sb.w - pad_x * 2.0, 28.0);
         if pl_hdr.bottom() >= nav_clip.y && pl_hdr.y <= nav_clip.bottom() {
+            let show_pl_refresh =
+                self.has_sidebar_playlist_credentials(self.settings.playback_backend);
+            let ref_btn = RectF::new(pl_hdr.right() - 44.0, pl_hdr.y + 3.0, 22.0, 22.0);
+            let ref_hov = show_pl_refresh
+                && nav_clip.contains(self.mouse_pos.0, self.mouse_pos.1)
+                && ref_btn.contains(self.mouse_pos.0, self.mouse_pos.1);
             let ph_hov = nav_clip.contains(self.mouse_pos.0, self.mouse_pos.1)
-                && pl_hdr.contains(self.mouse_pos.0, self.mouse_pos.1);
+                && pl_hdr.contains(self.mouse_pos.0, self.mouse_pos.1)
+                && !ref_hov;
             let ph_t = self.eval_hover_alpha(fnv1a_hover_key("sb_hdr", "pls"), ph_hov);
             if ph_t > 0.01 {
                 let rh = Theme::row_hover();
@@ -988,9 +995,14 @@ impl AppUi {
                 );
             }
             let hdr_col = Theme::text_muted().lerp(Theme::text_primary(), ph_t * 0.65);
+            let title_max_w = if show_pl_refresh {
+                (ref_btn.x - (pl_hdr.x + 4.0) - 6.0).max(60.0)
+            } else {
+                120.0
+            };
             r.draw_text(
                 "播放列表",
-                RectF::new(pl_hdr.x + 4.0, pl_hdr.y, 120.0, 28.0),
+                RectF::new(pl_hdr.x + 4.0, pl_hdr.y, title_max_w, 28.0),
                 12.5,
                 600,
                 hdr_col,
@@ -998,6 +1010,33 @@ impl AppUi {
                 true,
                 false,
             );
+            if show_pl_refresh {
+                let ref_t = self.eval_hover_alpha(fnv1a_hover_key("sb_hdr", "pls_ref"), ref_hov);
+                if ref_t > 0.01 {
+                    let rh = Theme::row_hover();
+                    r.fill_rounded_rect(ref_btn, 6.0, rh.with_alpha(rh.a * 0.90 * ref_t));
+                }
+                let icon_col = if self.sidebar_playlists_refreshing {
+                    Theme::accent()
+                } else {
+                    Theme::text_muted().lerp(Theme::text_primary(), ref_t.max(ph_t * 0.45))
+                };
+                if self.sidebar_playlists_refreshing {
+                    r.draw_loading_spinner(
+                        ref_btn.center_x(),
+                        ref_btn.center_y(),
+                        5.8,
+                        if self.settings.reduce_motion {
+                            0.0
+                        } else {
+                            self.spinner_phase
+                        },
+                        icon_col,
+                    );
+                } else {
+                    r.draw_icon(SfIcon::Refresh, ref_btn.inset(5.0, 5.0), icon_col);
+                }
+            }
             r.draw_chevron_morph(
                 RectF::new(pl_hdr.right() - 18.0, pl_hdr.y + 7.5, 13.0, 13.0),
                 pl_t,
@@ -1008,6 +1047,14 @@ impl AppUi {
                     rect: clipped,
                     action: UiAction::ToggleSectionPlaylists,
                 });
+            }
+            if show_pl_refresh {
+                if let Some(clipped_ref) = intersect_rect(ref_btn, nav_clip) {
+                    self.hit_regions.push(HitRegion {
+                        rect: clipped_ref,
+                        action: UiAction::RefreshPlaylistsManual,
+                    });
+                }
             }
         }
         y += 30.0;

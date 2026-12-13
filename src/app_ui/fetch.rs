@@ -2876,6 +2876,50 @@ impl AppUi {
     }
 
     pub fn fetch_sidebar_playlists(&self) {
+        self.dispatch_sidebar_playlists_fetch(false);
+    }
+
+    pub fn fetch_sidebar_playlists_ex(&mut self, manual: bool) -> bool {
+        let backend = self.settings.playback_backend;
+        if !self.has_sidebar_playlist_credentials(backend) {
+            return false;
+        }
+        if manual {
+            self.sidebar_playlists_refreshing = true;
+            if self.wake_hwnd == 0 {
+                return true;
+            }
+        }
+        self.dispatch_sidebar_playlists_fetch(manual);
+        true
+    }
+
+    fn send_sidebar_playlist_result(
+        tx: &Sender<AsyncMsg>,
+        hwnd: usize,
+        backend: PlaybackBackend,
+        epoch: u64,
+        manual: bool,
+        res: Result<Vec<MediaCardItem>, String>,
+    ) {
+        if manual {
+            let _ = tx.send(AsyncMsg::SidebarPlaylistsRefreshDone {
+                backend,
+                epoch,
+                res,
+            });
+            Self::post_ui_wake(hwnd);
+        } else if let Ok(playlists) = res {
+            let _ = tx.send(AsyncMsg::SidebarPlaylistsLoaded {
+                backend,
+                epoch,
+                playlists,
+            });
+            Self::post_ui_wake(hwnd);
+        }
+    }
+
+    fn dispatch_sidebar_playlists_fetch(&self, manual: bool) {
         let tx = self.tx.clone();
         let hwnd = self.wake_hwnd;
         let backend = self.settings.playback_backend;
@@ -2888,9 +2932,8 @@ impl AppUi {
                     return;
                 }
                 self.rt.spawn(async move {
-                    if let Ok(pls) = netease_api::fetch_user_playlists(uid, &ck).await {
-                        let cards: Vec<MediaCardItem> = pls
-                            .into_iter()
+                    let res = netease_api::fetch_user_playlists(uid, &ck).await.map(|pls| {
+                        pls.into_iter()
                             .map(|c| MediaCardItem {
                                 id: c.id,
                                 kind: c.kind,
@@ -2901,14 +2944,16 @@ impl AppUi {
                                 badge: c.badge,
                                 track_input: c.track_input,
                             })
-                            .collect();
-                        let _ = tx.send(AsyncMsg::SidebarPlaylistsLoaded {
-                            backend: PlaybackBackend::NetEase,
-                            epoch,
-                            playlists: cards,
-                        });
-                        Self::post_ui_wake(hwnd);
-                    }
+                            .collect()
+                    });
+                    Self::send_sidebar_playlist_result(
+                        &tx,
+                        hwnd,
+                        PlaybackBackend::NetEase,
+                        epoch,
+                        manual,
+                        res,
+                    );
                 });
                 return;
             }
@@ -2918,9 +2963,8 @@ impl AppUi {
                     return;
                 }
                 self.rt.spawn(async move {
-                    if let Ok(pls) = qq_api::fetch_user_playlists(&ck).await {
-                        let cards: Vec<MediaCardItem> = pls
-                            .into_iter()
+                    let res = qq_api::fetch_user_playlists(&ck).await.map(|pls| {
+                        pls.into_iter()
                             .map(|c| MediaCardItem {
                                 id: c.id,
                                 kind: c.kind,
@@ -2931,14 +2975,16 @@ impl AppUi {
                                 badge: c.badge,
                                 track_input: None,
                             })
-                            .collect();
-                        let _ = tx.send(AsyncMsg::SidebarPlaylistsLoaded {
-                            backend: PlaybackBackend::QQMusic,
-                            epoch,
-                            playlists: cards,
-                        });
-                        Self::post_ui_wake(hwnd);
-                    }
+                            .collect()
+                    });
+                    Self::send_sidebar_playlist_result(
+                        &tx,
+                        hwnd,
+                        PlaybackBackend::QQMusic,
+                        epoch,
+                        manual,
+                        res,
+                    );
                 });
                 return;
             }
@@ -2948,29 +2994,34 @@ impl AppUi {
                     return;
                 }
                 self.rt.spawn(async move {
-                    if let Ok(bundle) = local_media::scan_and_fetch_home(&sources, false).await {
-                        let mut cards: Vec<MediaCardItem> = bundle
-                            .playlists
-                            .into_iter()
-                            .map(local_card_to_media_card)
-                            .collect();
-                        let mut seen: HashSet<(String, String)> = cards
-                            .iter()
-                            .map(|c| (c.kind.clone(), c.id.clone()))
-                            .collect();
-                        for f in bundle.folders {
-                            let mc = local_card_to_media_card(f);
-                            if seen.insert((mc.kind.clone(), mc.id.clone())) {
-                                cards.push(mc);
+                    let res = local_media::scan_and_fetch_home(&sources, manual)
+                        .await
+                        .map(|bundle| {
+                            let mut cards: Vec<MediaCardItem> = bundle
+                                .playlists
+                                .into_iter()
+                                .map(local_card_to_media_card)
+                                .collect();
+                            let mut seen: HashSet<(String, String)> = cards
+                                .iter()
+                                .map(|c| (c.kind.clone(), c.id.clone()))
+                                .collect();
+                            for f in bundle.folders {
+                                let mc = local_card_to_media_card(f);
+                                if seen.insert((mc.kind.clone(), mc.id.clone())) {
+                                    cards.push(mc);
+                                }
                             }
-                        }
-                        let _ = tx.send(AsyncMsg::SidebarPlaylistsLoaded {
-                            backend: PlaybackBackend::Local,
-                            epoch,
-                            playlists: cards,
+                            cards
                         });
-                        Self::post_ui_wake(hwnd);
-                    }
+                    Self::send_sidebar_playlist_result(
+                        &tx,
+                        hwnd,
+                        PlaybackBackend::Local,
+                        epoch,
+                        manual,
+                        res,
+                    );
                 });
                 return;
             }
@@ -2980,16 +3031,19 @@ impl AppUi {
                     return;
                 }
                 self.rt.spawn(async move {
-                    let favs = bilibili_api::fetch_user_favorites(&ck)
-                        .await
-                        .unwrap_or_default();
-                    let cards = build_bili_sidebar_playlists(favs);
-                    let _ = tx.send(AsyncMsg::SidebarPlaylistsLoaded {
-                        backend: PlaybackBackend::Bilibili,
+                    let res = match bilibili_api::fetch_user_favorites(&ck).await {
+                        Ok(favs) => Ok(build_bili_sidebar_playlists(favs)),
+                        Err(e) if manual => Err(e),
+                        Err(_) => Ok(build_bili_sidebar_playlists(Vec::new())),
+                    };
+                    Self::send_sidebar_playlist_result(
+                        &tx,
+                        hwnd,
+                        PlaybackBackend::Bilibili,
                         epoch,
-                        playlists: cards,
-                    });
-                    Self::post_ui_wake(hwnd);
+                        manual,
+                        res,
+                    );
                 });
                 return;
             }
@@ -2999,16 +3053,17 @@ impl AppUi {
                     return;
                 }
                 self.rt.spawn(async move {
-                    if let Ok(pls) = spotify_api::fetch_user_library_playlists(&tok).await {
-                        let cards: Vec<MediaCardItem> =
-                            pls.into_iter().map(spotify_card_to_media_card).collect();
-                        let _ = tx.send(AsyncMsg::SidebarPlaylistsLoaded {
-                            backend: PlaybackBackend::Spotify,
-                            epoch,
-                            playlists: cards,
-                        });
-                        Self::post_ui_wake(hwnd);
-                    }
+                    let res = spotify_api::fetch_user_library_playlists(&tok)
+                        .await
+                        .map(|pls| pls.into_iter().map(spotify_card_to_media_card).collect());
+                    Self::send_sidebar_playlist_result(
+                        &tx,
+                        hwnd,
+                        PlaybackBackend::Spotify,
+                        epoch,
+                        manual,
+                        res,
+                    );
                 });
                 return;
             }
@@ -3021,7 +3076,7 @@ impl AppUi {
         };
         let sf = self.settings.storefront.clone();
         self.rt.spawn(async move {
-            if let Ok(items) = am_api::fetch_am_paginated_data(
+            let res = am_api::fetch_am_paginated_data(
                 "v1/me/library/playlists?limit=100&l=zh-Hans-CN",
                 Some(utok),
                 Some(sf),
@@ -3029,15 +3084,8 @@ impl AppUi {
                 true,
             )
             .await
-            {
-                let cards = parse_media_cards_slice(&items, "library-playlists");
-                let _ = tx.send(AsyncMsg::SidebarPlaylistsLoaded {
-                    backend,
-                    epoch,
-                    playlists: cards,
-                });
-                Self::post_ui_wake(hwnd);
-            }
+            .map(|items| parse_media_cards_slice(&items, "library-playlists"));
+            Self::send_sidebar_playlist_result(&tx, hwnd, backend, epoch, manual, res);
         });
     }
 }

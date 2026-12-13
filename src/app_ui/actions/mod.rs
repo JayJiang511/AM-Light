@@ -674,6 +674,90 @@ impl AppUi {
                 }
                 self.set_banner("正在刷新当前页面数据...".to_string(), false);
             }
+            UiAction::RefreshPlaylistsManual => {
+                let backend = self.settings.playback_backend;
+                if !self.has_sidebar_playlist_credentials(backend) {
+                    self.set_banner(
+                        "请先登录当前音乐源账号后再刷新歌单".to_string(),
+                        true,
+                    );
+                    return;
+                }
+                if self.sidebar_playlists_refreshing {
+                    self.set_banner("正在刷新歌单，请稍候…".to_string(), false);
+                    return;
+                }
+                if self.last_manual_playlist_refresh.is_some_and(|t| {
+                    t.elapsed().as_secs_f64() < MANUAL_REFRESH_COOLDOWN_SEC
+                }) {
+                    self.set_banner(
+                        "刷新过于频繁，请稍候再试（已规避风控）".to_string(),
+                        false,
+                    );
+                    return;
+                }
+                self.last_manual_playlist_refresh = Some(Instant::now());
+                self.lib_route_fetched_at
+                    .remove(&Self::lib_route_cache_key(backend, "playlists"));
+                if self.fetch_sidebar_playlists_ex(true) {
+                    self.set_banner("正在刷新歌单，请稍候…".to_string(), false);
+                }
+            }
+            UiAction::ClearSourcePlaylistCacheAndRefresh => {
+                let backend = self.settings.playback_backend;
+                if self.sidebar_playlists_refreshing {
+                    self.set_banner("正在刷新歌单，请稍候…".to_string(), false);
+                    return;
+                }
+                if self.last_manual_playlist_refresh.is_some_and(|t| {
+                    t.elapsed().as_secs_f64() < MANUAL_REFRESH_COOLDOWN_SEC
+                }) {
+                    self.set_banner(
+                        "刷新过于频繁，请稍候再试（已规避风控）".to_string(),
+                        false,
+                    );
+                    return;
+                }
+                self.clear_source_playlist_cache(backend);
+                if !self.has_sidebar_playlist_credentials(backend) {
+                    self.set_banner(
+                        "请先登录当前音乐源账号后再刷新歌单".to_string(),
+                        true,
+                    );
+                    return;
+                }
+                self.last_manual_playlist_refresh = Some(Instant::now());
+                if self.fetch_sidebar_playlists_ex(true) {
+                    self.set_banner("已清除歌单缓存，正在重新拉取…".to_string(), false);
+                }
+            }
+            UiAction::RefreshCurrentDetail => {
+                let PageRoute::ContainerDetail {
+                    kind,
+                    id,
+                    title_hint,
+                } = self.route.clone()
+                else {
+                    return;
+                };
+                if kind == "am-virtual-playlist" || am_import::is_virtual_playlist_id(&id) {
+                    return;
+                }
+                if self.last_manual_detail_refresh.is_some_and(|t| {
+                    t.elapsed().as_secs_f64() < MANUAL_REFRESH_COOLDOWN_SEC
+                }) {
+                    self.set_banner(
+                        "刷新过于频繁，请稍候再试（已规避风控）".to_string(),
+                        false,
+                    );
+                    return;
+                }
+                let backend = self.settings.playback_backend;
+                self.last_manual_detail_refresh = Some(Instant::now());
+                self.invalidate_container_detail_cache(backend, &kind, &id);
+                self.fetch_container_detail_ex(kind, id, title_hint, true);
+                self.set_banner("正在刷新当前歌单曲目…".to_string(), false);
+            }
             UiAction::OpenDownloadsFolder => {
                 let tx = self.tx.clone();
                 self.rt.spawn(async move {

@@ -5008,6 +5008,48 @@ static EXACT_TABLE: Lazy<HashMap<&'static str, [&'static str; 4]>> = Lazy::new(|
             "ゲストでも検索・再生可能です。ログインするとお気に入り同期と高音質が利用できます。",
             "게스트 모드로 계속 탐색할 수 있으며, 로그인 시 즐겨찾기 동기화와 고음질이 활성화됩니다."
         ]),
+        ("刷新歌单", [
+            "重新整理歌單",
+            "Refresh Playlists",
+            "プレイリストを更新",
+            "재생목록 새로고침"
+        ]),
+        ("清除歌单缓存", [
+            "清除歌單快取",
+            "Clear Playlist Cache",
+            "プレイリストキャッシュ消去",
+            "재생목록 캐시 지우기"
+        ]),
+        ("正在刷新歌单，请稍候…", [
+            "正在重新整理歌單，請稍候…",
+            "Refreshing playlists, please wait…",
+            "プレイリストを更新しています…",
+            "재생목록을 새로고침하는 중입니다…"
+        ]),
+        ("刷新过于频繁，请稍候再试（已规避风控）", [
+            "重新整理過於頻繁，請稍候再試（已規避風控）",
+            "Refreshing too frequently, please wait a moment (rate-limit protection)",
+            "更新が頻繁すぎます。しばらくしてから再試行してください（制限回避）",
+            "새로고침이 너무 잦습니다. 잠시 후 다시 시도해 주세요 (요청 제한 보호)"
+        ]),
+        ("已清除歌单缓存，正在重新拉取…", [
+            "已清除歌單快取，正在重新拉取…",
+            "Playlist cache cleared, refetching…",
+            "プレイリストのキャッシュを消去しました。再取得しています…",
+            "재생목록 캐시를 지웠습니다. 다시 불러오는 중…"
+        ]),
+        ("请先登录当前音乐源账号后再刷新歌单", [
+            "請先登入目前音樂來源帳號後再重新整理歌單",
+            "Sign in to the current music source before refreshing playlists",
+            "プレイリストを更新するには現在の音源アカウントにログインしてください",
+            "재생목록을 새로고침하려면 현재 음악 소스 계정에 먼저 로그인하세요"
+        ]),
+        ("正在刷新当前歌单曲目…", [
+            "正在重新整理目前歌單曲目…",
+            "Refreshing current playlist tracks…",
+            "現在のプレイリストの曲目を更新しています…",
+            "현재 재생목록 트랙을 새로고침하는 중…"
+        ]),
     ];
 
     let mut map = HashMap::with_capacity(entries.len() * 2);
@@ -5064,7 +5106,7 @@ pub fn translate_ui_text_for<'a>(input: &'a str, lang: ResolvedLang) -> Cow<'a, 
                 | '出' | '预' | '会' | '命' | '切' | 'P' | '查' | '专' | '单' | '现' | '合' | '参'
                 | '剩' | '定' | '本' | 'B' | '扫' | '获' | '验' | '推' | '同' | '被' | '虚' | '跟'
                 | '多' | 'S' | '设' | '未' | '后' | '网' | '连' | '等' | '锁' | '看' | '目' | '尚'
-                | '生' | '轮' | '管' | '匹' | '导' | '0'..='9'
+                | '生' | '轮' | '管' | '匹' | '导' | '刷' | '0'..='9'
         )
     );
     if !may_match_prefix && !has_mid_dot {
@@ -5099,6 +5141,31 @@ pub fn translate_ui_text_for<'a>(input: &'a str, lang: ResolvedLang) -> Cow<'a, 
                 }
             }
         }
+    }
+    if let Some(rest) = input.strip_prefix("已刷新歌单（共 ") {
+        if let Some(cnt) = rest.strip_suffix(" 个）") {
+            if !cnt.is_empty() && cnt.chars().all(|c| c.is_ascii_digit()) {
+                return Cow::Owned(match lang {
+                    ResolvedLang::ZhTw => format!("已重新整理歌單（共 {cnt} 個）"),
+                    ResolvedLang::En => format!("Playlists refreshed ({cnt} total)"),
+                    ResolvedLang::Ja => format!("プレイリストを更新しました（計 {cnt} 件）"),
+                    ResolvedLang::Ko => format!("재생목록을 새로고침했습니다 (총 {cnt}개)"),
+                    ResolvedLang::ZhCn => input.to_string(),
+                });
+            }
+        }
+    }
+    if let Some(rest) = input.strip_prefix("刷新歌单失败：") {
+        let p = pick(
+            lang,
+            [
+                "重新整理歌單失敗：",
+                "Failed to refresh playlists: ",
+                "プレイリストの更新に失敗しました：",
+                "재생목록 새로고침 실패: ",
+            ],
+        );
+        return Cow::Owned(format!("{p}{rest}"));
     }
     if let Some(rest) = input.strip_prefix("待播清单 (") {
         let p = pick(lang, ["待播清單 (", "Up Next (", "再生キュー (", "재생 대기열 ("]);
@@ -7711,6 +7778,40 @@ mod tests {
                         "missing translation for '{key}' in {lang:?}"
                     );
                 }
+            }
+            let en = translate_ui_text_for(key, ResolvedLang::En);
+            assert!(!contains_cjk(&en), "English translation contains CJK: {en}");
+        }
+    }
+
+    #[test]
+    fn manual_playlist_refresh_strings_translate_in_all_five_locales() {
+        let keys = [
+            "刷新歌单",
+            "清除歌单缓存",
+            "正在刷新歌单，请稍候…",
+            "刷新过于频繁，请稍候再试（已规避风控）",
+            "已清除歌单缓存，正在重新拉取…",
+            "请先登录当前音乐源账号后再刷新歌单",
+            "正在刷新当前歌单曲目…",
+            "已刷新歌单（共 12 个）",
+            "刷新歌单失败：HTTP 503",
+        ];
+        for key in keys {
+            assert_eq!(translate_ui_text_for(key, ResolvedLang::ZhCn), key);
+            for lang in [
+                ResolvedLang::ZhTw,
+                ResolvedLang::En,
+                ResolvedLang::Ja,
+                ResolvedLang::Ko,
+            ] {
+                let tr = translate_ui_text_for(key, lang);
+                assert!(!tr.is_empty(), "empty translation for '{key}' in {lang:?}");
+                assert_ne!(
+                    tr.as_ref(),
+                    key,
+                    "missing translation for '{key}' in {lang:?}"
+                );
             }
             let en = translate_ui_text_for(key, ResolvedLang::En);
             assert!(!contains_cjk(&en), "English translation contains CJK: {en}");

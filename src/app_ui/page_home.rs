@@ -3325,6 +3325,66 @@ impl AppUi {
         });
     }
 
+    pub(in crate::app_ui) fn draw_playlists_refresh_header_pill(
+        &mut self,
+        r: &mut D2DRenderer,
+        x0: f32,
+        y: f32,
+        w: f32,
+        btn_w: f32,
+    ) {
+        let btn = RectF::new(x0 + w - btn_w, y, btn_w, 34.0);
+        let hov = self.mouse_pos.1 >= TOP_BAR_GUARD_H
+            && btn.contains(self.mouse_pos.0, self.mouse_pos.1);
+        r.draw_liquid_glass_button(
+            btn,
+            17.0,
+            GlassBtnVariant::Regular,
+            hov,
+            self.mouse_down,
+            self.mouse_pos,
+            self.glass_off(),
+        );
+        let icon_col = if self.sidebar_playlists_refreshing {
+            Theme::accent()
+        } else {
+            Theme::text_primary()
+        };
+        if self.sidebar_playlists_refreshing {
+            r.draw_loading_spinner(
+                btn.x + 19.5,
+                btn.center_y(),
+                6.2,
+                if self.settings.reduce_motion {
+                    0.0
+                } else {
+                    self.spinner_phase
+                },
+                icon_col,
+            );
+        } else {
+            r.draw_icon(
+                SfIcon::Refresh,
+                RectF::new(btn.x + 12.5, btn.y + 9.5, 15.0, 15.0),
+                icon_col,
+            );
+        }
+        r.draw_text(
+            "刷新歌单",
+            RectF::new(btn.x + 32.0, btn.y, btn.w - 42.0, btn.h),
+            13.0,
+            if hov { 600 } else { 500 },
+            Theme::text_primary(),
+            TextAlign::Left,
+            true,
+            false,
+        );
+        self.hit_regions.push(HitRegion {
+            rect: btn,
+            action: UiAction::RefreshPlaylistsManual,
+        });
+    }
+
     pub(in crate::app_ui) fn draw_home_or_browse(
         &mut self,
         r: &mut D2DRenderer,
@@ -3793,8 +3853,19 @@ impl AppUi {
     ) -> f32 {
         let show_ne_hb_entry = self.settings.playback_backend == PlaybackBackend::NetEase
             && self.route == PageRoute::Radio;
+        let show_pl_refresh = self.route == PageRoute::LibPlaylists
+            && self.has_sidebar_playlist_credentials(self.settings.playback_backend);
+        let pl_refresh_w = if show_pl_refresh {
+            let tr = i18n::translate_ui_text("刷新歌单");
+            let tw = r.measure_single_line_text_width(&tr, 13.0, 600).ceil();
+            (tw + 48.0).clamp(108.0, (w * 0.42).max(116.0))
+        } else {
+            0.0
+        };
         let head_w = if show_ne_hb_entry {
             (w - 134.0).max(120.0)
+        } else if show_pl_refresh {
+            (w - pl_refresh_w - 16.0).max(120.0)
         } else {
             w
         };
@@ -3810,6 +3881,8 @@ impl AppUi {
         );
         if show_ne_hb_entry {
             self.draw_netease_heartbeat_header_pill(r, x0, y + 2.0, w);
+        } else if show_pl_refresh {
+            self.draw_playlists_refresh_header_pill(r, x0, y + 2.0, w, pl_refresh_w);
         }
         y += 48.0;
 

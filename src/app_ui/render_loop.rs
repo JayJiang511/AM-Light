@@ -238,9 +238,10 @@ impl AppUi {
             self.fps_frames = 0;
         }
 
-        // Advance loading / sync / local-scan spinner phase & safety-expire stuck buffering after 14s
+        // Advance loading / sync / playlist-refresh / local-scan spinner phase & safety-expire stuck buffering after 14s
         if self.playback_loading
             || self.am_sync_running
+            || self.sidebar_playlists_refreshing
             || (self.route == PageRoute::LocalMusic && self.local_scanning)
         {
             self.spinner_phase = (self.spinner_phase + dt * 1.35) % 100.0;

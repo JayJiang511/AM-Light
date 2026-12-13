@@ -1521,6 +1521,57 @@ impl AppUi {
                 },
             });
         }
+        let is_cloud_backend = matches!(
+            self.settings.playback_backend,
+            PlaybackBackend::AppleMusicNative
+                | PlaybackBackend::AppleMusicWeb
+                | PlaybackBackend::NetEase
+                | PlaybackBackend::QQMusic
+                | PlaybackBackend::Bilibili
+                | PlaybackBackend::Spotify
+        );
+        let show_detail_refresh = is_cloud_backend
+            && !is_artist
+            && !is_virtual_pl
+            && !detail.kind.starts_with("local-")
+            && !detail.kind.starts_with("webdav-")
+            && !detail.kind.starts_with("subsonic-");
+        if show_detail_refresh {
+            let ref_btn = place_hero_btn(42.0, 10.0);
+            let ref_hov = allow_page_hov && ref_btn.contains(self.mouse_pos.0, self.mouse_pos.1);
+            r.draw_liquid_glass_button(
+                ref_btn,
+                21.0,
+                GlassBtnVariant::Regular,
+                ref_hov,
+                self.mouse_down,
+                self.mouse_pos,
+                self.glass_off(),
+            );
+            if self.detail_loading {
+                r.draw_loading_spinner(
+                    ref_btn.center_x(),
+                    ref_btn.center_y(),
+                    7.2,
+                    if self.settings.reduce_motion {
+                        0.0
+                    } else {
+                        self.spinner_phase
+                    },
+                    Theme::accent(),
+                );
+            } else {
+                r.draw_icon(
+                    SfIcon::Refresh,
+                    ref_btn.inset(11.5, 11.5),
+                    Theme::text_primary(),
+                );
+            }
+            self.hit_regions.push(HitRegion {
+                rect: ref_btn,
+                action: UiAction::RefreshCurrentDetail,
+            });
+        }
 
         let hybrid_arc_opt = if self.settings.playback_backend.is_apple_music()
             && (is_virtual_pl || self.pending_sync_count_for_playlist(&detail.id) > 0)

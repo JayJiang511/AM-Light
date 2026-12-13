@@ -380,6 +380,8 @@ pub const UNIFIED_SEEK_ANTIBOUNCE_MS: u64 = 450;
 pub const PLAYBACK_MISMATCH_MAX_TOASTS: u32 = 3;
 pub const BANNER_DEFAULT_DURATION_MS: u64 = 4500;
 pub const BANNER_MISMATCH_DURATION_MS: u64 = 7500;
+/// Polite cooldown (seconds) between manual playlist / detail refreshes to avoid cloud API rate-limit risk control.
+pub const MANUAL_REFRESH_COOLDOWN_SEC: f64 = 3.0;
 
 #[derive(Clone, Copy, Debug)]
 pub struct PlaylistProgressThrottle {
@@ -449,6 +451,11 @@ pub enum AsyncMsg {
         backend: PlaybackBackend,
         epoch: u64,
         playlists: Vec<MediaCardItem>,
+    },
+    SidebarPlaylistsRefreshDone {
+        backend: PlaybackBackend,
+        epoch: u64,
+        res: Result<Vec<MediaCardItem>, String>,
     },
     ContainerLoaded {
         seq: u64,
@@ -1074,6 +1081,9 @@ pub enum UiAction {
     ToggleMorePopover,
     JumpQueueIndex(usize),
     RefreshCurrentView,
+    RefreshPlaylistsManual,
+    ClearSourcePlaylistCacheAndRefresh,
+    RefreshCurrentDetail,
     // Downloads actions
     OpenDownloadsFolder,
     OpenLogsFolder,
@@ -2299,6 +2309,7 @@ pub fn is_sidebar_playlist_kind_for_backend(kind: &str, backend: PlaybackBackend
                 && !kind.starts_with("local-")
                 && !kind.starts_with("webdav-")
                 && !kind.starts_with("subsonic-")
+                && !kind.starts_with("cs-")
         }
         PlaybackBackend::NetEase => kind.starts_with("ne-"),
         PlaybackBackend::QQMusic => kind.starts_with("qq-"),
@@ -2480,6 +2491,15 @@ impl PlaylistDiskCache {
         };
         self.migrate_legacy_sidebar();
         self.sidebar_by_backend.remove(key);
+    }
+
+    pub fn clear_for_backend(&mut self, backend: PlaybackBackend) {
+        self.clear_sidebar_for(backend);
+        if Self::backend_key(backend).is_some() {
+            self.details
+                .retain(|_, v| !is_sidebar_playlist_kind_for_backend(&v.kind, backend));
+            self.schema_version = PLAYLIST_CACHE_SCHEMA_VERSION;
+        }
     }
 }
 

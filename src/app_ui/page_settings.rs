@@ -189,7 +189,49 @@ impl AppUi {
             }
             PlaybackBackend::NetEase => {
                 let has_qr = self.netease_qr.is_some();
-                let card_h = if has_qr { 374.0f32 } else { 206.0f32 };
+                let ne_actions: [(&str, f32, Option<Color>, bool, UiAction); 7] = [
+                    ("扫码登录", 78.0, Some(be_accent), false, UiAction::StartNetEaseQrLogin),
+                    ("粘贴 Cookie", 88.0, None, false, UiAction::PasteNetEaseCookie),
+                    ("刷新歌单", 78.0, None, false, UiAction::RefreshPlaylistsManual),
+                    (
+                        "清除歌单缓存",
+                        104.0,
+                        None,
+                        false,
+                        UiAction::ClearSourcePlaylistCacheAndRefresh,
+                    ),
+                    (
+                        "一起听",
+                        66.0,
+                        if self.listen_together.in_room {
+                            Some(be_accent)
+                        } else {
+                            None
+                        },
+                        false,
+                        UiAction::OpenListenTogetherModal,
+                    ),
+                    ("网页端", 60.0, None, false, UiAction::OpenWebNetEase),
+                    ("退出", 52.0, None, true, UiAction::ClearNetEaseAuth),
+                ];
+                let max_btn_row_w = (cw - 36.0).max(200.0);
+                let mut placed_ne_btns: [(f32, f32, f32); 7] = [(0.0, 0.0, 0.0); 7];
+                let mut row_x = 0.0f32;
+                let mut row_idx = 0usize;
+                for (i, (lbl, min_bw, _, _, _)) in ne_actions.iter().enumerate() {
+                    let tr = i18n::translate_ui_text(lbl);
+                    let bw = (r.measure_single_line_text_width(&tr, 12.0, 600).ceil() + 24.0)
+                        .max(*min_bw)
+                        .min(max_btn_row_w);
+                    if row_x > 0.0 && row_x + bw > max_btn_row_w {
+                        row_x = 0.0;
+                        row_idx += 1;
+                    }
+                    placed_ne_btns[i] = (row_x, (row_idx as f32) * 36.0, bw);
+                    row_x += bw + 8.0;
+                }
+                let extra_action_h = (row_idx as f32) * 36.0;
+                let card_h = (if has_qr { 374.0f32 } else { 206.0f32 }) + extra_action_h;
                 let foot_h = 32.0f32;
                 let sec_h = 27.0 + card_h + 6.0 + foot_h + 14.0;
                 if y + sec_h >= -60.0 && y <= view_h + 60.0 {
@@ -287,32 +329,15 @@ impl AppUi {
                     );
                     Self::draw_ipad_divider(r, cx, cw, cy + 58.0);
 
-                    // Row 2: Action pills
-                    let mut nx = cx + 18.0;
-                    for (lbl, bw, acc, dest, act) in [
-                        ("扫码登录", 78.0f32, Some(be_accent), false, UiAction::StartNetEaseQrLogin),
-                        ("粘贴 Cookie", 88.0, None, false, UiAction::PasteNetEaseCookie),
-                        (
-                            "一起听",
-                            66.0,
-                            if self.listen_together.in_room {
-                                Some(be_accent)
-                            } else {
-                                None
-                            },
-                            false,
-                            UiAction::OpenListenTogetherModal,
-                        ),
-                        ("网页端", 60.0, None, false, UiAction::OpenWebNetEase),
-                        ("退出", 52.0, None, true, UiAction::ClearNetEaseAuth),
-                    ] {
-                        let br = RectF::new(nx, cy + 69.0, bw, 28.0);
+                    // Row 2: Action pills (wrap cleanly onto a 2nd row if total width exceeds cw - 36.0)
+                    for (i, (lbl, _, acc, dest, act)) in ne_actions.into_iter().enumerate() {
+                        let (dx, dy, bw) = placed_ne_btns[i];
+                        let br = RectF::new(cx + 18.0 + dx, cy + 69.0 + dy, bw, 28.0);
                         self.draw_ipad_pill_btn(r, br, lbl, acc, dest, Some(act));
-                        nx += bw + 8.0;
                     }
 
                     // Optional Inline QR Panel
-                    let mut q_row_y = cy + 106.0;
+                    let mut q_row_y = cy + 106.0 + extra_action_h;
                     let mut qr_btn_origin: Option<(f32, f32)> = None;
                     if let Some(ref qr) = self.netease_qr {
                         Self::draw_ipad_divider(r, cx, cw, q_row_y);
