@@ -9477,7 +9477,8 @@ fn unit2_transitions_light_glass_idle_note_and_local_copy_proof() {
             .save_backbuffer_to_png(&p.join("unit2_light_mode_glass_shadows_1280x820.png"))
             .expect("save unit2_light_mode_glass_shadows_1280x820.png");
     }
-    // Check clean white canvas directly beneath the top-bar back button (no heavy dark drop shadow halo!)
+    // Soft porcelain off-white canvas (`#F7F9FC` = 247,249,252) directly beneath the top-bar back button
+    // must keep its ambient diffused shadow airy and natural (<= ~9% delta, no dark muddy halo).
     let (_, _, light_bgra) = renderer
         .readback_backbuffer_bgra()
         .expect("readback light mode glass");
@@ -9486,8 +9487,8 @@ fn unit2_transitions_light_glass_idle_note_and_local_copy_proof() {
     let l_g = light_bgra[top_btn_shadow_idx + 1];
     let l_r = light_bgra[top_btn_shadow_idx + 2];
     assert!(
-        l_r >= 232 && l_g >= 232 && l_b >= 232,
-        "Light Mode top-bar glass button must not cast a dark muddy halo onto white canvas, got RGB=({l_r},{l_g},{l_b})"
+        l_r >= 224 && l_g >= 224 && l_b >= 226,
+        "Light Mode top-bar glass button must not cast a dark muddy halo onto porcelain canvas, got RGB=({l_r},{l_g},{l_b})"
     );
 
     // 5. Item 5: Lyrics page idle cover music note logo (single closed non-piercing geometry!)

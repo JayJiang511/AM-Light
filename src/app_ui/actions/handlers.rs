@@ -2231,12 +2231,14 @@ impl AppUi {
         } else {
             (self.smtc.position_sec.max(0.0), self.playhead_anchor_inst)
         };
-        let acc = self.effective_playing_backend().accent_color();
-        let accent = [
-            (acc.r * 255.0).round().clamp(0.0, 255.0) as u8,
-            (acc.g * 255.0).round().clamp(0.0, 255.0) as u8,
-            (acc.b * 255.0).round().clamp(0.0, 255.0) as u8,
-        ];
+        let accent = self.settings.custom_accent_rgb.unwrap_or_else(|| {
+            let acc = self.effective_playing_backend().accent_color();
+            [
+                (acc.r * 255.0).round().clamp(0.0, 255.0) as u8,
+                (acc.g * 255.0).round().clamp(0.0, 255.0) as u8,
+                (acc.b * 255.0).round().clamp(0.0, 255.0) as u8,
+            ]
+        });
         let lyrics_key = match self.current_lyrics.as_ref() {
             Some(l) => (self.current_lyrics_rev, l.lines.as_ptr() as usize, l.lines.len()),
             None => (self.current_lyrics_rev, 0, 0),
