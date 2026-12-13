@@ -306,3 +306,26 @@ fn recursive_app_paths_centralization_gate() {
         );
     }
 }
+
+#[test]
+fn recursive_dynamic_accent_token_gate() {
+    // Accent-tinted UI must follow the user's custom accent (`Theme::accent()`), so the static
+    // default tokens stay private to `src/theme.rs`. Fix offenders with:
+    //   Theme::ACCENT_RED_HOVER -> Theme::accent_hover(), Theme::ACCENT_RED -> Theme::accent(),
+    //   Theme::ROW_ACTIVE -> Theme::row_active()
+    let mut files = Vec::new();
+    walk_rs_files(Path::new("src"), &mut files);
+    for path in files {
+        let norm = path.to_string_lossy().replace('\\', "/");
+        if norm.ends_with("src/theme.rs") {
+            continue;
+        }
+        let txt = std::fs::read_to_string(&path).expect("read rs");
+        for token in ["Theme::ACCENT_RED", "Theme::ROW_ACTIVE"] {
+            assert!(
+                !txt.contains(token),
+                "{token} found in {norm}; use the dynamic accent getters instead"
+            );
+        }
+    }
+}

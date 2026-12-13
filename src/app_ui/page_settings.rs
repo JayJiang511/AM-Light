@@ -412,7 +412,7 @@ impl AppUi {
                             if qr.status_code == 802 {
                                 Theme::signal_green()
                             } else if qr.status_code == 800 {
-                                Theme::ACCENT_RED
+                                Theme::accent()
                             } else {
                                 Theme::signal_amber()
                             },
@@ -601,7 +601,7 @@ impl AppUi {
                                 Theme::signal_green()
                             }
                             qq_api::QQQrStatus::Expired | qq_api::QQQrStatus::Error => {
-                                Theme::ACCENT_RED
+                                Theme::accent()
                             }
                             qq_api::QQQrStatus::Waiting => Theme::signal_amber(),
                         };
@@ -843,7 +843,7 @@ impl AppUi {
                             if qr.status_code == 86090 || qr.status_code == 0 {
                                 Theme::signal_green()
                             } else if qr.status_code == 86038 {
-                                Theme::ACCENT_RED
+                                Theme::accent()
                             } else {
                                 Theme::signal_amber()
                             },
@@ -1412,7 +1412,7 @@ impl AppUi {
                     ("清除", 48.0f32, None, true, UiAction::ClearUserToken),
                     ("验证", 48.0, None, false, UiAction::VerifyUserToken),
                     ("打开网页端", 80.0, None, false, UiAction::OpenWebAppleMusic),
-                    ("粘贴保存", 76.0, Some(Theme::ACCENT_RED), false, UiAction::PasteUserToken),
+                    ("粘贴保存", 76.0, Some(Theme::accent()), false, UiAction::PasteUserToken),
                 ] {
                     bx -= bw;
                     let br = RectF::new(bx, tok_y - 1.0, bw, 27.0);
@@ -1553,7 +1553,7 @@ impl AppUi {
                 "检测中"
             };
             let diag_dot_col = if has_mismatches || drm_unhealthy {
-                Some(Theme::ACCENT_RED)
+                Some(Theme::accent())
             } else if drm_redirect || amp_problem {
                 Some(Theme::signal_amber())
             } else {
@@ -1567,7 +1567,7 @@ impl AppUi {
                     let card = RectF::new(cx, y, cw, hdr_h);
                     Self::draw_ipad_card_box(r, card, true);
                     if has_mismatches {
-                        r.stroke_rounded_rect(card, 18.0, Theme::ACCENT_RED.with_alpha(0.36), 1.0);
+                        r.stroke_rounded_rect(card, 18.0, Theme::accent().with_alpha(0.36), 1.0);
                     }
                     self.draw_ipad_value_row(
                         r,
@@ -1631,7 +1631,7 @@ impl AppUi {
                             (
                                 repair_lbl,
                                 80.0,
-                                if need_fix { Some(Theme::ACCENT_RED) } else { None },
+                                if need_fix { Some(Theme::accent()) } else { None },
                                 UiAction::RunDrmRepair,
                             ),
                         ] {
@@ -1645,7 +1645,7 @@ impl AppUi {
                         let (sum_txt, sum_col) = if !self.drm_diag.checked {
                             ("正在检测 Anisette / ADI 设备身份与权限状态...", muted_56)
                         } else if !self.drm_diag.healthy {
-                            (self.drm_diag.summary.as_str(), Theme::ACCENT_RED)
+                            (self.drm_diag.summary.as_str(), Theme::accent())
                         } else if !self.drm_diag.hklm_redirections.is_empty() {
                             (self.drm_diag.summary.as_str(), Theme::signal_amber())
                         } else {
@@ -1724,7 +1724,7 @@ impl AppUi {
                             r.stroke_rounded_rect(
                                 card,
                                 16.0,
-                                Theme::ACCENT_RED.with_alpha(0.36),
+                                Theme::accent().with_alpha(0.36),
                                 1.0,
                             );
                         }
@@ -1967,7 +1967,7 @@ impl AppUi {
                             );
 
                             // Error sub-header with crisp red indicator dot
-                            r.fill_circle(cx + 23.0, py + 13.0, 4.2, Theme::ACCENT_RED);
+                            r.fill_circle(cx + 23.0, py + 13.0, 4.2, Theme::accent());
                             let total_cnt =
                                 mismatch_cnt.max(self.playback_mismatch_unread_count as usize);
                             let hdr_txt = format!(
@@ -1995,11 +1995,11 @@ impl AppUi {
                             );
 
                             let box_rect = RectF::new(cx + 18.0, py + 34.0, cw - 36.0, err_box_h);
-                            r.fill_rounded_rect(box_rect, 10.0, Color::rgba(250, 45, 72, 0.085));
+                            r.fill_rounded_rect(box_rect, 10.0, Theme::accent().with_alpha(0.085));
                             r.stroke_rounded_rect(
                                 box_rect,
                                 10.0,
-                                Theme::ACCENT_RED.with_alpha(0.26),
+                                Theme::accent().with_alpha(0.26),
                                 1.0,
                             );
 
@@ -2432,9 +2432,9 @@ impl AppUi {
                             && pill_r.contains(self.mouse_pos.0, self.mouse_pos.1);
                         let (pill_bg, pill_border, pill_fg) = if is_recording {
                             (
-                                Theme::ACCENT_RED.with_alpha(if is_light { 0.14 } else { 0.22 }),
-                                Theme::ACCENT_RED.with_alpha(0.75),
-                                Theme::ACCENT_RED,
+                                Theme::accent().with_alpha(if is_light { 0.14 } else { 0.22 }),
+                                Theme::accent().with_alpha(0.75),
+                                Theme::accent(),
                             )
                         } else if has_conflict {
                             (
@@ -2529,7 +2529,7 @@ impl AppUi {
                         rst_r,
                         12.4,
                         500,
-                        Theme::ACCENT_RED,
+                        Theme::accent(),
                         TextAlign::Center,
                         true,
                         false,
@@ -2565,6 +2565,14 @@ impl AppUi {
                 .is_disclosure_open(settings_nav::SettingsDisclosureSection::AppearanceAdvanced);
             let show_glass_tuning =
                 self.settings.liquid_glass_enabled && !self.settings.reduce_transparency;
+            let accent_h = Self::theme_color_block_height(false, self.accent_rgb_expanded);
+            let show_glass_tint_alpha =
+                show_glass_tuning && self.settings.liquid_glass_tint_rgb.is_some();
+            let glass_tint_h = if show_glass_tuning {
+                Self::theme_color_block_height(show_glass_tint_alpha, self.glass_tint_rgb_expanded)
+            } else {
+                0.0
+            };
             let glass_tuning_h = if show_glass_tuning {
                 52.0 + 62.0 + 62.0
             } else {
@@ -2581,7 +2589,8 @@ impl AppUi {
             } else {
                 0.0
             };
-            let card_h = 52.0 + 48.0 + custom_bg_h + 52.0 + 48.0 + adv_expanded_h;
+            let card_h =
+                52.0 + accent_h + 48.0 + glass_tint_h + custom_bg_h + 52.0 + 48.0 + adv_expanded_h;
             let foot_h = 34.0f32;
             let sec_h = 27.0 + card_h + 6.0 + foot_h + 14.0;
             if y + sec_h >= -60.0 && y <= view_h + 60.0 {
@@ -2628,7 +2637,21 @@ impl AppUi {
                 py += 52.0;
                 Self::draw_ipad_divider(r, cx, cw, py);
 
-                // Row 1: Liquid Glass master toggle (always visible)
+                // Row 1: Global Theme Accent Color (`全局主题色`: curated swatches + RGB + Reset)
+                py = self.draw_theme_color_picker_block(
+                    r,
+                    cx,
+                    py,
+                    cw,
+                    ThemeColorTarget::Accent,
+                    "全局主题色",
+                    ACCENT_SWATCHES,
+                    false,
+                    self.accent_rgb_expanded,
+                );
+                Self::draw_ipad_divider(r, cx, cw, py);
+
+                // Row 2: Liquid Glass master toggle (always visible)
                 self.draw_ipad_toggle_row(
                     r,
                     RectF::new(cx, py, cw, 48.0),
@@ -2640,6 +2663,22 @@ impl AppUi {
                 );
                 py += 48.0;
                 Self::draw_ipad_divider(r, cx, cw, py);
+
+                if show_glass_tuning {
+                    // Row 3: Custom Liquid Glass Base Tint (`液态玻璃底色`: Auto/presets + alpha + RGB + Reset)
+                    py = self.draw_theme_color_picker_block(
+                        r,
+                        cx,
+                        py,
+                        cw,
+                        ThemeColorTarget::GlassTint,
+                        "液态玻璃底色",
+                        GLASS_TINT_SWATCHES,
+                        show_glass_tint_alpha,
+                        self.glass_tint_rgb_expanded,
+                    );
+                    Self::draw_ipad_divider(r, cx, cw, py);
+                }
 
                 // Row 2: Custom Background Mode (`应用背景`: 默认深黑 / 纯色背景 / 图片与矢量)
                 r.draw_text(
@@ -2880,7 +2919,7 @@ impl AppUi {
                             CustomBgMediaKind::AnimatedImage => ("动图", Theme::signal_green()),
                             CustomBgMediaKind::StaticSvg => ("矢量 SVG", Theme::signal_purple()),
                             CustomBgMediaKind::AnimatedSvg => ("动态 SVG", Theme::signal_amber()),
-                            CustomBgMediaKind::Video => ("视频", Theme::ACCENT_RED),
+                            CustomBgMediaKind::Video => ("视频", Theme::accent()),
                             CustomBgMediaKind::None => ("", Theme::text_muted()),
                         };
 
@@ -4220,7 +4259,7 @@ impl AppUi {
                         11.8,
                         500,
                         if has_custom_font {
-                            Theme::ACCENT_RED.with_alpha(0.92)
+                            Theme::accent().with_alpha(0.92)
                         } else {
                             Theme::text_secondary()
                         },
@@ -5415,7 +5454,7 @@ impl AppUi {
                     r,
                     RectF::new(paste_btn_x, sy + 7.0, paste_btn_w, 25.0),
                     "粘贴保存",
-                    Some(Theme::ACCENT_RED),
+                    Some(Theme::accent()),
                     false,
                     Some(UiAction::PasteUserToken),
                 );
@@ -6057,6 +6096,305 @@ pub(in crate::app_ui) fn compute_perf_threshold_slider_row_layout(
         hit_r: RectF::new(bar_x - 6.0, py + 6.0, bar_w + 12.0, 32.0),
         inc_r: RectF::new(inc_x, py + 10.0, BTN_W, BTN_H),
         val_r: RectF::new(val_x, py + 10.0, VAL_W, BTN_H),
+    }
+}
+
+impl AppUi {
+    pub(in crate::app_ui) const fn theme_color_block_height(
+        show_alpha: bool,
+        rgb_expanded: bool,
+    ) -> f32 {
+        76.0 + if show_alpha { 54.0 } else { 0.0 } + if rgb_expanded { 114.0 } else { 0.0 }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::app_ui) fn draw_theme_color_picker_block(
+        &mut self,
+        r: &mut D2DRenderer,
+        cx: f32,
+        py: f32,
+        cw: f32,
+        target: ThemeColorTarget,
+        title: &str,
+        swatches: [([u8; 3], &str); 8],
+        show_alpha: bool,
+        rgb_expanded: bool,
+    ) -> f32 {
+        let custom_opt = match target {
+            ThemeColorTarget::Accent => self.settings.custom_accent_rgb,
+            ThemeColorTarget::GlassTint => self.settings.liquid_glass_tint_rgb,
+        };
+        let eff_rgb = self.effective_theme_color_rgb(target);
+        let [cr, cg, cb] = eff_rgb;
+        let preview_col = Color::rgb(cr, cg, cb);
+        let hex_str = format!("#{cr:02X}{cg:02X}{cb:02X}");
+        let top_guard = self.settings_top_guard_y();
+
+        // Header line: title on left, [Hex/Auto readout] [RGB toggle] [Reset] packed on right
+        r.draw_text(
+            title,
+            RectF::new(cx + 18.0, py + 9.0, 180.0, 22.0),
+            14.2,
+            400,
+            Theme::text_primary(),
+            TextAlign::Left,
+            true,
+            false,
+        );
+
+        let mut right_x = cx + cw - 18.0;
+        if custom_opt.is_some() {
+            let rst_w = 48.0f32;
+            let rst_r = RectF::new(right_x - rst_w, py + 8.0, rst_w, 24.0);
+            let hov = self.mouse_pos.1 >= top_guard && rst_r.contains(self.mouse_pos.0, self.mouse_pos.1);
+            r.fill_rounded_rect(
+                rst_r,
+                12.0,
+                if hov { Theme::control_fill_hover() } else { Theme::control_fill() },
+            );
+            r.stroke_rounded_rect(rst_r, 12.0, Theme::control_border(), 1.0);
+            r.draw_text(
+                "重置",
+                rst_r,
+                11.4,
+                500,
+                Theme::text_secondary(),
+                TextAlign::Center,
+                true,
+                false,
+            );
+            self.hit_regions.push(HitRegion {
+                rect: rst_r,
+                action: UiAction::SetThemeColor(target, None),
+            });
+            right_x = rst_r.x - 6.0;
+        }
+
+        let rgb_w = 56.0f32;
+        let rgb_r = RectF::new(right_x - rgb_w, py + 8.0, rgb_w, 24.0);
+        let rgb_hov = self.mouse_pos.1 >= top_guard && rgb_r.contains(self.mouse_pos.0, self.mouse_pos.1);
+        r.fill_rounded_rect(
+            rgb_r,
+            12.0,
+            if rgb_expanded {
+                Theme::accent_soft()
+            } else if rgb_hov {
+                Theme::control_fill_hover()
+            } else {
+                Theme::control_fill()
+            },
+        );
+        r.stroke_rounded_rect(
+            rgb_r,
+            12.0,
+            if rgb_expanded {
+                Theme::accent().with_alpha(0.45)
+            } else {
+                Theme::control_border()
+            },
+            1.0,
+        );
+        r.draw_text(
+            if rgb_expanded { "RGB ▴" } else { "RGB ▾" },
+            rgb_r,
+            11.2,
+            600,
+            if rgb_expanded {
+                Theme::accent()
+            } else {
+                Theme::text_secondary()
+            },
+            TextAlign::Center,
+            true,
+            false,
+        );
+        self.hit_regions.push(HitRegion {
+            rect: rgb_r,
+            action: UiAction::ToggleThemeColorRgb(target),
+        });
+        right_x = rgb_r.x - 6.0;
+
+        let is_auto_glass = target == ThemeColorTarget::GlassTint && custom_opt.is_none();
+        let pill_w = if is_auto_glass { 64.0f32 } else { 94.0f32 };
+        let pill_r = RectF::new(right_x - pill_w, py + 8.0, pill_w, 24.0);
+        r.fill_rounded_rect(pill_r, 12.0, Theme::control_fill());
+        r.stroke_rounded_rect(pill_r, 12.0, Theme::control_border(), 1.0);
+        if is_auto_glass {
+            r.draw_text(
+                "自动",
+                pill_r,
+                11.4,
+                500,
+                Theme::text_secondary(),
+                TextAlign::Center,
+                true,
+                false,
+            );
+        } else {
+            r.fill_circle(pill_r.x + 12.0, pill_r.center_y(), 6.5, preview_col);
+            r.stroke_rounded_rect(
+                RectF::new(pill_r.x + 5.5, pill_r.center_y() - 6.5, 13.0, 13.0),
+                6.5,
+                Theme::ink(0.28),
+                1.0,
+            );
+            r.draw_mono_text(
+                &hex_str,
+                RectF::new(pill_r.x + 22.0, pill_r.y, pill_r.w - 26.0, pill_r.h),
+                11.2,
+                600,
+                Theme::text_primary(),
+                TextAlign::Center,
+                true,
+            );
+        }
+
+        // Swatch strip (8 curated presets)
+        let sw_sz = 24.0f32;
+        let sw_gap = 12.0f32;
+        let sw_y = py + 41.0;
+        let mut sx = cx + 18.0;
+        for (rgb, _name) in swatches {
+            let sr = RectF::new(sx, sw_y, sw_sz, sw_sz);
+            let selected = match target {
+                ThemeColorTarget::Accent => match custom_opt {
+                    None => rgb == [250, 45, 72],
+                    Some(cur) => cur == rgb,
+                },
+                ThemeColorTarget::GlassTint => custom_opt == Some(rgb),
+            };
+            let hov = self.mouse_pos.1 >= top_guard && sr.contains(self.mouse_pos.0, self.mouse_pos.1);
+            let col = Color::rgb(rgb[0], rgb[1], rgb[2]);
+            if selected {
+                r.fill_circle(
+                    sr.center_x(),
+                    sr.center_y(),
+                    sw_sz * 0.5 + 2.5,
+                    Theme::ink(0.86),
+                );
+                r.fill_circle(
+                    sr.center_x(),
+                    sr.center_y(),
+                    sw_sz * 0.5 + 0.6,
+                    Theme::card_surface(),
+                );
+            }
+            r.fill_circle(
+                sr.center_x(),
+                sr.center_y(),
+                sw_sz * 0.5 - if selected { 1.4 } else { 0.0 },
+                col,
+            );
+            r.stroke_rounded_rect(
+                sr,
+                sw_sz * 0.5,
+                if hov && !selected {
+                    Theme::ink(0.62)
+                } else {
+                    Theme::ink(0.20)
+                },
+                1.0,
+            );
+            let click_val = if target == ThemeColorTarget::Accent && rgb == [250, 45, 72] {
+                None
+            } else {
+                Some(rgb)
+            };
+            self.hit_regions.push(HitRegion {
+                rect: sr.inset(-3.0, -3.0),
+                action: UiAction::SetThemeColor(target, click_val),
+            });
+            sx += sw_sz + sw_gap;
+        }
+
+        let mut cur_y = py + 76.0;
+
+        if show_alpha {
+            Self::draw_ipad_divider(r, cx, cw, cur_y);
+            let cur_a = GlassUserTint::clamped_alpha(self.settings.liquid_glass_tint_alpha);
+            r.draw_text(
+                "底色浓度",
+                RectF::new(cx + 18.0, cur_y + 7.0, 200.0, 20.0),
+                13.4,
+                400,
+                Theme::text_primary(),
+                TextAlign::Left,
+                true,
+                false,
+            );
+            r.draw_mono_text(
+                &format!("{:.0}%", cur_a * 100.0),
+                RectF::new(cx + cw - 82.0, cur_y + 7.0, 64.0, 20.0),
+                12.2,
+                500,
+                Theme::text_secondary(),
+                TextAlign::Right,
+                true,
+            );
+            let bar = RectF::new(cx + 22.0, cur_y + 36.0, (cw - 44.0).max(120.0), 4.0);
+            let hit = RectF::new(bar.x - 6.0, cur_y + 23.0, bar.w + 12.0, 28.0);
+            self.draw_ipad_slider_tinted(
+                r,
+                bar,
+                hit,
+                cur_a / GlassUserTint::MAX_ALPHA,
+                matches!(self.active_drag, Some(ActiveDrag::LiquidGlassTintAlpha(_))),
+                preview_col,
+                UiAction::ScrubLiquidGlassTintAlpha(bar),
+            );
+            cur_y += 54.0;
+        }
+
+        if rgb_expanded {
+            Self::draw_ipad_divider(r, cx, cw, cur_y);
+            let rgb_specs = [
+                ("R", RgbChannel::R, cr, Color::rgb(255, 69, 58)),
+                ("G", RgbChannel::G, cg, Color::rgb(48, 209, 88)),
+                ("B", RgbChannel::B, cb, Color::rgb(10, 132, 255)),
+            ];
+            let mut ry = cur_y + 3.0;
+            for (lbl, ch, val, tint) in rgb_specs {
+                r.draw_mono_text(
+                    lbl,
+                    RectF::new(cx + 18.0, ry, 24.0, 36.0),
+                    12.4,
+                    700,
+                    tint,
+                    TextAlign::Left,
+                    true,
+                );
+                let bar_x = cx + 48.0;
+                let bar_w = (cw - 114.0).max(100.0);
+                let bar = RectF::new(bar_x, ry + 16.0, bar_w, 4.0);
+                let hit = RectF::new(bar.x - 6.0, ry + 4.0, bar.w + 12.0, 28.0);
+                let dragging = matches!(
+                    self.active_drag,
+                    Some(ActiveDrag::ThemeColorChannel(t, c, _)) if t == target && c == ch
+                );
+                self.draw_ipad_slider_tinted(
+                    r,
+                    bar,
+                    hit,
+                    (val as f32) / 255.0,
+                    dragging,
+                    tint,
+                    UiAction::ScrubThemeColorChannel(target, ch, bar),
+                );
+                r.draw_mono_text(
+                    &format!("{val:>3}"),
+                    RectF::new(cx + cw - 58.0, ry, 40.0, 36.0),
+                    12.0,
+                    500,
+                    Theme::ink(0.72),
+                    TextAlign::Right,
+                    true,
+                );
+                ry += 36.0;
+            }
+            cur_y += 114.0;
+        }
+
+        cur_y
     }
 }
 

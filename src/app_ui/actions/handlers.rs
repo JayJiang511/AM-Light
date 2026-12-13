@@ -2124,4 +2124,87 @@ impl AppUi {
         self.playlist_transfer_abort = Some(handle.abort_handle());
         self.playlist_transfer_cancel = Some(cancel);
     }
+
+    pub(in crate::app_ui) fn effective_theme_color_rgb(&self, target: ThemeColorTarget) -> [u8; 3] {
+        match target {
+            ThemeColorTarget::Accent => self.settings.custom_accent_rgb.unwrap_or([250, 45, 72]),
+            ThemeColorTarget::GlassTint => {
+                self.settings.liquid_glass_tint_rgb.unwrap_or([255, 255, 255])
+            }
+        }
+    }
+
+    pub(in crate::app_ui) fn handle_action_set_theme_color(
+        &mut self,
+        target: ThemeColorTarget,
+        rgb: Option<[u8; 3]>,
+    ) {
+        match target {
+            ThemeColorTarget::Accent => {
+                self.settings.custom_accent_rgb = rgb;
+                Theme::set_accent_rgb(rgb);
+            }
+            ThemeColorTarget::GlassTint => {
+                self.settings.liquid_glass_tint_rgb = rgb;
+                if rgb.is_none() {
+                    self.settings.liquid_glass_tint_alpha = default_liquid_glass_tint_alpha();
+                }
+            }
+        }
+        if self.wake_hwnd != 0 {
+            self.save_settings();
+        }
+    }
+
+    pub(in crate::app_ui) fn handle_action_toggle_theme_color_rgb(&mut self, target: ThemeColorTarget) {
+        match target {
+            ThemeColorTarget::Accent => self.accent_rgb_expanded = !self.accent_rgb_expanded,
+            ThemeColorTarget::GlassTint => {
+                self.glass_tint_rgb_expanded = !self.glass_tint_rgb_expanded
+            }
+        }
+    }
+
+    pub(in crate::app_ui) fn apply_theme_color_channel(
+        &mut self,
+        target: ThemeColorTarget,
+        ch: RgbChannel,
+        bar: RectF,
+        x: f32,
+        commit: bool,
+    ) {
+        let t = ((x - bar.x) / bar.w.max(1.0)).clamp(0.0, 1.0);
+        let mut rgb = self.effective_theme_color_rgb(target);
+        rgb[ch.index()] = (t * 255.0).round().clamp(0.0, 255.0) as u8;
+        match target {
+            ThemeColorTarget::Accent => {
+                self.settings.custom_accent_rgb = Some(rgb);
+                Theme::set_accent_rgb(Some(rgb));
+            }
+            ThemeColorTarget::GlassTint => {
+                self.settings.liquid_glass_tint_rgb = Some(rgb);
+            }
+        }
+        if commit && self.wake_hwnd != 0 {
+            self.save_settings();
+        }
+    }
+
+    pub(in crate::app_ui) fn apply_liquid_glass_tint_alpha(
+        &mut self,
+        bar: RectF,
+        x: f32,
+        commit: bool,
+    ) {
+        let t = ((x - bar.x) / bar.w.max(1.0)).clamp(0.0, 1.0);
+        let v = ((t * GlassUserTint::MAX_ALPHA) * 100.0).round() / 100.0;
+        self.settings.liquid_glass_tint_alpha = GlassUserTint::clamped_alpha(v);
+        if self.settings.liquid_glass_tint_rgb.is_none() {
+            self.settings.liquid_glass_tint_rgb =
+                Some(self.effective_theme_color_rgb(ThemeColorTarget::GlassTint));
+        }
+        if commit && self.wake_hwnd != 0 {
+            self.save_settings();
+        }
+    }
 }

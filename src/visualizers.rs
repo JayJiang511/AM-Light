@@ -4209,7 +4209,7 @@ impl VisualizerState {
             r.draw_liquid_glass_button(
                 ir,
                 rad,
-                GlassBtnVariant::Tinted(Theme::ACCENT_RED),
+                GlassBtnVariant::Tinted(Theme::accent()),
                 is_hov,
                 mouse_down,
                 hovered_pt,
@@ -4300,9 +4300,15 @@ impl VisualizerState {
             true,
             false,
         );
+        let exp_is_hires = exp_tier == "高解析度无损" && exp_card.w >= 260.0;
+        let exp_tier_w = if exp_is_hires {
+            (exp_card.w - 116.0).max(80.0)
+        } else {
+            exp_card.w - 28.0
+        };
         r.draw_text(
             &exp_tier,
-            RectF::new(exp_card.x + 14.0, exp_card.y + 30.0, exp_card.w - 28.0, 26.0),
+            RectF::new(exp_card.x + 14.0, exp_card.y + 30.0, exp_tier_w, 26.0),
             17.5,
             700,
             Theme::TEXT_PRIMARY,
@@ -4310,6 +4316,13 @@ impl VisualizerState {
             true,
             false,
         );
+        if exp_is_hires {
+            r.draw_hires_badge(
+                RectF::new(exp_card.right() - 94.0, exp_card.y + 32.0, 80.0, 22.0),
+                true,
+                Color::rgb(245, 222, 147),
+            );
+        }
         r.draw_mono_text(
             &exp_spec,
             RectF::new(exp_card.x + 14.0, exp_card.y + 59.0, exp_card.w - 28.0, 18.0),
@@ -4353,7 +4366,7 @@ impl VisualizerState {
                 pr,
                 10.5,
                 if active {
-                    GlassBtnVariant::Tinted(Theme::ACCENT_RED)
+                    GlassBtnVariant::Tinted(Theme::accent())
                 } else {
                     GlassBtnVariant::Subtle
                 },
@@ -4488,9 +4501,18 @@ impl VisualizerState {
             self.hit_zones.push(VizHitZone::control(br, act));
         }
 
+        let det_is_hires = det_card.w >= 260.0
+            && (snap.tier_code == "hires_lossless"
+                || snap.verdict_title.contains("Hi-Res")
+                || snap.verdict_title.contains("高解析"));
+        let det_title_w = if det_is_hires {
+            (det_card.w - 116.0).max(80.0)
+        } else {
+            det_card.w - 28.0
+        };
         r.draw_text(
             &snap.verdict_title,
-            RectF::new(det_card.x + 14.0, det_card.y + 30.0, det_card.w - 28.0, 26.0),
+            RectF::new(det_card.x + 14.0, det_card.y + 30.0, det_title_w, 26.0),
             16.5,
             600,
             Theme::TEXT_PRIMARY,
@@ -4498,6 +4520,13 @@ impl VisualizerState {
             true,
             false,
         );
+        if det_is_hires {
+            r.draw_hires_badge(
+                RectF::new(det_card.right() - 94.0, det_card.y + 32.0, 80.0, 22.0),
+                true,
+                Color::rgb(245, 222, 147),
+            );
+        }
 
         let cut_str = if snap.cutoff_hz > 1000.0 {
             format!("{:.1} kHz", snap.cutoff_hz / 1000.0)
@@ -4639,7 +4668,7 @@ impl VisualizerState {
             let cy = plot.y + plot.h * (1.0 - ratio);
             let is_lossy_cut = snap.tier_code.starts_with("lossy");
             let line_col = if is_lossy_cut {
-                Theme::ACCENT_RED
+                Theme::accent()
             } else {
                 Theme::SIGNAL_CYAN
             };
@@ -4792,7 +4821,7 @@ impl VisualizerState {
             fill_curve(&mut self.scratch_pts_a, inst_bins.0, inst_bins.1);
             r.draw_polyline(
                 &self.scratch_pts_a,
-                Theme::ACCENT_RED.with_alpha(0.84),
+                Theme::accent().with_alpha(0.84),
                 1.25,
                 false,
             );
@@ -4921,7 +4950,7 @@ impl VisualizerState {
             RectF::new(cx + diag + 1.0, cy - diag - 11.0, 15.0, 12.0),
             9.5,
             600,
-            Theme::ACCENT_RED,
+            Theme::accent(),
             TextAlign::Center,
             true,
         );
@@ -5049,7 +5078,7 @@ impl VisualizerState {
             r.fill_rounded_rect(
                 RectF::new(right_track.x, bar_y, fw_r, 6.0),
                 3.0,
-                Theme::ACCENT_RED,
+                Theme::accent(),
             );
         }
 
@@ -5067,7 +5096,7 @@ impl VisualizerState {
             RectF::new(panel.right() - 24.0, bar_y - 4.0, 18.0, 14.0),
             9.5,
             600,
-            Theme::ACCENT_RED,
+            Theme::accent(),
             TextAlign::Right,
             true,
         );
@@ -5200,7 +5229,7 @@ impl VisualizerState {
             );
             r.draw_polyline(
                 &self.scratch_pts_a,
-                Theme::ACCENT_RED.with_alpha(0.90),
+                Theme::accent().with_alpha(0.90),
                 1.6,
                 false,
             );
@@ -5214,7 +5243,7 @@ impl VisualizerState {
             let v = self.inertia_spec_32[i].clamp(0.0, 1.0);
             let bh = (v * spec_h).max(2.0);
             let bx = inner.x + (i as f32) * step + (step - bw) * 0.5;
-            let bar_col = Theme::SIGNAL_CYAN.lerp(Theme::ACCENT_RED, (i as f32) / 31.0);
+            let bar_col = Theme::SIGNAL_CYAN.lerp(Theme::accent(), (i as f32) / 31.0);
             r.fill_rounded_rect(RectF::new(bx, base_y - bh, bw, bh), 2.0, bar_col);
 
             let pk = snap.peaks_32[i].clamp(0.0, 1.0).max(v);
@@ -6089,7 +6118,7 @@ impl VisualizerState {
             RectF::new(cx + diag + 2.0, cy - diag - 12.0, 16.0, 13.0),
             10.2,
             600,
-            Theme::ACCENT_RED,
+            Theme::accent(),
             TextAlign::Center,
             true,
         );
@@ -6152,7 +6181,7 @@ impl VisualizerState {
             r.fill_rounded_rect(
                 RectF::new(right_track.x, bar_y, fw_r, 6.0),
                 3.0,
-                Theme::ACCENT_RED,
+                Theme::accent(),
             );
         }
         r.draw_mono_text(
@@ -6169,7 +6198,7 @@ impl VisualizerState {
             RectF::new(panel.right() - 26.0, bar_y - 4.0, 18.0, 14.0),
             9.6,
             600,
-            Theme::ACCENT_RED,
+            Theme::accent(),
             TextAlign::Right,
             true,
         );
@@ -6290,7 +6319,7 @@ impl VisualizerState {
             RectF::new(cx + diag + 1.0, cy - diag - 10.0, 12.0, 11.0),
             8.8,
             600,
-            Theme::ACCENT_RED,
+            Theme::accent(),
             TextAlign::Center,
             true,
         );
@@ -6429,7 +6458,7 @@ impl VisualizerState {
             RectF::new(cx + (rad + 8.0) * r_ang.cos() - 7.0, cy + (rad + 8.0) * r_ang.sin() - 6.0, 14.0, 11.0),
             9.0,
             600,
-            Theme::ACCENT_RED,
+            Theme::accent(),
             TextAlign::Center,
             true,
         );
@@ -6590,7 +6619,7 @@ impl VisualizerState {
             RectF::new(rx - 10.0, lbl_y, 20.0, 12.0),
             9.2,
             600,
-            Theme::ACCENT_RED,
+            Theme::accent(),
             TextAlign::Center,
             true,
         );
@@ -8338,7 +8367,7 @@ impl VisualizerState {
             .filter(|k| !k.is_empty())
             .and_then(|k| r.get_artwork_palette(k))
             .map(|p| p[0])
-            .unwrap_or(Theme::ACCENT_RED);
+            .unwrap_or(Theme::accent());
 
         let al_bands = self.audiolink_bus().current_bands();
         let al_mid = (al_bands[1] * 0.55 + al_bands[2] * 0.45).clamp(0.0, 1.0);

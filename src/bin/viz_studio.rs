@@ -1034,7 +1034,7 @@ mod studio {
                 r.draw_icon(
                     SfIcon::Visualizer,
                     RectF::new(22.0, brand_y + 6.0, 16.0, 16.0),
-                    Theme::ACCENT_RED,
+                    Theme::accent(),
                 );
                 r.draw_text(
                     "AM Light Visualizer Studio",
@@ -1068,7 +1068,7 @@ mod studio {
                         wr,
                         WIN_CTRL_SIZE_DIP * 0.5,
                         if is_close && hov {
-                            GlassBtnVariant::Tinted(Theme::ACCENT_RED)
+                            GlassBtnVariant::Tinted(Theme::accent())
                         } else {
                             GlassBtnVariant::Regular
                         },
@@ -1179,7 +1179,7 @@ mod studio {
             } else if self.source == AudioSourceMode::SynthSilence {
                 GlassBtnVariant::Subtle
             } else {
-                GlassBtnVariant::Tinted(Theme::ACCENT_RED)
+                GlassBtnVariant::Tinted(Theme::accent())
             };
             r.draw_liquid_glass_button(
                 src_r,

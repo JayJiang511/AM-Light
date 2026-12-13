@@ -2254,6 +2254,46 @@ impl D2DRenderer {
                     add_poly(&[(-0.52, 0.14), (-0.14, 0.14), (-0.14, 0.52)], false, false);
                     add_poly(&[(-0.60, 0.60), (-0.16, 0.16)], false, false);
                 }
+                IconGeomKind::HiResWaveMark => {
+                    // 3 parallel calligraphic sine-wave ribbons matching the reference Hi-Res mark:
+                    // wide graceful arches (`width : height ~= 1.46 : 1`), thin rising outer legs,
+                    // bold sweeping ~55° descending S-ribbons, `WINDING` fill for crisp crossings.
+                    sink.SetFillMode(D2D1_FILL_MODE_WINDING);
+                    const SAMPLES: usize = 32;
+                    for ox in [-0.38f32, 0.0f32, 0.38f32] {
+                        let mut outer = [(0.0f32, 0.0f32); SAMPLES + 1];
+                        let mut inner = [(0.0f32, 0.0f32); SAMPLES + 1];
+                        let eval = |u: f32| -> (f32, f32, f32, f32, f32) {
+                            let phase = 2.0 * PI * u;
+                            let cx = -0.82 + 1.64 * u + ox;
+                            let cy = -0.80 * phase.sin();
+                            let tx = 1.64;
+                            let ty = -0.80 * 2.0 * PI * phase.cos();
+                            let inv_len = 1.0 / (tx * tx + ty * ty).sqrt().max(1e-4);
+                            let nx = -ty * inv_len;
+                            let ny = tx * inv_len;
+                            let bell = (PI * u).sin().clamp(0.0, 1.0).powf(1.30);
+                            let hw = 0.028 + 0.076 * bell;
+                            (cx, cy, nx, ny, hw)
+                        };
+                        for k in 0..=SAMPLES {
+                            let u = k as f32 / SAMPLES as f32;
+                            let (cx, cy, nx, ny, hw) = eval(u);
+                            outer[k] = (cx + nx * hw, cy + ny * hw);
+                            inner[k] = (cx - nx * hw, cy - ny * hw);
+                        }
+                        let mut ribbon = Vec::with_capacity((SAMPLES + 1) * 2 + 4);
+                        ribbon.extend_from_slice(&outer);
+                        let (rx, ry, _, _, rhw) = eval(1.0);
+                        ribbon.push((rx + rhw * 0.50, ry - rhw * 0.72));
+                        for k in (0..=SAMPLES).rev() {
+                            ribbon.push(inner[k]);
+                        }
+                        let (lx, ly, _, _, lhw) = eval(0.0);
+                        ribbon.push((lx - lhw * 0.50, ly + lhw * 0.72));
+                        add_poly(&ribbon, true, true);
+                    }
+                }
             }
 
             sink.Close().ok()?;

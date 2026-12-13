@@ -138,6 +138,9 @@ impl AppUi {
 
     pub(in crate::app_ui) fn draw_ipad_card_box(r: &mut D2DRenderer, rect: RectF, single_row: bool) {
         let rad = if single_row { 18.0 } else { 16.0 };
+        if Theme::is_light() {
+            r.draw_light_ambient_shadow(rect, rad, 0.0, 0.0, 0.72);
+        }
         r.fill_rounded_rect(rect, rad, Theme::card_surface());
         r.stroke_rounded_rect(rect, rad, Theme::card_border(), 1.0);
     }
@@ -985,7 +988,7 @@ impl AppUi {
                         if ok {
                             Theme::signal_green()
                         } else {
-                            Theme::ACCENT_RED
+                            Theme::accent()
                         },
                         TextAlign::Left,
                         true,

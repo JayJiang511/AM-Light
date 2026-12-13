@@ -22,6 +22,7 @@ impl AppUi {
             AppThemeMode::System => Theme::is_light(),
         };
         Theme::set_light_mode(frame_is_light);
+        Theme::set_accent_rgb(self.settings.custom_accent_rgb);
         r.set_light_mode(frame_is_light);
         let _ = r.set_lyrics_font_style(&self.settings.lyrics_font_style);
         let dt = dt_sec.clamp(0.001, 0.08);
@@ -132,6 +133,10 @@ impl AppUi {
             style: self.settings.liquid_glass_style,
             refraction_strength: self.settings.liquid_glass_refraction,
             dispersion_strength: self.settings.liquid_glass_dispersion,
+            user_tint: self.settings.liquid_glass_tint_rgb.map(|rgb| GlassUserTint {
+                rgb,
+                alpha: self.settings.liquid_glass_tint_alpha,
+            }),
         });
         self.last_glass_refraction_blend = r.glass_refraction_blend();
         r.set_lyrics_latin_letter_spacing(self.settings.lyrics_latin_letter_spacing);

@@ -2902,6 +2902,7 @@ fn test_liquid_glass_rework_hlsl_optics_settings_and_visual_qa() {
             style: LiquidGlassStyle::Clear,
             refraction_strength: 0.0,
             dispersion_strength: 0.0,
+            user_tint: None,
         },
         false,
     );
@@ -2911,6 +2912,7 @@ fn test_liquid_glass_rework_hlsl_optics_settings_and_visual_qa() {
             style: LiquidGlassStyle::Clear,
             refraction_strength: 1.4,
             dispersion_strength: 0.0,
+            user_tint: None,
         },
         false,
     );
@@ -2920,6 +2922,7 @@ fn test_liquid_glass_rework_hlsl_optics_settings_and_visual_qa() {
             style: LiquidGlassStyle::Clear,
             refraction_strength: 1.4,
             dispersion_strength: 1.8,
+            user_tint: None,
         },
         false,
     );
@@ -2929,6 +2932,7 @@ fn test_liquid_glass_rework_hlsl_optics_settings_and_visual_qa() {
             style: LiquidGlassStyle::Clear,
             refraction_strength: 1.4,
             dispersion_strength: 1.2,
+            user_tint: None,
         },
         true,
     );
@@ -2981,6 +2985,7 @@ fn test_liquid_glass_rework_hlsl_optics_settings_and_visual_qa() {
             style: *style,
             refraction_strength: *refr,
             dispersion_strength: *disp,
+            user_tint: None,
         });
         let pill = RectF::new(110.0, y, 680.0, 74.0);
         r.draw_liquid_glass(pill, 37.0, 18.0, Theme::GLASS_REGULAR_FILL, Theme::GLASS_RIM_LIGHT, false);

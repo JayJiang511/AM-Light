@@ -425,7 +425,7 @@ impl AppUi {
             edit_pill,
             btn_r,
             if self.sidebar_edit_mode {
-                GlassBtnVariant::Tinted(Theme::ACCENT_RED)
+                GlassBtnVariant::Tinted(Theme::accent())
             } else {
                 GlassBtnVariant::Regular
             },
@@ -481,12 +481,12 @@ impl AppUi {
         self.search_box_rect = sbox;
         r.fill_rounded_rect(sbox, 18.0, Theme::sidebar_pill());
         if self.search_focused {
-            r.stroke_rounded_rect(sbox, 18.0, Theme::ACCENT_RED.with_alpha(0.70), 1.2);
+            r.stroke_rounded_rect(sbox, 18.0, Theme::accent().with_alpha(0.70), 1.2);
         }
         r.draw_icon(
             SfIcon::Search,
             RectF::new(sbox.x + 12.0, sbox.y + 9.5, 17.0, 17.0),
-            Theme::ACCENT_RED,
+            Theme::accent(),
         );
 
         let text_vp = RectF::new(sbox.x + 36.0, sbox.y, (sbox.w - 64.0).max(24.0), sbox.h);
@@ -537,7 +537,7 @@ impl AppUi {
                     r.fill_rounded_rect(
                         RectF::new(sx0, sel_y, (sx1 - sx0).max(2.0), sel_h),
                         4.0,
-                        Theme::ACCENT_RED.with_alpha(0.38),
+                        Theme::accent().with_alpha(0.38),
                     );
                 }
             }
@@ -564,7 +564,7 @@ impl AppUi {
             r.fill_rounded_rect(
                 RectF::new(caret_x, caret_y, 1.6, caret_h),
                 0.8,
-                Theme::ACCENT_RED,
+                Theme::accent(),
             );
         }
         r.pop_clip();
@@ -900,7 +900,7 @@ impl AppUi {
                                     SfIcon::Star
                                 },
                                 thumb.inset(4.5, 4.5),
-                                Theme::ACCENT_RED.with_alpha(row_alpha),
+                                Theme::accent().with_alpha(row_alpha),
                             );
                         }
 
@@ -940,13 +940,13 @@ impl AppUi {
                                 dot_x,
                                 dot_y,
                                 5.5,
-                                Theme::ACCENT_RED.with_alpha(0.24 * row_alpha),
+                                Theme::accent().with_alpha(0.24 * row_alpha),
                             );
                             r.fill_circle(
                                 dot_x,
                                 dot_y,
                                 3.4,
-                                Theme::ACCENT_RED.with_alpha(row_alpha),
+                                Theme::accent().with_alpha(row_alpha),
                             );
                         }
                         let sb_dots_r = RectF::new(row.right() - 26.0, row.y + 6.0, 24.0, 24.0);
@@ -1045,12 +1045,12 @@ impl AppUi {
         let foot_hov_t = self.eval_hover_alpha(fnv1a_hover_key("sb_foot", "settings"), foot_hov);
         if has_playback_err {
             let err_bg = if is_set {
-                Color::rgba(250, 45, 72, 0.22)
+                Theme::accent().with_alpha(0.22)
             } else {
-                Color::rgba(250, 45, 72, 0.13 + 0.08 * foot_hov_t)
+                Theme::accent().with_alpha(0.13 + 0.08 * foot_hov_t)
             };
             r.fill_rounded_rect(foot, 10.0, err_bg);
-            r.stroke_rounded_rect(foot, 10.0, Theme::ACCENT_RED.with_alpha(0.45), 1.0);
+            r.stroke_rounded_rect(foot, 10.0, Theme::accent().with_alpha(0.45), 1.0);
         } else if is_set {
             r.fill_rounded_rect(foot, 10.0, Theme::sidebar_selected());
         } else if foot_hov_t > 0.005 {
@@ -1077,7 +1077,7 @@ impl AppUi {
         };
         r.fill_circle(av_cx, av_cy, 14.0, av_bg);
         if has_playback_err {
-            r.stroke_circle(av_cx, av_cy, 14.5, Theme::ACCENT_RED.with_alpha(0.80), 1.25);
+            r.stroke_circle(av_cx, av_cy, 14.5, Theme::accent().with_alpha(0.80), 1.25);
         }
         let av_glyph: String = match be {
             PlaybackBackend::NetEase => "云".to_string(),
@@ -1111,7 +1111,7 @@ impl AppUi {
             let badge_cx = av_cx + 10.0;
             let badge_cy = av_cy - 10.0;
             r.fill_circle(badge_cx, badge_cy, 6.2, Theme::sidebar_opaque());
-            r.fill_circle(badge_cx, badge_cy, 4.6, Theme::ACCENT_RED);
+            r.fill_circle(badge_cx, badge_cy, 4.6, Theme::accent());
         }
 
         let acct_label = match be {
@@ -1562,7 +1562,7 @@ impl AppUi {
                 br,
                 btn_sz * 0.5,
                 if is_close && hov {
-                    GlassBtnVariant::Tinted(Theme::ACCENT_RED)
+                    GlassBtnVariant::Tinted(Theme::accent())
                 } else {
                     GlassBtnVariant::Regular
                 },
@@ -1591,7 +1591,7 @@ impl AppUi {
             let dot_cx = exp_r.right() - 3.0;
             let dot_cy = exp_r.y + 3.0;
             r.fill_circle(dot_cx, dot_cy, 4.6, Theme::sidebar_opaque());
-            r.fill_circle(dot_cx, dot_cy, 3.4, Theme::ACCENT_RED);
+            r.fill_circle(dot_cx, dot_cy, 3.4, Theme::accent());
         }
 
         let cur_page = self.minimal_current_page();
@@ -1600,7 +1600,7 @@ impl AppUi {
                 r.draw_icon(
                     SfIcon::MusicNote,
                     RectF::new(11.0, 14.0, 14.0, 14.0),
-                    Theme::ACCENT_RED,
+                    Theme::accent(),
                 );
                 r.draw_text(
                     "AM Light",
@@ -1750,7 +1750,7 @@ impl AppUi {
             r.draw_icon(
                 icon,
                 RectF::new(row.x + 8.0, row.y + 7.5, 17.0, 17.0),
-                Theme::ACCENT_RED.with_alpha(alpha),
+                Theme::accent().with_alpha(alpha),
             );
             r.draw_text(
                 label,
@@ -1765,8 +1765,8 @@ impl AppUi {
             if key == "lib_dl" && self.pending_am_sync_count() > 0 {
                 let dot_x = row.right() - 24.0;
                 let dot_y = row.center_y();
-                r.fill_circle(dot_x, dot_y, 5.8, Theme::ACCENT_RED.with_alpha(0.26 * alpha));
-                r.fill_circle(dot_x, dot_y, 3.6, Theme::ACCENT_RED.with_alpha(alpha));
+                r.fill_circle(dot_x, dot_y, 5.8, Theme::accent().with_alpha(0.26 * alpha));
+                r.fill_circle(dot_x, dot_y, 3.6, Theme::accent().with_alpha(alpha));
             }
             r.draw_icon(
                 SfIcon::ChevronRight,
@@ -1970,7 +1970,7 @@ impl AppUi {
                                         SfIcon::Star
                                     },
                                     thumb.inset(4.0, 4.0),
-                                    Theme::ACCENT_RED.with_alpha(a),
+                                    Theme::accent().with_alpha(a),
                                 );
                             }
                             let pl_pending = self.settings.playback_backend.is_apple_music()
@@ -1993,8 +1993,8 @@ impl AppUi {
                             if pl_pending {
                                 let dot_x = row.right() - 24.0;
                                 let dot_y = row.center_y();
-                                r.fill_circle(dot_x, dot_y, 5.2, Theme::ACCENT_RED.with_alpha(0.24 * a));
-                                r.fill_circle(dot_x, dot_y, 3.2, Theme::ACCENT_RED.with_alpha(a));
+                                r.fill_circle(dot_x, dot_y, 5.2, Theme::accent().with_alpha(0.24 * a));
+                                r.fill_circle(dot_x, dot_y, 3.2, Theme::accent().with_alpha(a));
                             }
                             r.draw_icon(
                                 SfIcon::ChevronRight,
@@ -2068,7 +2068,7 @@ impl AppUi {
                     SfIcon::MusicNote,
                     thumb.inset(6.0, 6.0),
                     if is_active {
-                        Theme::ACCENT_RED
+                        Theme::accent()
                     } else {
                         Theme::text_muted()
                     },
@@ -2084,7 +2084,7 @@ impl AppUi {
                     12.5,
                     if is_active { 600 } else { 500 },
                     if is_active {
-                        Theme::ACCENT_RED
+                        Theme::accent()
                     } else {
                         Theme::text_primary()
                     },
@@ -2099,7 +2099,7 @@ impl AppUi {
                     12.3,
                     if is_active { 600 } else { 500 },
                     if is_active {
-                        Theme::ACCENT_RED
+                        Theme::accent()
                     } else {
                         Theme::text_primary()
                     },
@@ -2332,9 +2332,9 @@ impl AppUi {
                         play_r,
                         13.0,
                         if ph {
-                            Theme::ACCENT_RED_HOVER
+                            Theme::accent_hover()
                         } else {
-                            Theme::ACCENT_RED
+                            Theme::accent()
                         },
                     );
                     r.draw_icon(
@@ -2791,7 +2791,7 @@ impl AppUi {
             r.fill_rounded_rect(seg_r, pb.h * 0.5, Theme::ink(seg_a));
         } else if self.smtc.duration_sec > 0.5 {
             let frac = (self.smtc.position_sec / self.smtc.duration_sec).clamp(0.0, 1.0) as f32;
-            crate::lyrics_view::draw_smooth_progress_fill(r, pb, frac, Theme::ACCENT_RED);
+            crate::lyrics_view::draw_smooth_progress_fill(r, pb, frac, Theme::accent());
             let seek_hit = RectF::new(pb.x, pb.y - 5.0, pb.w, 11.0);
             if seek_hit.contains(self.mouse_pos.0, self.mouse_pos.1) {
                 let ratio = ((self.mouse_pos.0 - pb.x) / pb.w).clamp(0.0, 1.0) as f64;
@@ -2851,12 +2851,12 @@ impl AppUi {
             let eq5 = self.eq_bars_smooth;
             r.draw_live_equalizer_bars(
                 ic_rect.inset(1.0, 1.5),
-                Theme::ACCENT_RED.with_alpha(vis_alpha),
+                Theme::accent().with_alpha(vis_alpha),
                 &eq5,
                 true,
             );
         } else {
-            r.draw_icon(icon, ic_rect, Theme::ACCENT_RED.with_alpha(vis_alpha));
+            r.draw_icon(icon, ic_rect, Theme::accent().with_alpha(vis_alpha));
         }
         r.draw_text(
             label,
@@ -2877,13 +2877,13 @@ impl AppUi {
                 dot_x,
                 dot_y,
                 6.2,
-                Theme::ACCENT_RED.with_alpha(0.26 * vis_alpha),
+                Theme::accent().with_alpha(0.26 * vis_alpha),
             );
             r.fill_circle(
                 dot_x,
                 dot_y,
                 3.8,
-                Theme::ACCENT_RED.with_alpha(vis_alpha),
+                Theme::accent().with_alpha(vis_alpha),
             );
         }
 
@@ -2895,7 +2895,7 @@ impl AppUi {
                     chk.center_x(),
                     chk.center_y(),
                     9.0 * s,
-                    Theme::ACCENT_RED.with_alpha(edit_t * sec_alpha),
+                    Theme::accent().with_alpha(edit_t * sec_alpha),
                 );
                 r.draw_icon(
                     SfIcon::Check,
@@ -3043,7 +3043,7 @@ impl AppUi {
                     wr,
                     br,
                     if is_close && hov {
-                        GlassBtnVariant::Tinted(Theme::ACCENT_RED)
+                        GlassBtnVariant::Tinted(Theme::accent())
                     } else {
                         GlassBtnVariant::Regular
                     },
@@ -3137,7 +3137,7 @@ impl AppUi {
                 wr,
                 br,
                 if is_close && hov {
-                    GlassBtnVariant::Tinted(Theme::ACCENT_RED)
+                    GlassBtnVariant::Tinted(Theme::accent())
                 } else {
                     GlassBtnVariant::Regular
                 },
@@ -3268,7 +3268,7 @@ impl AppUi {
                 hr,
                 br,
                 if is_active {
-                    GlassBtnVariant::Tinted(Theme::ACCENT_RED)
+                    GlassBtnVariant::Tinted(Theme::accent())
                 } else {
                     GlassBtnVariant::Regular
                 },
@@ -3290,7 +3290,7 @@ impl AppUi {
                 let dot_cx = hr.right() - 4.0;
                 let dot_cy = hr.y + 4.5;
                 r.fill_circle(dot_cx, dot_cy, 5.4, Theme::bg_primary());
-                r.fill_circle(dot_cx, dot_cy, 4.0, Theme::ACCENT_RED);
+                r.fill_circle(dot_cx, dot_cy, 4.0, Theme::accent());
             }
             self.hit_regions.push(HitRegion {
                 rect: hr,
@@ -3359,7 +3359,7 @@ impl AppUi {
         }
         let shuf_col = if self.shuffle_on {
             if Theme::is_light() {
-                Theme::ACCENT_RED
+                Theme::accent()
             } else {
                 Color::rgb(255, 255, 255)
             }
@@ -3375,7 +3375,7 @@ impl AppUi {
                 shuf_r.bottom() + 2.0,
                 1.8,
                 if Theme::is_light() {
-                    Theme::ACCENT_RED
+                    Theme::accent()
                 } else {
                     Color::rgba(255, 255, 255, 0.94)
                 },
@@ -3475,7 +3475,7 @@ impl AppUi {
         }
         let rep_col = if rep_active {
             if Theme::is_light() {
-                Theme::ACCENT_RED
+                Theme::accent()
             } else {
                 Color::rgb(255, 255, 255)
             }
@@ -3499,7 +3499,7 @@ impl AppUi {
                 rep_r.bottom() + 2.0,
                 1.8,
                 if Theme::is_light() {
-                    Theme::ACCENT_RED
+                    Theme::accent()
                 } else {
                     Color::rgba(255, 255, 255, 0.94)
                 },
@@ -3716,7 +3716,7 @@ impl AppUi {
                     br,
                     16.0,
                     if active {
-                        GlassBtnVariant::Tinted(Theme::ACCENT_RED)
+                        GlassBtnVariant::Tinted(Theme::accent())
                     } else {
                         GlassBtnVariant::Regular
                     },

@@ -823,7 +823,38 @@ pub enum ActiveDrag {
     LyricsFontScale(RectF),
     PerfMemPressureThreshold(RectF),
     PerfCpuAmpleCeiling(RectF),
+    ThemeColorChannel(ThemeColorTarget, RgbChannel, RectF),
+    LiquidGlassTintAlpha(RectF),
     SearchTextSelect,
+}
+
+/// Which user-customizable color a Settings control edits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThemeColorTarget {
+    /// `全局主题色` (`AppSettings::custom_accent_rgb`).
+    Accent,
+    /// `液态玻璃底色` (`AppSettings::liquid_glass_tint_rgb`).
+    GlassTint,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RgbChannel {
+    R,
+    G,
+    B,
+}
+
+impl RgbChannel {
+    pub const ALL: [Self; 3] = [Self::R, Self::G, Self::B];
+
+    #[inline]
+    pub const fn index(self) -> usize {
+        match self {
+            Self::R => 0,
+            Self::G => 1,
+            Self::B => 2,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1121,6 +1152,11 @@ pub enum UiAction {
     ScrubCustomBgBlue(RectF),
     ScrubCustomBgDim(RectF),
     ScrubCustomBgBlur(RectF),
+    /// Sets (`Some`) or resets to default (`None`) the accent or Liquid Glass tint color.
+    SetThemeColor(ThemeColorTarget, Option<[u8; 3]>),
+    ToggleThemeColorRgb(ThemeColorTarget),
+    ScrubThemeColorChannel(ThemeColorTarget, RgbChannel, RectF),
+    ScrubLiquidGlassTintAlpha(RectF),
     PickCustomBgFile,
     ClearCustomBgFile,
     TogglePageCache,

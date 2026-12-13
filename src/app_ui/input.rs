@@ -916,6 +916,16 @@ impl AppUi {
                     self.apply_drag_at(x, false);
                     return true;
                 }
+                UiAction::ScrubThemeColorChannel(target, ch, bar_r) => {
+                    self.active_drag = Some(ActiveDrag::ThemeColorChannel(target, ch, bar_r));
+                    self.apply_drag_at(x, false);
+                    return true;
+                }
+                UiAction::ScrubLiquidGlassTintAlpha(bar_r) => {
+                    self.active_drag = Some(ActiveDrag::LiquidGlassTintAlpha(bar_r));
+                    self.apply_drag_at(x, false);
+                    return true;
+                }
                 UiAction::ScrubVizCustomFps(bar_r) => {
                     self.active_drag = Some(ActiveDrag::VizCustomFps(bar_r));
                     self.apply_drag_at(x, false);
@@ -1280,6 +1290,12 @@ impl AppUi {
                 if commit && self.wake_hwnd != 0 {
                     self.save_settings();
                 }
+            }
+            ActiveDrag::ThemeColorChannel(target, ch, bar) => {
+                self.apply_theme_color_channel(target, ch, bar, x, commit);
+            }
+            ActiveDrag::LiquidGlassTintAlpha(bar) => {
+                self.apply_liquid_glass_tint_alpha(bar, x, commit);
             }
             ActiveDrag::VizCustomFps(bar) => {
                 let t = ((x - bar.x) / bar.w.max(1.0)).clamp(0.0, 1.0);

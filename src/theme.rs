@@ -3,7 +3,7 @@
 //! `sidebars.md`, `buttons.md`)
 
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 /// User-selectable application appearance mode persisted in `AppSettings`.
 /// Defaults to [`AppThemeMode::Dark`] to preserve backward compatibility with legacy
@@ -101,6 +101,40 @@ pub fn detect_system_light_theme() -> bool {
 }
 
 static ACTIVE_LIGHT_THEME: AtomicBool = AtomicBool::new(false);
+
+/// User accent resolved per appearance, packed as `0x01RRGGBB` (`0` = default Apple Red).
+/// Each variant is pre-adjusted at `set_accent_rgb` time so it keeps >= 3:1 against its canvas.
+static ACCENT_ON_DARK: AtomicU32 = AtomicU32::new(0);
+static ACCENT_ON_LIGHT: AtomicU32 = AtomicU32::new(0);
+const ACCENT_CUSTOM_FLAG: u32 = 1 << 24;
+/// Minimum contrast a custom accent keeps against the canvas (`accessibility.md`: 3:1 for UI glyphs).
+pub const ACCENT_MIN_CONTRAST: f32 = 3.0;
+
+fn pack_rgb(c: Color) -> u32 {
+    let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
+    ACCENT_CUSTOM_FLAG | (q(c.r) << 16) | (q(c.g) << 8) | q(c.b)
+}
+
+fn unpack_rgb(v: u32) -> Color {
+    Color::rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
+}
+
+/// Nudges `c` toward black (light canvas) or white (dark canvas) until it reaches `min_ratio`.
+pub fn ensure_contrast(c: Color, bg: Color, min_ratio: f32) -> Color {
+    let toward = if bg.relative_luminance() > 0.5 {
+        Color::rgb(0, 0, 0)
+    } else {
+        Color::rgb(255, 255, 255)
+    };
+    let mut out = c.with_alpha(1.0);
+    for step in 1..=20 {
+        if out.contrast_ratio(bg) >= min_ratio {
+            break;
+        }
+        out = c.with_alpha(1.0).lerp(toward, step as f32 * 0.05);
+    }
+    out
+}
 
 /// RAII scope guard that temporarily forces Dark Mode semantics while rendering
 /// intentionally dark artwork-driven surfaces (Lyrics Overlay, Audio Visualizer,
@@ -313,14 +347,79 @@ impl Theme {
     pub const TOP_BAR_RADIUS: f32 = 17.0;
 
     // --- Light Mode Palette Constants (`color.md`, `dark-mode.md`, `materials.md`) ---
-    pub const LIGHT_BG_PRIMARY: Color = Color::rgb(255, 255, 255);
-    pub const LIGHT_BG_ELEVATED: Color = Color::rgb(245, 245, 247);
-    pub const LIGHT_BG_TERTIARY: Color = Color::rgb(235, 235, 240);
-    pub const LIGHT_SETTINGS_CANVAS: Color = Color::rgb(242, 242, 247);
+    /// Soft porcelain canvas (`#F7F9FC`): the base layer every page sits on.
+    pub const LIGHT_BG_PRIMARY: Color = Color::rgb(247, 249, 252);
+    /// Elevated cards, controls and popovers stay crisp white over the porcelain canvas.
+    pub const LIGHT_BG_ELEVATED: Color = Color::rgb(255, 255, 255);
+    pub const LIGHT_BG_TERTIARY: Color = Color::rgb(238, 241, 245);
+    /// Sidebar layer (`#F0F3F6`), one step deeper than the canvas.
+    pub const LIGHT_SIDEBAR: Color = Color::rgb(240, 243, 246);
+    pub const LIGHT_SETTINGS_CANVAS: Color = Color::rgb(240, 243, 247);
     pub const DARK_SETTINGS_CANVAS: Color = Color::rgb(8, 8, 10);
     pub const LIGHT_TEXT_PRIMARY: Color = Color::rgb(29, 29, 31);
-    pub const LIGHT_TEXT_SECONDARY: Color = Color::rgb(94, 94, 102);
-    pub const LIGHT_TEXT_MUTED: Color = Color::rgb(110, 110, 115);
+    pub const LIGHT_TEXT_SECONDARY: Color = Color::rgb(86, 90, 100);
+    pub const LIGHT_TEXT_MUTED: Color = Color::rgb(104, 106, 113);
+    /// Cool slate hairline ink (`rgb(15, 23, 42)`) used at 6-8% for Light Mode borders.
+    pub const LIGHT_HAIRLINE_INK: Color = Color::rgb(15, 23, 42);
+    /// Light Mode ambient elevation (reference-video calibrated): peak alpha, downward offset and
+    /// Gaussian spread in DIPs. Diffused and slate-tinted so white capsules never get gray rings.
+    pub const LIGHT_SHADOW_ALPHA: f32 = 0.075;
+    pub const LIGHT_SHADOW_DY: f32 = 2.2;
+    pub const LIGHT_SHADOW_SPREAD: f32 = 7.0;
+
+    // --- User Accent (`color.md`: one color means one thing) ---
+    /// Sets the global accent (`None` restores Apple Red `#FA2D48`). Thread-safe; callers may
+    /// invoke it every frame because it only performs two relaxed atomic stores.
+    pub fn set_accent_rgb(rgb: Option<[u8; 3]>) {
+        let (dark, light) = match rgb {
+            None => (0, 0),
+            Some([r, g, b]) => {
+                let base = Color::rgb(r, g, b);
+                (
+                    pack_rgb(ensure_contrast(base, Self::BG_PRIMARY, ACCENT_MIN_CONTRAST)),
+                    pack_rgb(ensure_contrast(base, Self::LIGHT_BG_PRIMARY, ACCENT_MIN_CONTRAST)),
+                )
+            }
+        };
+        ACCENT_ON_DARK.store(dark, Ordering::Relaxed);
+        ACCENT_ON_LIGHT.store(light, Ordering::Relaxed);
+    }
+
+    #[inline]
+    pub fn has_custom_accent() -> bool {
+        ACCENT_ON_DARK.load(Ordering::Relaxed) & ACCENT_CUSTOM_FLAG != 0
+    }
+
+    /// Active accent for the current appearance (default Apple Red `#FA2D48`).
+    #[inline]
+    pub fn accent() -> Color {
+        let packed = if Self::is_light() {
+            ACCENT_ON_LIGHT.load(Ordering::Relaxed)
+        } else {
+            ACCENT_ON_DARK.load(Ordering::Relaxed)
+        };
+        if packed & ACCENT_CUSTOM_FLAG == 0 {
+            Self::ACCENT_RED
+        } else {
+            unpack_rgb(packed)
+        }
+    }
+
+    /// Hover shade: a 14% lift toward white, matching the default `#FF455D` step.
+    #[inline]
+    pub fn accent_hover() -> Color {
+        if Self::has_custom_accent() {
+            Self::accent().lerp(Color::rgb(255, 255, 255), 0.14)
+        } else {
+            Self::ACCENT_RED_HOVER
+        }
+    }
+
+    /// Translucent accent wash for selected chips, active rows and soft badges.
+    #[inline]
+    pub fn accent_soft() -> Color {
+        Self::accent().with_alpha(if Self::is_light() { 0.12 } else { 0.16 })
+    }
 
     // --- Global Active Theme State ---
     #[inline]
@@ -373,7 +472,7 @@ impl Theme {
     #[inline]
     pub fn row_hover() -> Color {
         if Self::is_light() {
-            Color::rgba(0, 0, 0, 0.045)
+            Self::LIGHT_HAIRLINE_INK.with_alpha(0.04)
         } else {
             Self::ROW_HOVER
         }
@@ -382,7 +481,9 @@ impl Theme {
     #[inline]
     pub fn row_active() -> Color {
         if Self::is_light() {
-            Color::rgba(250, 45, 72, 0.10)
+            Self::accent().with_alpha(0.10)
+        } else if Self::has_custom_accent() {
+            Self::accent().with_alpha(Self::ROW_ACTIVE.a)
         } else {
             Self::ROW_ACTIVE
         }
@@ -391,7 +492,7 @@ impl Theme {
     #[inline]
     pub fn sidebar_glass() -> Color {
         if Self::is_light() {
-            Color::rgba(246, 246, 249, 0.90)
+            Self::LIGHT_SIDEBAR.with_alpha(0.90)
         } else {
             Self::SIDEBAR_GLASS
         }
@@ -400,7 +501,7 @@ impl Theme {
     #[inline]
     pub fn sidebar_opaque() -> Color {
         if Self::is_light() {
-            Color::rgb(245, 245, 247)
+            Self::LIGHT_SIDEBAR
         } else {
             Self::SIDEBAR_OPAQUE
         }
@@ -418,7 +519,7 @@ impl Theme {
     #[inline]
     pub fn sidebar_selected() -> Color {
         if Self::is_light() {
-            Color::rgba(0, 0, 0, 0.075)
+            Self::LIGHT_HAIRLINE_INK.with_alpha(0.07)
         } else {
             Self::SIDEBAR_SELECTED
         }
@@ -436,7 +537,7 @@ impl Theme {
     #[inline]
     pub fn glass_opaque_fallback() -> Color {
         if Self::is_light() {
-            Color::rgb(248, 248, 251)
+            Color::rgb(251, 252, 254)
         } else {
             Self::GLASS_OPAQUE_FALLBACK
         }
@@ -454,7 +555,7 @@ impl Theme {
     #[inline]
     pub fn glass_rim_subtle() -> Color {
         if Self::is_light() {
-            Color::rgba(0, 0, 0, 0.11)
+            Self::LIGHT_HAIRLINE_INK.with_alpha(0.08)
         } else {
             Self::GLASS_RIM_SUBTLE
         }
@@ -508,7 +609,7 @@ impl Theme {
     #[inline]
     pub fn separator() -> Color {
         if Self::is_light() {
-            Color::rgba(0, 0, 0, 0.09)
+            Self::LIGHT_HAIRLINE_INK.with_alpha(0.08)
         } else {
             Self::SEPARATOR
         }
@@ -535,7 +636,7 @@ impl Theme {
     #[inline]
     pub fn card_surface() -> Color {
         if Self::is_light() {
-            Color::rgba(255, 255, 255, 0.96)
+            Self::LIGHT_BG_ELEVATED
         } else {
             Color::rgba(26, 26, 30, 0.90)
         }
@@ -544,7 +645,7 @@ impl Theme {
     #[inline]
     pub fn card_border() -> Color {
         if Self::is_light() {
-            Color::rgba(0, 0, 0, 0.08)
+            Self::LIGHT_HAIRLINE_INK.with_alpha(0.07)
         } else {
             Color::rgba(255, 255, 255, 0.09)
         }
@@ -571,7 +672,7 @@ impl Theme {
     #[inline]
     pub fn control_border() -> Color {
         if Self::is_light() {
-            Color::rgba(0, 0, 0, 0.11)
+            Self::LIGHT_HAIRLINE_INK.with_alpha(0.08)
         } else {
             Color::rgba(255, 255, 255, 0.13)
         }
@@ -580,7 +681,7 @@ impl Theme {
     #[inline]
     pub fn popover_surface() -> Color {
         if Self::is_light() {
-            Color::rgba(252, 252, 255, 0.96)
+            Color::rgba(255, 255, 255, 0.97)
         } else {
             Color::rgba(26, 26, 32, 0.95)
         }
@@ -589,7 +690,7 @@ impl Theme {
     #[inline]
     pub fn modal_surface() -> Color {
         if Self::is_light() {
-            Color::rgba(250, 250, 253, 0.98)
+            Color::rgba(255, 255, 255, 0.98)
         } else {
             Color::rgba(22, 22, 27, 0.96)
         }
@@ -671,14 +772,16 @@ mod light_theme_token_tests {
     #[test]
     fn light_theme_wcag_aa_text_contrast_passes_all_surfaces() {
         let surfaces = [
-            ("bg_primary (#FFFFFF)", Theme::LIGHT_BG_PRIMARY),
-            ("bg_elevated (#F5F5F7)", Theme::LIGHT_BG_ELEVATED),
-            ("settings_canvas (#F2F2F7)", Theme::LIGHT_SETTINGS_CANVAS),
+            ("bg_primary (#F7F9FC)", Theme::LIGHT_BG_PRIMARY),
+            ("bg_elevated (#FFFFFF)", Theme::LIGHT_BG_ELEVATED),
+            ("bg_tertiary (#EEF1F5)", Theme::LIGHT_BG_TERTIARY),
+            ("sidebar (#F0F3F6)", Theme::LIGHT_SIDEBAR),
+            ("settings_canvas (#F0F3F7)", Theme::LIGHT_SETTINGS_CANVAS),
         ];
         let labels = [
             ("text_primary (#1D1D1F)", Theme::LIGHT_TEXT_PRIMARY),
-            ("text_secondary (#5E5E66)", Theme::LIGHT_TEXT_SECONDARY),
-            ("text_muted (#6E6E73)", Theme::LIGHT_TEXT_MUTED),
+            ("text_secondary (#565A64)", Theme::LIGHT_TEXT_SECONDARY),
+            ("text_muted (#686A71)", Theme::LIGHT_TEXT_MUTED),
         ];
 
         for (s_name, bg) in surfaces {
@@ -726,6 +829,57 @@ mod light_theme_token_tests {
             assert_eq!(Theme::text_primary(), Theme::TEXT_PRIMARY);
         }
         assert!(Theme::is_light());
+        Theme::set_light_mode(prev);
+    }
+
+    #[test]
+    fn light_theme_porcelain_layers_and_cool_hairlines() {
+        let prev = Theme::is_light();
+        Theme::set_light_mode(true);
+        assert_eq!(Theme::bg_primary(), Color::rgb(247, 249, 252));
+        assert_eq!(Theme::sidebar_opaque(), Color::rgb(240, 243, 246));
+        assert_eq!(Theme::card_surface(), Color::rgb(255, 255, 255));
+        for border in [Theme::card_border(), Theme::control_border(), Theme::separator()] {
+            assert_eq!((border.r, border.g, border.b), (15.0 / 255.0, 23.0 / 255.0, 42.0 / 255.0));
+            assert!((0.06..=0.08).contains(&border.a), "hairline alpha {}", border.a);
+        }
+        Theme::set_light_mode(prev);
+    }
+
+    #[test]
+    fn theme_custom_accent_tracks_both_appearances_and_keeps_contrast() {
+        let prev = Theme::is_light();
+        Theme::set_accent_rgb(None);
+        Theme::set_light_mode(false);
+        assert_eq!(Theme::accent(), Theme::ACCENT_RED);
+        assert_eq!(Theme::accent_hover(), Theme::ACCENT_RED_HOVER);
+        assert_eq!(Theme::row_active(), Theme::ROW_ACTIVE);
+
+        // A saturated blue survives unchanged in both appearances.
+        Theme::set_accent_rgb(Some([10, 132, 255]));
+        assert!(Theme::has_custom_accent());
+        assert_eq!(Theme::accent(), Color::rgb(10, 132, 255));
+        assert!(Theme::accent_hover().relative_luminance() > Theme::accent().relative_luminance());
+        assert_eq!(Theme::accent_soft().a, 0.16);
+        Theme::set_light_mode(true);
+        assert_eq!(Theme::accent(), Color::rgb(10, 132, 255));
+        assert_eq!(Theme::accent_soft().a, 0.12);
+
+        // A pale yellow is darkened on the porcelain canvas and kept bright on obsidian.
+        Theme::set_accent_rgb(Some([255, 236, 140]));
+        let light_acc = Theme::accent();
+        assert!(light_acc.contrast_ratio(Theme::LIGHT_BG_PRIMARY) >= ACCENT_MIN_CONTRAST);
+        assert_ne!(light_acc, Color::rgb(255, 236, 140));
+        Theme::set_light_mode(false);
+        assert_eq!(Theme::accent(), Color::rgb(255, 236, 140));
+
+        // A near-black accent is lifted on the dark canvas.
+        Theme::set_accent_rgb(Some([20, 20, 24]));
+        assert!(Theme::accent().contrast_ratio(Theme::BG_PRIMARY) >= ACCENT_MIN_CONTRAST);
+
+        Theme::set_accent_rgb(None);
+        assert!(!Theme::has_custom_accent());
+        assert_eq!(Theme::accent(), Theme::ACCENT_RED);
         Theme::set_light_mode(prev);
     }
 

@@ -177,7 +177,7 @@ impl AppUi {
                 opt_r,
                 12.0,
                 if is_on {
-                    Theme::ACCENT_RED.with_alpha(0.42)
+                    Theme::accent().with_alpha(0.42)
                 } else {
                     Theme::ink(0.09)
                 },
@@ -280,7 +280,7 @@ impl AppUi {
                 status_r.inset(14.0, 10.0),
                 12.2,
                 500,
-                Theme::ACCENT_RED,
+                Theme::accent(),
                 TextAlign::Left,
                 false,
                 true,
@@ -348,7 +348,7 @@ impl AppUi {
             close_btn,
             10.0,
             if tm.running {
-                GlassBtnVariant::Tinted(Theme::ACCENT_RED)
+                GlassBtnVariant::Tinted(Theme::accent())
             } else {
                 GlassBtnVariant::Regular
             },
@@ -414,7 +414,7 @@ impl AppUi {
             r.draw_liquid_glass_button(
                 sync_btn,
                 10.0,
-                GlassBtnVariant::Tinted(Theme::ACCENT_RED),
+                GlassBtnVariant::Tinted(Theme::accent()),
                 sync_hov,
                 self.mouse_down,
                 self.mouse_pos,
@@ -688,7 +688,7 @@ impl AppUi {
                 st_box.inset(12.0, 8.0),
                 12.2,
                 500,
-                Theme::ACCENT_RED,
+                Theme::accent(),
                 TextAlign::Left,
                 false,
                 true,
@@ -1149,7 +1149,7 @@ impl AppUi {
                 badge_r,
                 badge_sz * 0.5,
                 if hov {
-                    Theme::ACCENT_RED.with_alpha(if is_light { 0.16 } else { 0.28 })
+                    Theme::accent().with_alpha(if is_light { 0.16 } else { 0.28 })
                 } else {
                     Theme::ink(0.09)
                 },
@@ -1161,9 +1161,9 @@ impl AppUi {
                 600,
                 if hov {
                     if is_light {
-                        Theme::ACCENT_RED
+                        Theme::accent()
                     } else {
-                        Theme::ACCENT_RED.lerp(Theme::TEXT_PRIMARY, 0.35)
+                        Theme::accent().lerp(Theme::TEXT_PRIMARY, 0.35)
                     }
                 } else {
                     Theme::text_secondary()
@@ -2869,7 +2869,7 @@ impl AppUi {
                     br,
                     9.0,
                     if danger {
-                        GlassBtnVariant::Tinted(Theme::ACCENT_RED)
+                        GlassBtnVariant::Tinted(Theme::accent())
                     } else {
                         GlassBtnVariant::Regular
                     },
@@ -3333,7 +3333,7 @@ impl AppUi {
                     cb_sz,
                 );
                 if ent.checked {
-                    r.fill_rounded_rect(cb_r, 5.0, Theme::ACCENT_RED);
+                    r.fill_rounded_rect(cb_r, 5.0, Theme::accent());
                     r.draw_icon(SfIcon::Check, cb_r.inset(3.2, 3.2), white_fg);
                 } else {
                     r.fill_rounded_rect(cb_r, 5.0, Theme::bg_primary().with_alpha(0.30));
@@ -3443,11 +3443,11 @@ impl AppUi {
             ok_btn,
             btn_h * 0.5,
             if ok_hov && self.mouse_down {
-                Theme::ACCENT_RED.with_alpha(0.84)
+                Theme::accent().with_alpha(0.84)
             } else if ok_hov {
-                Theme::ACCENT_RED_HOVER
+                Theme::accent_hover()
             } else {
-                Theme::ACCENT_RED
+                Theme::accent()
             },
         );
         r.draw_text(

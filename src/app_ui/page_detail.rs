@@ -368,14 +368,14 @@ impl AppUi {
             false,
         );
         let badge_r = RectF::new(x0 + 74.0, y + 8.0, 102.0, 22.0);
-        r.fill_rounded_rect(badge_r, 11.0, Theme::ACCENT_RED.with_alpha(0.20));
-        r.stroke_rounded_rect(badge_r, 11.0, Theme::ACCENT_RED.with_alpha(0.50), 1.0);
+        r.fill_rounded_rect(badge_r, 11.0, Theme::accent().with_alpha(0.20));
+        r.stroke_rounded_rect(badge_r, 11.0, Theme::accent().with_alpha(0.50), 1.0);
         r.draw_text(
             "Cover Flow",
             badge_r,
             11.2,
             600,
-            Theme::ACCENT_RED,
+            Theme::accent(),
             TextAlign::Center,
             true,
             false,
@@ -989,9 +989,9 @@ impl AppUi {
             18.5,
             500,
             if sub_hov {
-                Theme::ACCENT_RED
+                Theme::accent()
             } else if can_click_artist {
-                Theme::ACCENT_RED.with_alpha(0.88)
+                Theme::accent().with_alpha(0.88)
             } else {
                 Theme::text_primary().with_alpha(0.90)
             },
@@ -1021,12 +1021,36 @@ impl AppUi {
         }
 
         let mut desc_y = y + 96.0;
-        if !self.detail_extra_tags.is_empty() {
+        let detail_has_hires_tracks = detail
+            .tracks
+            .iter()
+            .any(|t| t.audio_traits.iter().any(|tr| tr == "hi-res-lossless"));
+        let has_hires_tag = self
+            .detail_extra_tags
+            .iter()
+            .any(|t| t.trim().eq_ignore_ascii_case("Hi-Res"));
+        if !self.detail_extra_tags.is_empty() || detail_has_hires_tracks {
             let mut tx_chip = rx;
             let max_chip_x = rx + rw.min(560.0);
+            if detail_has_hires_tracks && !has_hires_tag {
+                let bw = 82.0f32;
+                let br = RectF::new(tx_chip, y + 89.5, bw, 21.0);
+                r.draw_hires_badge(br, true, Color::rgb(245, 222, 147));
+                tx_chip += bw + 8.0;
+            }
             for tag in self.detail_extra_tags.iter().take(4) {
                 let t = tag.trim();
                 if t.is_empty() {
+                    continue;
+                }
+                if t.eq_ignore_ascii_case("Hi-Res") {
+                    let bw = 82.0f32;
+                    if tx_chip + bw > max_chip_x && tx_chip > rx {
+                        break;
+                    }
+                    let cr = RectF::new(tx_chip, y + 89.5, bw, 21.0);
+                    r.draw_hires_badge(cr, true, Color::rgb(245, 222, 147));
+                    tx_chip += bw + 8.0;
                     continue;
                 }
                 let tw = (t.chars().count() as f32 * 8.2 + 16.0).clamp(44.0, 164.0);
@@ -1312,7 +1336,7 @@ impl AppUi {
             let sync_tint = if self.am_sync_running {
                 Theme::signal_amber()
             } else {
-                Theme::ACCENT_RED
+                Theme::accent()
             };
             let sync_fg = Theme::on_accent(sync_tint);
             r.draw_liquid_glass_button(
@@ -1379,7 +1403,7 @@ impl AppUi {
                     cancel_btn,
                     12.8,
                     600,
-                    Theme::ACCENT_RED,
+                    Theme::accent(),
                     TextAlign::Center,
                     true,
                     false,
@@ -1489,7 +1513,7 @@ impl AppUi {
                     let hov_t =
                         self.eval_hover_alpha(fnv1a_hover_key("artist_rel_tab", tab_key), hov);
                     let bg = if sel {
-                        Theme::ACCENT_RED
+                        Theme::accent()
                     } else {
                         Theme::control_fill().lerp(Theme::control_fill_hover(), hov_t)
                     };
@@ -1574,7 +1598,7 @@ impl AppUi {
                                 if more_hov {
                                     Theme::text_primary()
                                 } else {
-                                    Theme::ACCENT_RED
+                                    Theme::accent()
                                 },
                                 TextAlign::Right,
                                 true,
@@ -1686,10 +1710,10 @@ impl AppUi {
             // Keep track thumbnail clean while playback buffers (loading spinner lives on controls only).
         } else if is_cur && is_playing_now {
             r.fill_rounded_rect(thumb, 6.0, Color::rgba(0, 0, 0, 0.48));
-            r.draw_live_equalizer_bars(thumb.inset(9.5, 10.0), Theme::ACCENT_RED, &bars5, true);
+            r.draw_live_equalizer_bars(thumb.inset(9.5, 10.0), Theme::accent(), &bars5, true);
         } else if is_cur {
             r.fill_rounded_rect(thumb, 6.0, Color::rgba(0, 0, 0, 0.44));
-            r.draw_icon(SfIcon::Play, thumb.inset(11.0, 11.0), Theme::ACCENT_RED);
+            r.draw_icon(SfIcon::Play, thumb.inset(11.0, 11.0), Theme::accent());
         } else if hov_t > 0.02 {
             r.fill_rounded_rect(thumb, 6.0, Color::rgba(0, 0, 0, 0.44 * hov_t));
             r.draw_icon(
@@ -1725,7 +1749,7 @@ impl AppUi {
                     );
                     let (bg_col, fg_col) = if Theme::is_light() {
                         if is_pending_sync {
-                            (Color::rgba(250, 45, 72, 0.12), Color::rgb(199, 24, 52))
+                            (Theme::accent().with_alpha(0.12), Theme::accent().lerp(Color::rgb(0, 0, 0), 0.2))
                         } else if ne_acc.play == netease_api::NePlayAccess::Unavailable {
                             (Color::rgba(0, 0, 0, 0.06), Color::rgb(98, 98, 106))
                         } else if ne_acc.requires_vip {
@@ -1735,8 +1759,8 @@ impl AppUi {
                         }
                     } else if is_pending_sync {
                         (
-                            Color::rgba(250, 45, 72, 0.18),
-                            Color::rgba(255, 132, 148, 0.96),
+                            Theme::accent().with_alpha(0.18),
+                            Theme::accent().lerp(Color::rgb(255, 255, 255), 0.45).with_alpha(0.96),
                         )
                     } else if ne_acc.play == netease_api::NePlayAccess::Unavailable {
                         (
@@ -1771,7 +1795,7 @@ impl AppUi {
             }
         } else if show_source_badge && is_pending_sync {
             let up_ic_r = RectF::new(title_x, ry + (row_h - 15.0) * 0.5, 15.0, 15.0);
-            r.draw_icon(SfIcon::UploadCloud, up_ic_r, Theme::ACCENT_RED);
+            r.draw_icon(SfIcon::UploadCloud, up_ic_r, Theme::accent());
             title_x += 21.0;
 
             let badge_lbl = pending_badge_lbl.unwrap_or("待同步");
@@ -1784,11 +1808,11 @@ impl AppUi {
                     19.0,
                 );
                 let (bg_col, fg_col) = if Theme::is_light() {
-                    (Color::rgba(250, 45, 72, 0.12), Color::rgb(199, 24, 52))
+                    (Theme::accent().with_alpha(0.12), Theme::accent().lerp(Color::rgb(0, 0, 0), 0.2))
                 } else {
                     (
-                        Color::rgba(250, 45, 72, 0.18),
-                        Color::rgba(255, 132, 148, 0.96),
+                        Theme::accent().with_alpha(0.18),
+                        Theme::accent().lerp(Color::rgb(255, 255, 255), 0.45).with_alpha(0.96),
                     )
                 };
                 r.fill_rounded_rect(badge_r, 6.0, bg_col);
@@ -1809,56 +1833,77 @@ impl AppUi {
             || tr.kind.as_deref().is_some_and(|k| k.starts_with("bili-"))
         {
             if let Some(badge_lbl) = bilibili_api::bili_audio_badge_from_traits(&tr.audio_traits) {
-                let badge_w = (badge_lbl.chars().count() as f32 * 8.4 + 14.0).clamp(42.0, 74.0);
-                if title_right_limit - title_x > badge_w + 54.0 {
-                    let badge_r = RectF::new(
-                        title_right_limit - badge_w,
-                        ry + (row_h - 19.0) * 0.5,
-                        badge_w,
-                        19.0,
-                    );
-                    let (bg_col, fg_col) = if Theme::is_light() {
-                        match badge_lbl {
-                            "Hi-Res" => (Color::rgba(198, 128, 0, 0.14), Color::rgb(154, 96, 0)),
-                            "FLAC" => (Color::rgba(15, 118, 110, 0.13), Color::rgb(13, 110, 102)),
-                            _ => (Color::rgba(29, 78, 216, 0.12), Color::rgb(29, 78, 216)),
-                        }
-                    } else {
-                        match badge_lbl {
-                            "Hi-Res" => (
-                                Color::rgba(255, 214, 10, 0.18),
-                                Color::rgb(255, 214, 10),
-                            ),
-                            "FLAC" => (
-                                Color::rgba(48, 209, 192, 0.16),
-                                Color::rgb(64, 224, 208),
-                            ),
-                            _ => (
-                                Color::rgba(148, 178, 255, 0.18),
-                                Color::rgb(176, 198, 255),
-                            ),
-                        }
-                    };
-                    r.fill_rounded_rect(badge_r, 6.0, bg_col);
-                    r.stroke_rounded_rect(badge_r, 6.0, fg_col.with_alpha(0.36), 0.75);
-                    r.draw_text(
-                        badge_lbl,
-                        badge_r,
-                        10.2,
-                        600,
-                        fg_col,
-                        TextAlign::Center,
-                        true,
-                        false,
-                    );
-                    title_right_limit = badge_r.x - 8.0;
+                if badge_lbl == "Hi-Res" {
+                    let badge_w = 58.0f32;
+                    if title_right_limit - title_x > badge_w + 54.0 {
+                        let badge_r = RectF::new(
+                            title_right_limit - badge_w,
+                            ry + (row_h - 15.0) * 0.5,
+                            badge_w,
+                            15.0,
+                        );
+                        r.draw_hires_badge(badge_r, false, Theme::text_secondary());
+                        title_right_limit = badge_r.x - 8.0;
+                    }
+                } else {
+                    let badge_w = (badge_lbl.chars().count() as f32 * 8.4 + 14.0).clamp(42.0, 74.0);
+                    if title_right_limit - title_x > badge_w + 54.0 {
+                        let badge_r = RectF::new(
+                            title_right_limit - badge_w,
+                            ry + (row_h - 19.0) * 0.5,
+                            badge_w,
+                            19.0,
+                        );
+                        let (bg_col, fg_col) = if Theme::is_light() {
+                            match badge_lbl {
+                                "FLAC" => (Color::rgba(15, 118, 110, 0.13), Color::rgb(13, 110, 102)),
+                                _ => (Color::rgba(29, 78, 216, 0.12), Color::rgb(29, 78, 216)),
+                            }
+                        } else {
+                            match badge_lbl {
+                                "FLAC" => (
+                                    Color::rgba(48, 209, 192, 0.16),
+                                    Color::rgb(64, 224, 208),
+                                ),
+                                _ => (
+                                    Color::rgba(148, 178, 255, 0.18),
+                                    Color::rgb(176, 198, 255),
+                                ),
+                            }
+                        };
+                        r.fill_rounded_rect(badge_r, 6.0, bg_col);
+                        r.stroke_rounded_rect(badge_r, 6.0, fg_col.with_alpha(0.36), 0.75);
+                        r.draw_text(
+                            badge_lbl,
+                            badge_r,
+                            10.2,
+                            600,
+                            fg_col,
+                            TextAlign::Center,
+                            true,
+                            false,
+                        );
+                        title_right_limit = badge_r.x - 8.0;
+                    }
                 }
+            }
+        } else if tr.audio_traits.iter().any(|t| t == "hi-res-lossless") {
+            let badge_w = 58.0f32;
+            if title_right_limit - title_x > badge_w + 54.0 {
+                let badge_r = RectF::new(
+                    title_right_limit - badge_w,
+                    ry + (row_h - 15.0) * 0.5,
+                    badge_w,
+                    15.0,
+                );
+                r.draw_hires_badge(badge_r, false, Theme::text_secondary());
+                title_right_limit = badge_r.x - 8.0;
             }
         }
 
         let title_w = (title_right_limit - title_x).max(60.0);
         let title_color = if is_cur || is_row_loading {
-            Theme::ACCENT_RED
+            Theme::accent()
         } else if is_ne_inline && ne_acc.play == netease_api::NePlayAccess::Unavailable {
             Theme::text_muted()
         } else {
@@ -1919,7 +1964,7 @@ impl AppUi {
                     Theme::text_muted().with_alpha(0.65)
                 }
             } else if upload_hov {
-                Theme::ACCENT_RED
+                Theme::accent()
             } else {
                 Theme::text_secondary()
             };

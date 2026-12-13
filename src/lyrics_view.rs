@@ -1140,7 +1140,7 @@ pub fn eval_immersive_corner_targets(
 
 /// Resolved visual styling for the Lyrics view Shuffle & Repeat transport toggles.
 /// Enforces Apple Music's clean monochromatic aesthetic over the aurora backdrop:
-/// - NEVER uses `Theme::ACCENT_RED` or any red fill/tint on Shuffle or Repeat.
+/// - NEVER uses `Theme::accent()` or any red fill/tint on Shuffle or Repeat.
 /// - Inactive (`Off`) = muted gray icon.
 /// - Active (`Shuffle On`, `RepeatMode::All`, `RepeatMode::One`) = bright white (`#FFFFFF`) icon
 ///   with a subtle white indicator dot underneath; hover adds a soft neutral white glass halo only.
@@ -3181,7 +3181,7 @@ impl LyricsViewState {
                     wb,
                     btn_r,
                     if is_cls && whov {
-                        GlassBtnVariant::Tinted(Theme::ACCENT_RED)
+                        GlassBtnVariant::Tinted(Theme::accent())
                     } else {
                         GlassBtnVariant::Regular
                     },
@@ -3430,6 +3430,26 @@ impl LyricsViewState {
             TextAlign::Right,
             true,
         );
+
+        let is_hires_now = smtc
+            .audio_quality
+            .as_deref()
+            .is_some_and(|q| q.contains("Hi-Res") || q.contains("高解析"))
+            || smtc.stream_specs.as_ref().is_some_and(|sp| {
+                sp.hires_catalog_trait
+                    || (sp.codec.eq_ignore_ascii_case("ALAC") && sp.sample_rate_hz > 48_000)
+            });
+        if is_hires_now && meta_w >= 175.0 {
+            let badge_w = (78.0 * ctrl_scale).clamp(68.0, 92.0);
+            let badge_h = (20.0 * ctrl_scale).clamp(17.5, 24.0);
+            let badge_r = RectF::new(
+                meta_x + (meta_w - badge_w) * 0.5,
+                stage.elapsed_rect.center_y() - badge_h * 0.5,
+                badge_w,
+                badge_h,
+            );
+            r.draw_hires_badge(badge_r, true, Color::rgba(245, 222, 147, sa));
+        }
 
         // 5-Button Borderless Apple Music Transport Row: Shuffle / Prev / Play-Pause / Next / Repeat
         let is_playing = smtc.status == "Playing";
@@ -6933,7 +6953,7 @@ mod lyrics_ux_polish_tests {
 
         let is_not_red = |c: Color| -> bool {
             // Ensure no crimson / ACCENT_RED tint (`r` significantly higher than `g`/`b`)
-            (c.r - c.g).abs() < 0.08 && (c.r - c.b).abs() < 0.08 && c != Theme::ACCENT_RED
+            (c.r - c.g).abs() < 0.08 && (c.r - c.b).abs() < 0.08 && c != Theme::accent()
         };
 
         // 1. Shuffle Off (idle vs hovered)

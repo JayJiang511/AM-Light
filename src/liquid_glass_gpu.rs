@@ -90,6 +90,52 @@ pub struct LiquidGlassTuning {
     pub refraction_strength: f32,
     /// RGB chromatic dispersion multiplier (`0.0..=2.0`, default `1.0`).
     pub dispersion_strength: f32,
+    /// Optional user glass base color glazed over every component tint (`None` = Auto neutral).
+    pub user_tint: Option<GlassUserTint>,
+}
+
+/// User-chosen Liquid Glass base color and its glaze opacity (`0.0..=0.55`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GlassUserTint {
+    pub rgb: [u8; 3],
+    pub alpha: f32,
+}
+
+impl GlassUserTint {
+    pub const MAX_ALPHA: f32 = 0.55;
+    pub const DEFAULT_ALPHA: f32 = 0.16;
+
+    pub fn clamped_alpha(alpha: f32) -> f32 {
+        if alpha.is_finite() {
+            alpha.clamp(0.0, Self::MAX_ALPHA)
+        } else {
+            Self::DEFAULT_ALPHA
+        }
+    }
+
+    /// Composites this glaze over a component tint `(rgb, opacity)` as one equivalent glaze:
+    /// `t = 1 - (1 - t_b)(1 - a_u)`, `c = (c_b * t_b * (1 - a_u) + c_u * a_u) / t`.
+    pub fn glaze_over(self, base_rgb: [f32; 3], base_opacity: f32) -> ([f32; 3], f32) {
+        let a_u = Self::clamped_alpha(self.alpha);
+        let t_b = base_opacity.clamp(0.0, 1.0);
+        let t = 1.0 - (1.0 - t_b) * (1.0 - a_u);
+        if t <= 1e-4 {
+            return (base_rgb, t_b);
+        }
+        let user = [
+            self.rgb[0] as f32 / 255.0,
+            self.rgb[1] as f32 / 255.0,
+            self.rgb[2] as f32 / 255.0,
+        ];
+        let out = std::array::from_fn(|i| (base_rgb[i] * t_b * (1.0 - a_u) + user[i] * a_u) / t);
+        (out, t)
+    }
+
+    /// Same glaze applied to a D2D fallback `Color` fill (alpha = opacity).
+    pub fn glaze_color(self, base: Color) -> Color {
+        let ([r, g, b], a) = self.glaze_over([base.r, base.g, base.b], base.a);
+        Color { r, g, b, a }
+    }
 }
 
 impl Default for LiquidGlassTuning {
@@ -98,6 +144,7 @@ impl Default for LiquidGlassTuning {
             style: LiquidGlassStyle::Auto,
             refraction_strength: 1.0,
             dispersion_strength: 1.0,
+            user_tint: None,
         }
     }
 }
@@ -116,6 +163,10 @@ impl LiquidGlassTuning {
             } else {
                 1.0
             },
+            user_tint: self.user_tint.map(|t| GlassUserTint {
+                rgb: t.rgb,
+                alpha: GlassUserTint::clamped_alpha(t.alpha),
+            }),
         }
     }
 }
@@ -721,10 +772,13 @@ float4 main(PSIn i) : SV_Target {
     float n1 = hash12(i.pos.yx + float2(83.0, 11.0));
     float dither = (n0 - n1) * (0.85 / 255.0);
 
+    float lightMode = step(0.5, uBackdropBounds.w);
+    float3 shadowCol = lerp(float3(0.0, 0.0, 0.0), float3(0.059, 0.090, 0.165), lightMode);
+
     // Exterior shadow early-out BEFORE analytical normals, pow(), opticalNormal, lensShift & chroma!
     if (d > 2.2 * edgeAA) {
         float sa = (shadowA > 0.002) ? saturate(shadowA + dither * 0.65) : 0.0;
-        return float4(0.0, 0.0, 0.0, sa);
+        return float4(shadowCol * sa, sa);
     }
 
     float2 center = uShapeGeom.xy;
@@ -826,8 +880,6 @@ float4 main(PSIn i) : SV_Target {
     float tLum = luminance(transmitted);
     transmitted = saturate(lerp(float3(tLum, tLum, tLum), transmitted, uOptics3.z));
 
-    float lightMode = step(0.5, uBackdropBounds.w);
-
     // Subtle body luminance balance + Beer-Lambert optical thickness absorption
     float3 darkBodyTarget = lerp(float3(0.030, 0.032, 0.040), float3(0.94, 0.95, 0.97),
                                  smoothstep(0.58, 0.82, tLum));
@@ -899,11 +951,11 @@ float4 main(PSIn i) : SV_Target {
     color += float3(1.0, 0.99, 1.0) * keyArc * 0.48 * uOptics2.x * uOptics2.z * hoverBoost;
     color += float3(0.95, 0.98, 1.0) * oppArc * 0.36 * uOptics2.x * uOptics2.z * uExtra.z * hoverBoost;
 
-    // Light Mode bright crisp inner specular bevel just inside the dark outer hairline
+    // Light Mode bright crisp 1px inner specular rim just inside the cool slate hairline
     if (lightMode > 0.5 && uExtra.y < 0.5) {
-        float innerBevel = exp(-pow((d + 1.55 * dpr) / (1.05 * dpr), 2.0));
-        float bevelBoost = 0.38 + 0.52 * max(pow(topAlign, 2.2), pow(botAlign, 2.6));
-        color = lerp(color, float3(1.0, 1.0, 1.0), saturate(innerBevel * bevelBoost * 0.78));
+        float innerBevel = exp(-pow((d + 1.40 * dpr) / (0.95 * dpr), 2.0));
+        float bevelBoost = 0.45 + 0.50 * max(pow(topAlign, 2.2), pow(botAlign, 2.6));
+        color = lerp(color, float3(1.0, 1.0, 1.0), saturate(innerBevel * bevelBoost * 0.85));
     }
 
     // Internal reflection echo
@@ -937,9 +989,9 @@ float4 main(PSIn i) : SV_Target {
     float3 hairColor = float3(0.0, 0.0, 0.0);
     if (hairline > 0.001) {
         if (lightMode > 0.5 && uExtra.y < 0.5) {
-            // Light Mode crisp subtle dark outer hairline for clean separation on white/gray canvases
-            hairColor = float3(0.06, 0.07, 0.12);
-            hairAlpha = clamp(hairline * uOptics3.x * (0.13 + uShapeParams.z * 0.06), 0.0, 0.24);
+            // Light Mode cool slate hairline (`rgba(15, 23, 42, 0.075)`) — crisp without gray ring
+            hairColor = float3(0.059, 0.090, 0.165);
+            hairAlpha = clamp(hairline * uOptics3.x * (0.075 + uShapeParams.z * 0.045), 0.0, 0.16);
         } else {
             hairColor = interfaceColor(pt, nrm, preBlur);
             // Top & bottom rims transition hairline smoothly to crisp specular white; left/right stay quiet
@@ -960,7 +1012,8 @@ float4 main(PSIn i) : SV_Target {
 
     // Shadow sits strictly outside/behind glass silhouette
     float totalA = glassA + shadowA * (1.0 - glassA);
-    return float4(glassPremul, totalA);
+    float3 outPremul = glassPremul + shadowCol * shadowA * (1.0 - glassA);
+    return float4(outPremul, totalA);
 }
 "#;
 
@@ -1480,6 +1533,13 @@ pub fn resolve_glass_optics(p: &GlassSurfaceParams) -> ResolvedGlassOptics {
     };
     tint_opacity = (tint_opacity + deg_t * (0.76 - tint_opacity).max(0.0)).clamp(0.0, 0.96);
 
+    let mut tint_rgb = [p.tint.r, p.tint.g, p.tint.b];
+    if let (Some(user), false) = (tuning.user_tint, p.is_prominent_light) {
+        let (rgb, op) = user.glaze_over(tint_rgb, tint_opacity);
+        tint_rgb = rgb;
+        tint_opacity = op.clamp(0.0, 0.96);
+    }
+
     let rim_base = if p.is_prominent_light { 0.42 } else { 0.46 };
     let rim = (rim_base * p.rim_mul.clamp(0.55, 1.45)).clamp(0.20, 0.85);
 
@@ -1500,7 +1560,7 @@ pub fn resolve_glass_optics(p: &GlassSurfaceParams) -> ResolvedGlassOptics {
         hairline: 0.95,
         hair_width: if p.is_button { 0.56 } else { 0.52 },
         vibrancy_sat: if is_regular_surface { 1.18 } else { 1.26 },
-        tint_rgb: [p.tint.r, p.tint.g, p.tint.b],
+        tint_rgb,
         tint_opacity,
         dual_rim_arc: 1.0,
     }
@@ -2542,12 +2602,16 @@ impl LiquidGlassGpu {
         let dpr = params.dpr.max(1.0);
         let rw = params.rect_px.w.max(2.0);
         let rh = params.rect_px.h.max(2.0);
-        let pad_xy = if params.shadow_close_a > 0.005 || params.shadow_far_a > 0.005 {
-            ((18.0 * dpr).ceil() as u32).clamp(10, 44)
+        let has_shadow = params.shadow_close_a > 0.005 || params.shadow_far_a > 0.005;
+        let pad_xy = if has_shadow {
+            // Light Mode uses a wider ambient spread (`9 DIP`), so its tile pad grows to keep the
+            // Gaussian tail fully inside the window (`padLim = spread * 2.4`).
+            let pad_dip = if params.light_mode { 22.0 } else { 18.0 };
+            ((pad_dip * dpr).ceil() as u32).clamp(10, 54)
         } else {
             ((3.0 * dpr).ceil() as u32).clamp(3, 8)
         };
-        let extra_bot = if params.shadow_close_a > 0.005 || params.shadow_far_a > 0.005 {
+        let extra_bot = if has_shadow {
             ((params.shadow_dy_dip.max(0.0) * 1.45 * dpr).ceil() as u32).clamp(2, 24)
         } else {
             0
@@ -2681,7 +2745,7 @@ impl LiquidGlassGpu {
                 params.shadow_close_a.clamp(0.0, 0.8),
                 params.shadow_far_a.clamp(0.0, 0.6),
                 params.shadow_dy_dip.max(0.0) * dpr,
-                (if params.light_mode { 7.5 } else { 5.5 } * dpr).max(2.0),
+                (if params.light_mode { 9.0 } else { 5.5 } * dpr).max(2.0),
             ],
             solid_bg: solid_vec,
             extra: [
@@ -3631,5 +3695,38 @@ mod tests {
         assert!(nonzero > 0 && opaque > 2000);
         gpu.release_surfaces(true);
         assert!(gpu.atlas.is_none(), "release_surfaces(true) must drop TileAtlas VRAM");
+    }
+
+    #[test]
+    fn user_tint_glaze_composes_into_optics_and_clamps_alpha() {
+        assert!((GlassUserTint::clamped_alpha(f32::NAN) - 0.16).abs() < 1e-5);
+        assert_eq!(GlassUserTint::clamped_alpha(-0.4), 0.0);
+        assert_eq!(GlassUserTint::clamped_alpha(0.95), GlassUserTint::MAX_ALPHA);
+
+        let base_p = pill_params(40.0, 20.0, 240.0, 56.0);
+        let neutral = resolve_glass_optics(&base_p);
+
+        let mut tinted_p = base_p;
+        tinted_p.tuning.user_tint = Some(GlassUserTint {
+            rgb: [80, 160, 255],
+            alpha: 0.35,
+        });
+        let tinted = resolve_glass_optics(&tinted_p);
+        assert!(
+            tinted.tint_rgb[2] > neutral.tint_rgb[2] + 0.35,
+            "sky user tint must shift glass blue channel strongly: neutral={:?}, tinted={:?}",
+            neutral.tint_rgb,
+            tinted.tint_rgb
+        );
+        assert!(tinted.tint_opacity > neutral.tint_opacity);
+
+        // Prominent light CTA buttons ignore user glass tint to preserve contrast
+        let mut prom_p = tinted_p;
+        prom_p.is_prominent_light = true;
+        let prom_tinted = resolve_glass_optics(&prom_p);
+        let mut prom_neutral_p = base_p;
+        prom_neutral_p.is_prominent_light = true;
+        let prom_neutral = resolve_glass_optics(&prom_neutral_p);
+        assert_eq!(prom_tinted.tint_rgb, prom_neutral.tint_rgb);
     }
 }

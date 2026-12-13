@@ -3978,10 +3978,10 @@ impl D2DRenderer {
         let op = opacity_mul.clamp(0.0, 1.5);
         let ht = hover_t.clamp(0.0, 1.0);
         if self.light_mode {
-            // Light Mode: crisp subtle dark outer hairline + bright luminous white inner bevel
-            let sep_a = (dark_sep_alpha.max(0.11) * op.min(1.0) + ht * 0.05).clamp(0.0, 0.24);
+            // Light Mode: subtle cool slate outer hairline + crisp 1px specular white inner rim
+            let sep_a = (dark_sep_alpha.clamp(0.06, 0.085) * op.min(1.0) + ht * 0.03).clamp(0.0, 0.14);
             if sep_a > 0.005 {
-                self.stroke_rounded_rect(r, rad, Color::rgba(0, 0, 0, sep_a), 1.0);
+                self.stroke_rounded_rect(r, rad, Theme::LIGHT_HAIRLINE_INK.with_alpha(sep_a), 1.0);
             }
             let ir = r.inset(1.0, 1.0);
             if ir.w > 6.0 && ir.h > 6.0 {
@@ -3989,7 +3989,7 @@ impl D2DRenderer {
                 self.stroke_rounded_rect(
                     ir,
                     irad,
-                    Color::rgba(255, 255, 255, ((0.76 + ht * 0.16) * op.min(1.0)).clamp(0.0, 0.94)),
+                    Color::rgba(255, 255, 255, ((0.84 + ht * 0.12) * op.min(1.0)).clamp(0.0, 0.96)),
                     1.0,
                 );
             }
@@ -4037,6 +4037,257 @@ impl D2DRenderer {
                     self.stroke_continuous_rounded_rect_with_brush(ir, irad, gleam, 0.80);
                 }
             }
+        }
+    }
+
+    /// Draws the vector Hi-Res Audio badge (`3 parallel calligraphic sine-wave ribbons + "Hi-Res"`):
+    /// - `gold_framed == false`: clean borderless monochrome mark + text in `color` for compact inline rows.
+    /// - `gold_framed == true`: rounded metallic-gold capsule (`#F5DE93` -> `#D4A94B`) with soft gold
+    ///   halo shadow, embossed micro-shadow, and matching metallic-gold wave mark + `Hi-Res` text.
+    pub fn draw_hires_badge(&mut self, rect: RectF, gold_framed: bool, color: Color) {
+        if !rect.w.is_finite() || !rect.h.is_finite() || rect.w < 14.0 || rect.h < 8.0 {
+            return;
+        }
+        let op = color.a.clamp(0.0, 1.0);
+        if op <= 0.002 {
+            return;
+        }
+
+        const GOLD_TOP: Color = Color::rgb(245, 222, 147); // #F5DE93
+        const GOLD_BOT: Color = Color::rgb(212, 169, 75);  // #D4A94B
+        const GOLD_HALO: Color = Color::rgb(218, 176, 82);
+
+        let inner = if gold_framed {
+            let rad = (rect.h * 0.34).min(rect.w * 0.24).max(3.0);
+            let halo_a = (if self.light_mode { 0.14 } else { 0.18 }) * op;
+            self.draw_ambient_shadow(
+                rect,
+                rad,
+                GOLD_HALO,
+                halo_a,
+                0.7,
+                (rect.h * 0.16).clamp(2.2, 4.5),
+            );
+            let interior_bg = if self.light_mode {
+                Color::rgba(255, 252, 242, 0.88 * op)
+            } else {
+                Color::rgba(245, 222, 147, 0.07 * op)
+            };
+            self.fill_rounded_rect(rect, rad, interior_bg);
+            let stroke_w = (rect.h * 0.068).clamp(1.1, 1.6);
+            if let Some(border_grad) = self.get_or_create_linear_grad_2stop(
+                rect.x,
+                rect.y,
+                rect.x,
+                rect.bottom(),
+                GOLD_TOP.with_alpha(op),
+                GOLD_BOT.with_alpha(op),
+            ) {
+                unsafe {
+                    self.stroke_continuous_rounded_rect_with_brush(
+                        rect,
+                        rad,
+                        &border_grad,
+                        stroke_w,
+                    );
+                }
+            }
+            let pad_x = (rect.h * 0.24).clamp(3.5, 10.0);
+            let pad_y = (rect.h * 0.13).clamp(1.8, 5.5);
+            rect.inset(pad_x, pad_y)
+        } else {
+            rect
+        };
+        if inner.w < 10.0 || inner.h < 6.0 {
+            return;
+        }
+
+        let mut font_sz = (inner.h * 0.78).clamp(8.0, 28.0);
+        let mut wave_h = inner.h * 0.84;
+        let mut wave_w = wave_h * 1.46;
+        let mut gap = (inner.h * 0.22).clamp(2.0, 6.0);
+        let raw_tw = self
+            .measure_single_line_text_width("Hi-Res", font_sz, 500)
+            .max(font_sz * 2.5);
+        let raw_total = wave_w + gap + raw_tw;
+        let fit = if raw_total > inner.w && raw_total > 1.0 {
+            (inner.w / raw_total).clamp(0.45, 1.0)
+        } else {
+            1.0
+        };
+        font_sz = (font_sz * fit).max(7.2);
+        wave_h *= fit;
+        wave_w *= fit;
+        gap *= fit;
+        let text_w = raw_tw * fit;
+        let total_w = wave_w + gap + text_w;
+
+        let start_x = inner.x + ((inner.w - total_w) * 0.5).max(0.0);
+        let wave_cx = start_x + wave_w * 0.5;
+        let wave_cy = inner.center_y();
+        let wave_s = wave_h * 0.56;
+        let text_x = start_x + wave_w + gap;
+        let text_rect = RectF::new(
+            text_x,
+            inner.y,
+            (inner.right() - text_x + 2.0).max(text_w + 2.0),
+            inner.h,
+        );
+
+        if !gold_framed {
+            self.fill_cached_icon_geom(IconGeomKind::HiResWaveMark, wave_cx, wave_cy, wave_s, color);
+            self.draw_text(
+                "Hi-Res",
+                text_rect,
+                font_sz,
+                500,
+                color,
+                TextAlign::Left,
+                true,
+                false,
+            );
+            return;
+        }
+
+        let sh_dy = (inner.h * 0.045).clamp(0.45, 1.2);
+        let sh_col = Color::rgba(
+            72,
+            48,
+            8,
+            (if self.light_mode { 0.20 } else { 0.36 }) * op,
+        );
+
+        // 1. Subtle embossed shadow + metallic gold gradient fill for the 3-wave mark
+        if let Some(geom) = self.get_or_create_icon_geom(IconGeomKind::HiResWaveMark) {
+            self.fill_cached_icon_geom(
+                IconGeomKind::HiResWaveMark,
+                wave_cx,
+                wave_cy + sh_dy,
+                wave_s,
+                sh_col,
+            );
+            if let Some(wave_grad) = self.get_or_create_linear_grad_2stop(
+                0.0,
+                -0.94,
+                0.0,
+                0.94,
+                GOLD_TOP.with_alpha(op),
+                GOLD_BOT.with_alpha(op),
+            ) {
+                unsafe {
+                    let mut saved_xf = Matrix3x2::identity();
+                    self.dc.GetTransform(&mut saved_xf);
+                    let xf = Matrix3x2 {
+                        M11: wave_s * saved_xf.M11,
+                        M12: wave_s * saved_xf.M12,
+                        M21: wave_s * saved_xf.M21,
+                        M22: wave_s * saved_xf.M22,
+                        M31: wave_cx * saved_xf.M11 + wave_cy * saved_xf.M21 + saved_xf.M31,
+                        M32: wave_cx * saved_xf.M12 + wave_cy * saved_xf.M22 + saved_xf.M32,
+                    };
+                    self.dc.SetTransform(&xf);
+                    self.dc.FillGeometry(&geom, &wave_grad, None);
+                    self.dc.SetTransform(&saved_xf);
+                }
+            }
+        }
+
+        // 2. Subtle embossed shadow + metallic gold gradient fill for crisp "Hi-Res" text
+        let size_tenths = (font_sz * 10.0).round().clamp(60.0, 1200.0) as u16;
+        let w_q = (text_rect.w * 2.0).round().clamp(2.0, 16_000.0) as u32;
+        let h_q = (text_rect.h * 2.0).round().clamp(2.0, 8_000.0) as u32;
+        let mut h64: u64 = 0xcbf2_9ce4_8422_2325;
+        for &b in b"Hi-Res" {
+            h64 ^= b as u64;
+            h64 = h64.wrapping_mul(0x0100_0000_01b3);
+        }
+        let meta_bits: u64 = ((size_tenths as u64) << 48)
+            | (500u64 << 32)
+            | ((w_q as u64 & 0xFFFF) << 16)
+            | (h_q as u64 & 0x0FFF)
+            | ((TextAlign::Left as u64) << 12)
+            | (1u64 << 14);
+        h64 ^= meta_bits;
+        h64 = h64.wrapping_mul(0x0100_0000_01b3);
+
+        let cached_layout = self.text_layout_cache.get_touch(&h64).cloned();
+        let layout_opt = if let Some(l) = cached_layout {
+            Some(l)
+        } else if let Some((fmt, _)) =
+            self.get_or_create_format(font_sz, 500, TextAlign::Left, true, false, false)
+        {
+            let utf16: Vec<u16> = "Hi-Res".encode_utf16().collect();
+            unsafe {
+                self.dwrite
+                    .CreateTextLayout(&utf16, &fmt, (w_q as f32) * 0.5, (h_q as f32) * 0.5)
+                    .ok()
+                    .inspect(|l| {
+                        let max_layouts = if self.aggressive_memory_release { 320 } else { 1024 };
+                        self.text_layout_cache.insert(h64, l.clone(), max_layouts);
+                    })
+            }
+        } else {
+            None
+        };
+
+        if let Some(layout) = layout_opt {
+            unsafe {
+                self.dc.DrawTextLayout(
+                    pt2(text_rect.x, text_rect.y + sh_dy),
+                    &layout,
+                    self.brush(sh_col),
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                );
+                if let Some(txt_grad) = self.get_or_create_linear_grad_2stop(
+                    text_rect.x,
+                    inner.y,
+                    text_rect.x,
+                    inner.bottom(),
+                    GOLD_TOP.with_alpha(op),
+                    GOLD_BOT.with_alpha(op),
+                ) {
+                    self.dc.DrawTextLayout(
+                        pt2(text_rect.x, text_rect.y),
+                        &layout,
+                        &txt_grad,
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    );
+                } else {
+                    self.dc.DrawTextLayout(
+                        pt2(text_rect.x, text_rect.y),
+                        &layout,
+                        self.brush(GOLD_BOT.with_alpha(op)),
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    );
+                }
+            }
+        }
+    }
+
+    /// Soft diffused ambient elevation drawn STRICTLY OUTSIDE `rect`: concentric 1px hairline rings
+    /// whose alpha follows a Gaussian (`peak_a * exp(-k^2 / 2s^2)`), drifting downward by up to `dy`.
+    /// Each ring is a plain stroke (no geometry allocation), so it stays cheap per frame, and the
+    /// rings never cover the surface interior, so translucent glass is never darkened.
+    pub fn draw_ambient_shadow(&self, rect: RectF, radius: f32, color: Color, peak_a: f32, dy: f32, spread: f32) {
+        if rect.w <= 2.0 || rect.h <= 2.0 || peak_a <= 0.003 || !peak_a.is_finite() {
+            return;
+        }
+        let spread = spread.clamp(1.5, 24.0);
+        let reach = (spread * 2.2).ceil();
+        let dy = dy.clamp(0.0, reach * 0.8);
+        let sigma = spread * 0.5;
+        let rad = radius.min(rect.w * 0.5).min(rect.h * 0.5).max(0.0);
+        let rings = reach as usize;
+        for i in 0..rings {
+            let k = i as f32 + 0.5;
+            let a = peak_a * (-(k * k) / (2.0 * sigma * sigma)).exp();
+            if a < 0.002 {
+                break;
+            }
+            // Downward drift grows with ring distance, so the top ring edge stays above `rect.y`.
+            let drift = dy * (k / reach);
+            let ring = RectF::new(rect.x - k, rect.y - k + drift, rect.w + 2.0 * k, rect.h + 2.0 * k);
+            self.stroke_rounded_rect(ring, rad + k, color.with_alpha(a), 1.1);
         }
     }
 

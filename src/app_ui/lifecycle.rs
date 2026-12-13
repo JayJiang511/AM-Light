@@ -155,6 +155,7 @@ impl AppUi {
         );
         set_active_playing_backend(settings.playback_backend);
         Theme::set_light_mode(settings.theme_mode.resolve_is_light());
+        Theme::set_accent_rgb(settings.custom_accent_rgb);
         web_am_player::set_seed_user_token(&settings.user_token);
         let mut ui = Self {
             settings,
@@ -324,6 +325,8 @@ impl AppUi {
             show_lyrics_overlay: false,
             show_queue_popover: false,
             show_more_popover: false,
+            accent_rgb_expanded: false,
+            glass_tint_rgb_expanded: false,
             viz_state,
             immersive_viz_hud_alpha: 1.0,
             latest_viz_snap: LiveVisualizerSnapshot::default(),
@@ -851,7 +854,7 @@ impl AppUi {
                 } else {
                     "独占初始化失败，已回退共享模式".to_string()
                 };
-                (msg, Theme::ACCENT_RED)
+                (msg, Theme::accent())
             }
             ExclusiveRuntimePhase::DisablePending => {
                 ("正在释放独占音频设备...".to_string(), Theme::text_muted())
@@ -2429,6 +2432,9 @@ impl AppUi {
         self.settings.liquid_glass_style.as_u8().hash(&mut h);
         (self.settings.liquid_glass_refraction * 100.0).round().to_bits().hash(&mut h);
         (self.settings.liquid_glass_dispersion * 100.0).round().to_bits().hash(&mut h);
+        self.settings.custom_accent_rgb.hash(&mut h);
+        self.settings.liquid_glass_tint_rgb.hash(&mut h);
+        (self.settings.liquid_glass_tint_alpha * 100.0).round().to_bits().hash(&mut h);
         self.custom_bg_config().fingerprint().hash(&mut h);
         ((r.glass_refraction_blend().clamp(0.0, 1.0) * 255.0).round() as u32).hash(&mut h);
         self.settings.reduce_transparency.hash(&mut h);
@@ -2794,6 +2800,11 @@ impl AppUi {
                 self.settings.liquid_glass_style.as_u8().hash(&mut ch);
                 (self.settings.liquid_glass_refraction * 100.0).round().to_bits().hash(&mut ch);
                 (self.settings.liquid_glass_dispersion * 100.0).round().to_bits().hash(&mut ch);
+                self.settings.custom_accent_rgb.hash(&mut ch);
+                self.settings.liquid_glass_tint_rgb.hash(&mut ch);
+                (self.settings.liquid_glass_tint_alpha * 100.0).round().to_bits().hash(&mut ch);
+                self.accent_rgb_expanded.hash(&mut ch);
+                self.glass_tint_rgb_expanded.hash(&mut ch);
                 self.settings.reduce_transparency.hash(&mut ch);
                 self.settings.window_corner_radius.to_bits().hash(&mut ch);
                 self.settings.am_exclusive_enabled.hash(&mut ch);

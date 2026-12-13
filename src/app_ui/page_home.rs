@@ -1545,7 +1545,7 @@ impl AppUi {
                         if let Some(ref b) = it.badge {
                             if b == "LIVE" {
                                 let badge_r = RectF::new(cx + 8.0, cy + 8.0, 44.0, 19.0);
-                                r.fill_rounded_rect(badge_r, 9.5, Theme::ACCENT_RED);
+                                r.fill_rounded_rect(badge_r, 9.5, Theme::accent());
                                 r.draw_text(
                                     "LIVE",
                                     badge_r,
@@ -3108,7 +3108,7 @@ impl AppUi {
                         }
                         if it.badge == "LIVE" {
                             let badge_r = RectF::new(cx + 8.0, cy + 8.0, 44.0, 19.0);
-                            r.fill_rounded_rect(badge_r, 9.5, Theme::ACCENT_RED);
+                            r.fill_rounded_rect(badge_r, 9.5, Theme::accent());
                             r.draw_text(
                                 "LIVE",
                                 badge_r,

@@ -2346,6 +2346,20 @@ impl AppUi {
                     self.save_settings();
                 }
             }
+            UiAction::SetThemeColor(target, rgb) => {
+                self.handle_action_set_theme_color(target, rgb);
+            }
+            UiAction::ToggleThemeColorRgb(target) => {
+                self.handle_action_toggle_theme_color_rgb(target);
+            }
+            UiAction::ScrubThemeColorChannel(target, ch, bar) => {
+                let x = self.mouse_pos.0;
+                self.apply_theme_color_channel(target, ch, bar, x, true);
+            }
+            UiAction::ScrubLiquidGlassTintAlpha(bar) => {
+                let x = self.mouse_pos.0;
+                self.apply_liquid_glass_tint_alpha(bar, x, true);
+            }
             UiAction::PickCustomBgFile => {
                 if self.wake_hwnd != 0 {
                     self.spawn_pick_custom_bg_dialog();

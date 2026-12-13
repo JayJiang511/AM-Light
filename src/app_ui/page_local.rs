@@ -730,7 +730,7 @@ impl AppUi {
                 r.draw_liquid_glass_button(
                     cancel_btn,
                     15.0,
-                    GlassBtnVariant::Tinted(Theme::ACCENT_RED),
+                    GlassBtnVariant::Tinted(Theme::accent()),
                     cancel_hov,
                     self.mouse_down,
                     self.mouse_pos,
@@ -763,7 +763,7 @@ impl AppUi {
                     if self.am_sync_running {
                         GlassBtnVariant::Tinted(Theme::signal_amber())
                     } else {
-                        GlassBtnVariant::Tinted(Theme::ACCENT_RED)
+                        GlassBtnVariant::Tinted(Theme::accent())
                     },
                     sync_hov,
                     self.mouse_down,
@@ -881,7 +881,7 @@ impl AppUi {
             13.0,
             500,
             if pick_dir_hov {
-                Theme::ACCENT_RED
+                Theme::accent()
             } else {
                 Theme::text_secondary()
             },
@@ -949,7 +949,7 @@ impl AppUi {
                         spin_cy,
                         5.2,
                         self.spinner_phase,
-                        Theme::ACCENT_RED,
+                        Theme::accent(),
                     );
                     let prog_txt = if self.local_scanning {
                         "正在扫描...".to_string()
@@ -1004,11 +1004,11 @@ impl AppUi {
         let play_r = RectF::new(lx, toolbar_y, play_w, btn_h);
         let play_hov = allow_hov && play_r.contains(self.mouse_pos.0, self.mouse_pos.1);
         let play_bg = if play_hov && self.mouse_down {
-            Theme::ACCENT_RED.with_alpha(0.84)
+            Theme::accent().with_alpha(0.84)
         } else if play_hov {
-            Theme::ACCENT_RED_HOVER
+            Theme::accent_hover()
         } else {
-            Theme::ACCENT_RED
+            Theme::accent()
         };
         let white_fg = Color::rgb(255, 255, 255);
         r.fill_rounded_rect(play_r, btn_h * 0.5, play_bg);
@@ -1089,7 +1089,7 @@ impl AppUi {
             more_r,
             10.0,
             if self.local_more_menu_open {
-                Theme::ACCENT_RED.with_alpha(0.55)
+                Theme::accent().with_alpha(0.55)
             } else {
                 Theme::separator()
             },
@@ -1170,7 +1170,7 @@ impl AppUi {
             search_r,
             btn_h * 0.5,
             if self.local_filter_focused {
-                Theme::ACCENT_RED
+                Theme::accent()
             } else {
                 Theme::separator()
             },
@@ -1262,7 +1262,7 @@ impl AppUi {
             if is_sel {
                 r.fill_rounded_rect(seg_r, 7.5, Theme::bg_tertiary());
                 r.fill_rounded_rect(seg_r, 7.5, Theme::row_active());
-                r.stroke_rounded_rect(seg_r, 7.5, Theme::ACCENT_RED.with_alpha(0.32), 1.0);
+                r.stroke_rounded_rect(seg_r, 7.5, Theme::accent().with_alpha(0.32), 1.0);
             } else if seg_hov {
                 r.fill_rounded_rect(seg_r, 7.5, Theme::row_hover());
             }
@@ -1272,7 +1272,7 @@ impl AppUi {
                 12.5,
                 if is_sel { 600 } else { 500 },
                 if is_sel {
-                    Theme::ACCENT_RED
+                    Theme::accent()
                 } else if seg_hov {
                     Theme::text_primary()
                 } else {
@@ -1395,7 +1395,7 @@ impl AppUi {
                         r.stroke_rounded_rect(
                             item_r,
                             10.0,
-                            Theme::ACCENT_RED.with_alpha(0.32),
+                            Theme::accent().with_alpha(0.32),
                             1.0,
                         );
                     } else if is_hov {
@@ -1423,7 +1423,7 @@ impl AppUi {
                                     av_r.center_y(),
                                     av_sz * 0.5,
                                     if is_sel {
-                                        Theme::ACCENT_RED.with_alpha(0.22)
+                                        Theme::accent().with_alpha(0.22)
                                     } else {
                                         Theme::bg_tertiary()
                                     },
@@ -1435,7 +1435,7 @@ impl AppUi {
                                     14.5,
                                     700,
                                     if is_sel {
-                                        Theme::ACCENT_RED
+                                        Theme::accent()
                                     } else {
                                         Theme::text_secondary()
                                     },
@@ -1479,7 +1479,7 @@ impl AppUi {
                                 ic_r,
                                 8.0,
                                 if is_sel {
-                                    Theme::ACCENT_RED.with_alpha(0.16)
+                                    Theme::accent().with_alpha(0.16)
                                 } else {
                                     Theme::bg_tertiary()
                                 },
@@ -1488,7 +1488,7 @@ impl AppUi {
                                 SfIcon::Folder,
                                 ic_r.inset(8.0, 8.0),
                                 if is_sel {
-                                    Theme::ACCENT_RED
+                                    Theme::accent()
                                 } else {
                                     Theme::text_secondary()
                                 },
@@ -1516,7 +1516,7 @@ impl AppUi {
                         13.0,
                         if is_sel { 600 } else { 500 },
                         if is_sel {
-                            Theme::ACCENT_RED
+                            Theme::accent()
                         } else {
                             Theme::text_primary()
                         },
@@ -1824,7 +1824,7 @@ impl AppUi {
                     num_r.center_y(),
                     6.0,
                     self.spinner_phase,
-                    Theme::ACCENT_RED,
+                    Theme::accent(),
                 );
             } else if is_cur {
                 let eq_r = RectF::new(
@@ -1833,7 +1833,7 @@ impl AppUi {
                     17.0,
                     15.0,
                 );
-                r.draw_live_equalizer_bars(eq_r, Theme::ACCENT_RED, &bars5, is_playing_now);
+                r.draw_live_equalizer_bars(eq_r, Theme::accent(), &bars5, is_playing_now);
             } else {
                 let idx_str = format!("{:02}", idx + 1);
                 r.draw_mono_text(
@@ -1870,7 +1870,7 @@ impl AppUi {
                 13.6,
                 if is_cur || is_row_loading { 600 } else { 500 },
                 if is_cur || is_row_loading {
-                    Theme::ACCENT_RED
+                    Theme::accent()
                 } else {
                     Theme::text_primary()
                 },
@@ -1879,30 +1879,32 @@ impl AppUi {
                 false,
             );
 
-            // Second line: optional Hi-Res / SQ lossless badge + artist name
+            // Second line: optional Hi-Res (borderless monochrome vector) / SQ badge + artist name
             let has_hires = tr.audio_traits.iter().any(|t| t == "hi-res-lossless");
             let has_lossless = has_hires || tr.audio_traits.iter().any(|t| t == "lossless");
             let mut artist_x = meta_x;
             if has_lossless && meta_w >= 86.0 {
-                let (badge_lbl, badge_col, badge_w) = if has_hires {
-                    ("Hi-Res", Theme::signal_amber(), 38.0f32)
+                if has_hires {
+                    let badge_r = RectF::new(artist_x, ry + 30.5, 56.0, 15.0);
+                    r.draw_hires_badge(badge_r, false, Theme::text_secondary());
+                    artist_x = badge_r.right() + 6.0;
                 } else {
-                    ("SQ", Theme::ACCENT_RED, 24.0f32)
-                };
-                let badge_r = RectF::new(artist_x, ry + 31.0, badge_w, 15.0);
-                r.fill_rounded_rect(badge_r, 3.8, badge_col.with_alpha(0.14));
-                r.stroke_rounded_rect(badge_r, 3.8, badge_col.with_alpha(0.52), 0.85);
-                r.draw_text(
-                    badge_lbl,
-                    badge_r,
-                    9.4,
-                    700,
-                    badge_col,
-                    TextAlign::Center,
-                    true,
-                    false,
-                );
-                artist_x = badge_r.right() + 6.0;
+                    let badge_col = Theme::accent();
+                    let badge_r = RectF::new(artist_x, ry + 31.0, 24.0, 15.0);
+                    r.fill_rounded_rect(badge_r, 3.8, badge_col.with_alpha(0.14));
+                    r.stroke_rounded_rect(badge_r, 3.8, badge_col.with_alpha(0.52), 0.85);
+                    r.draw_text(
+                        "SQ",
+                        badge_r,
+                        9.4,
+                        700,
+                        badge_col,
+                        TextAlign::Center,
+                        true,
+                        false,
+                    );
+                    artist_x = badge_r.right() + 6.0;
+                }
             }
             let artist_w = (col_title_x + col_title_w - artist_x).max(24.0);
             let artist_lbl = if tr.artist_name.trim().is_empty() {
@@ -2106,7 +2108,7 @@ impl AppUi {
                 icon,
                 RectF::new(ir.x + 10.0, ir.center_y() - 7.5, 15.0, 15.0),
                 if hov {
-                    Theme::ACCENT_RED
+                    Theme::accent()
                 } else {
                     Theme::text_secondary()
                 },
@@ -2304,7 +2306,7 @@ impl AppUi {
         r.draw_liquid_glass_button(
             paste_btn,
             15.0,
-            GlassBtnVariant::Tinted(Theme::ACCENT_RED),
+            GlassBtnVariant::Tinted(Theme::accent()),
             phov,
             self.mouse_down,
             self.mouse_pos,
@@ -2378,7 +2380,7 @@ impl AppUi {
                 sp_cy,
                 7.5,
                 self.spinner_phase,
-                Theme::ACCENT_RED,
+                Theme::accent(),
             );
             r.draw_text(
                 "搜索中...",
@@ -2414,7 +2416,7 @@ impl AppUi {
                 && pill.contains(self.mouse_pos.0, self.mouse_pos.1);
             let hov_t = self.eval_hover_alpha(fnv1a_hover_key("srch_pill", label), hov);
             let bg = if sel {
-                Theme::ACCENT_RED
+                Theme::accent()
             } else {
                 Theme::ink(0.065 + 0.055 * hov_t)
             };
@@ -2491,7 +2493,7 @@ impl AppUi {
                     clr_r,
                     13.0,
                     500,
-                    if clr_hov { Theme::text_primary() } else { Theme::ACCENT_RED },
+                    if clr_hov { Theme::text_primary() } else { Theme::accent() },
                     TextAlign::Right,
                     true,
                     false,
@@ -2599,7 +2601,7 @@ impl AppUi {
                     false,
                 );
                 let retry_btn = RectF::new(card.x + 16.0, card.y + 44.0, 84.0, 28.0);
-                r.fill_rounded_rect(retry_btn, 14.0, Theme::ACCENT_RED);
+                r.fill_rounded_rect(retry_btn, 14.0, Theme::accent());
                 r.draw_text(
                     "重试",
                     retry_btn,
@@ -2663,7 +2665,7 @@ impl AppUi {
                     more_r,
                     12.6,
                     500,
-                    Theme::ACCENT_RED,
+                    Theme::accent(),
                     TextAlign::Right,
                     true,
                     false,
@@ -2790,7 +2792,7 @@ impl AppUi {
             r.draw_liquid_glass_button(
                 cancel_btn,
                 15.0,
-                GlassBtnVariant::Tinted(Theme::ACCENT_RED),
+                GlassBtnVariant::Tinted(Theme::accent()),
                 cancel_hov,
                 self.mouse_down,
                 self.mouse_pos,
@@ -2829,7 +2831,7 @@ impl AppUi {
             if self.am_sync_running {
                 GlassBtnVariant::Tinted(Theme::signal_amber())
             } else if pending_cnt > 0 {
-                GlassBtnVariant::Tinted(Theme::ACCENT_RED)
+                GlassBtnVariant::Tinted(Theme::accent())
             } else {
                 GlassBtnVariant::Regular
             },
@@ -3021,13 +3023,13 @@ impl AppUi {
             };
             let card_h = 46.0 + status_line_h + rows_h + extra_hint_h + 12.0;
             let card = RectF::new(x0, y, w, card_h);
-            r.fill_rounded_rect(card, 14.0, Color::rgba(250, 45, 72, 0.08));
-            r.stroke_rounded_rect(card, 14.0, Theme::ACCENT_RED.with_alpha(0.32), 1.0);
+            r.fill_rounded_rect(card, 14.0, Theme::accent().with_alpha(0.08));
+            r.stroke_rounded_rect(card, 14.0, Theme::accent().with_alpha(0.32), 1.0);
 
             let mut cy = card.y + 12.0;
             // Small red status dot + title
             if pending_cnt > 0 {
-                r.fill_circle(card.x + 20.0, cy + 12.0, 4.0, Theme::ACCENT_RED);
+                r.fill_circle(card.x + 20.0, cy + 12.0, 4.0, Theme::accent());
             }
             let sec_title = if pending_cnt > 0 {
                 format!("多源上传资料库 (实验性) · 待同步 {pending_cnt} 首")
@@ -3094,7 +3096,7 @@ impl AppUi {
                     RectF::new(card.x + 16.0, cy, card.w - 32.0, 20.0),
                     12.2,
                     500,
-                    if ok { Theme::signal_green() } else { Theme::ACCENT_RED },
+                    if ok { Theme::signal_green() } else { Theme::accent() },
                     TextAlign::Left,
                     true,
                     false,
@@ -3212,7 +3214,7 @@ impl AppUi {
                             del_r,
                             7.0,
                             if del_hov {
-                                Color::rgba(250, 45, 72, 0.30)
+                                Theme::accent().with_alpha(0.30)
                             } else {
                                 Theme::ink(0.08)
                             },
@@ -3239,7 +3241,7 @@ impl AppUi {
                             retry_r,
                             7.0,
                             if retry_hov {
-                                Theme::ACCENT_RED.with_alpha(0.32)
+                                Theme::accent().with_alpha(0.32)
                             } else {
                                 Theme::ink(0.08)
                             },
@@ -3273,11 +3275,11 @@ impl AppUi {
                             Color::rgba(148, 212, 255, 0.96),
                         ),
                         am_import::AmSyncVerifyStatus::VerifyFailed(_) => (
-                            Color::rgba(250, 45, 72, 0.22),
+                            Theme::accent().with_alpha(0.22),
                             Color::rgba(255, 130, 146, 0.98),
                         ),
                         _ => (
-                            Color::rgba(250, 45, 72, 0.16),
+                            Theme::accent().with_alpha(0.16),
                             Color::rgba(255, 136, 152, 0.96),
                         ),
                     };
@@ -3365,7 +3367,7 @@ impl AppUi {
             r.draw_liquid_glass_button(
                 del_btn,
                 7.0,
-                GlassBtnVariant::Tinted(Theme::ACCENT_RED),
+                GlassBtnVariant::Tinted(Theme::accent()),
                 del_hov,
                 self.mouse_down,
                 self.mouse_pos,

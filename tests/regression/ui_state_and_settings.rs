@@ -41,6 +41,26 @@ fn test_apple_design_skill_wcag_contrast_and_copy_restraint() {
         "hero white pill button must have high contrast"
     );
 
+    // Light Mode porcelain layers: canvas #F7F9FC, sidebar #F0F3F6, crisp white elevated cards.
+    assert_eq!(Theme::LIGHT_BG_PRIMARY, am_light_lib::theme::Color::rgb(247, 249, 252));
+    assert_eq!(Theme::LIGHT_SIDEBAR, am_light_lib::theme::Color::rgb(240, 243, 246));
+    assert_eq!(Theme::LIGHT_BG_ELEVATED, am_light_lib::theme::Color::rgb(255, 255, 255));
+    for (s_name, bg) in [
+        ("canvas", Theme::LIGHT_BG_PRIMARY),
+        ("sidebar", Theme::LIGHT_SIDEBAR),
+        ("elevated", Theme::LIGHT_BG_ELEVATED),
+        ("settings", Theme::LIGHT_SETTINGS_CANVAS),
+    ] {
+        for (l_name, fg) in [
+            ("primary", Theme::LIGHT_TEXT_PRIMARY),
+            ("secondary", Theme::LIGHT_TEXT_SECONDARY),
+            ("muted", Theme::LIGHT_TEXT_MUTED),
+        ] {
+            let ratio = fg.contrast_ratio(bg);
+            assert!(ratio >= 4.5, "light {l_name} text on {s_name}: {ratio:.2}:1 < 4.5:1");
+        }
+    }
+
     // Verify "无头" boastful copywriting is completely absent from all UI source files!
     for stem in ["app_ui", "visualizers", "lyrics_view", "am_agent"] {
         let content = read_module_sources_concat(stem);

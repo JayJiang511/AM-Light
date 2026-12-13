@@ -1037,6 +1037,7 @@ pub(in crate::d2d_renderer) enum IconGeomKind {
     ListenTogetherPeople,
     HeartOutline,
     HeartbeatPulse,
+    HiResWaveMark,
 }
 
 pub(in crate::d2d_renderer) struct LruNode<K, V> {

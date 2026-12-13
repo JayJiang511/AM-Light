@@ -23,7 +23,7 @@ use crate::d2d_renderer::{
     LyricsLatinLetterSpacing, SfIcon, TextAlign, BACKDROP_DIRTY_ALL, BACKDROP_DIRTY_BOTTOM,
     BACKDROP_DIRTY_TOP,
 };
-use crate::liquid_glass_gpu::{LiquidGlassStyle, LiquidGlassTuning};
+use crate::liquid_glass_gpu::{GlassUserTint, LiquidGlassStyle, LiquidGlassTuning};
 use crate::downloads::{self, DownloadsOverview};
 use crate::drm_fix::{self, DrmDiagReport};
 use crate::i18n::{self, AppLanguage};
@@ -377,6 +377,8 @@ pub struct AppUi {
     pub show_queue_popover: bool,
     pub show_more_popover: bool,
 
+    pub(in crate::app_ui) accent_rgb_expanded: bool,
+    pub(in crate::app_ui) glass_tint_rgb_expanded: bool,
     pub viz_state: VisualizerState,
     pub immersive_viz_hud_alpha: f32,
     pub latest_viz_snap: LiveVisualizerSnapshot,

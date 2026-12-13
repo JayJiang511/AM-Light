@@ -1,6 +1,28 @@
 use super::*;
 
 impl D2DRenderer {
+    /// Light Mode ambient elevation for buttons, pills, popovers and cards: slate-tinted,
+    /// Gaussian-diffused (`Theme::LIGHT_SHADOW_*`), peak alpha clamped to `0.04..=0.09`.
+    pub fn draw_light_ambient_shadow(&self, r: RectF, rad: f32, hover_t: f32, press_t: f32, scale: f32) {
+        let s = if scale.is_finite() { scale.clamp(0.0, 1.5) } else { 1.0 };
+        if s <= 0.01 {
+            return;
+        }
+        let a = ((Theme::LIGHT_SHADOW_ALPHA + hover_t * 0.012 - press_t * 0.02) * s.min(1.2))
+            .clamp(0.0, 0.09);
+        let dy = (Theme::LIGHT_SHADOW_DY + hover_t * 0.6 - press_t * 0.8).clamp(1.5, 3.0);
+        let spread = Theme::LIGHT_SHADOW_SPREAD * (0.8 + 0.2 * s.min(1.0)) + hover_t;
+        self.draw_ambient_shadow(r, rad, Theme::LIGHT_HAIRLINE_INK, a, dy, spread);
+    }
+
+    /// Applies the user Liquid Glass tint to neutral (Regular/Subtle) D2D glass fills only.
+    pub(in crate::d2d_renderer) fn glaze_neutral_glass(&self, variant: GlassBtnVariant, c: Color) -> Color {
+        match (self.glass_tuning.user_tint, variant) {
+            (Some(t), GlassBtnVariant::Regular | GlassBtnVariant::Subtle) => t.glaze_color(c),
+            _ => c,
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn draw_liquid_glass_button(
         &self,
@@ -152,16 +174,18 @@ impl D2DRenderer {
                     ),
                 }
             };
+            let flat = self.glaze_neutral_glass(variant, flat);
             self.fill_rounded_rect(r, rad, flat);
             self.stroke_rounded_rect(r, rad, rim_col, 1.0);
             return;
         }
 
         // 1. Exterior-only contact + ambient shadow (strictly clipped OUTSIDE `r` so shadow pixels
-        //    NEVER bleed black tint behind translucent Liquid Glass buttons!). In Light Mode,
-        //    Apple HIG `materials.md` relies on crisp rim hairline contrast rather than heavy dark
-        //    drop shadows on light surfaces.
-        if draw_shadow && !self.light_mode {
+        //    NEVER bleed black tint behind translucent Liquid Glass buttons!). Light Mode uses a
+        //    soft slate-tinted Gaussian ambient instead of the dark two-tier rings.
+        if draw_shadow && self.light_mode {
+            self.draw_light_ambient_shadow(r, rad, hover_t, press_t, self.glass_shadow_scale);
+        } else if draw_shadow {
             let sh_s = self.glass_shadow_scale.clamp(0.0, 1.5);
             if sh_s > 0.01 {
                 let sh_close = (0.14 + hover_t * 0.08 - press_t * 0.05).clamp(0.06, 0.24) * sh_s;
@@ -272,6 +296,10 @@ impl D2DRenderer {
                 }
             }
         };
+        let (c_top, c_bot) = (
+            self.glaze_neutral_glass(variant, c_top),
+            self.glaze_neutral_glass(variant, c_bot),
+        );
 
         self.fill_linear_gradient_rect(r, rad, r.x, r.y, r.x, r.bottom(), c_top, c_bot);
 
@@ -389,12 +417,23 @@ impl D2DRenderer {
                 } else {
                     0.0
                 };
-                // In Light Mode keep top-bar floating glass buttons completely free of heavy
-                // dark halos (Apple HIG `materials.md`), relying on crisp rim contrast.
-                let sh_s = if self.light_mode {
-                    0.0
+                // Light Mode floating buttons get a whisper-soft diffused ambient (peak <= ~9%)
+                // instead of Dark Mode's deeper contact shadow.
+                let sh_s = self.glass_shadow_scale.clamp(0.0, 1.5);
+                let (sh_close, sh_far, sh_dy) = if sh_s <= 0.01 {
+                    (0.0, 0.0, 0.0)
+                } else if self.light_mode {
+                    (
+                        (0.030 + hover_t * 0.010 - press_t * 0.010).clamp(0.015, 0.04) * sh_s,
+                        (0.045 + hover_t * 0.010 - press_t * 0.010).clamp(0.025, 0.055) * sh_s,
+                        (2.0 + hover_t * 0.6 - press_t * 0.6) * (0.45 + 0.55 * sh_s),
+                    )
                 } else {
-                    self.glass_shadow_scale.clamp(0.0, 1.5)
+                    (
+                        (0.20 + hover_t * 0.08 - press_t * 0.06).clamp(0.10, 0.30) * sh_s,
+                        (0.10 + hover_t * 0.04 - press_t * 0.03).clamp(0.05, 0.16) * sh_s,
+                        ((1.7 + hover_t * 0.8 - press_t * 0.5) * (0.45 + 0.55 * sh_s)).max(0.3),
+                    )
                 };
                 let params = GlassSurfaceParams {
                     rect_px: RectF::new(r.x * s, r.y * s, (r.w * s).max(2.0), (r.h * s).max(2.0)),
@@ -408,19 +447,23 @@ impl D2DRenderer {
                     press_t,
                     caustic_px: (caustic_pt.0 * s, caustic_pt.1 * s),
                     caustic_strength,
-                    shadow_close_a: (0.20 + hover_t * 0.08 - press_t * 0.06).clamp(0.10, 0.30)
-                        * sh_s,
-                    shadow_far_a: (0.10 + hover_t * 0.04 - press_t * 0.03).clamp(0.05, 0.16) * sh_s,
-                    shadow_dy_dip: if sh_s > 0.01 {
-                        ((1.7 + hover_t * 0.8 - press_t * 0.5) * (0.45 + 0.55 * sh_s)).max(0.3)
-                    } else {
-                        0.0
-                    },
+                    shadow_close_a: sh_close,
+                    shadow_far_a: sh_far,
+                    shadow_dy_dip: sh_dy,
                     is_button: true,
                     is_prominent_light: is_prominent,
                     solid_bg: None,
                     blur_boost: 0.0,
-                    tuning: self.glass_tuning,
+                    // Accent-tinted and prominent buttons keep their own color; the user glass
+                    // tint only glazes neutral Regular/Subtle glass.
+                    tuning: if matches!(variant, GlassBtnVariant::Regular | GlassBtnVariant::Subtle) {
+                        self.glass_tuning
+                    } else {
+                        LiquidGlassTuning {
+                            user_tint: None,
+                            ..self.glass_tuning
+                        }
+                    },
                     light_mode: self.light_mode,
                 };
                 if self.try_draw_gpu_liquid_glass_surface(params, 1.0) {
@@ -433,7 +476,9 @@ impl D2DRenderer {
 
             used_live_backdrop = self.draw_liquid_glass_backdrop_only(r, rad, 14.0, 1.0, false);
             if used_live_backdrop {
-                if !self.light_mode {
+                if self.light_mode {
+                    self.draw_light_ambient_shadow(r, rad, hover_t, press_t, self.glass_shadow_scale);
+                } else {
                     let sh_s = self.glass_shadow_scale.clamp(0.0, 1.5);
                     let sc = (0.18 + hover_t * 0.08 - press_t * 0.06).clamp(0.10, 0.28) * sh_s;
                     let sf = (0.09 + hover_t * 0.04 - press_t * 0.03).clamp(0.05, 0.14) * sh_s;
@@ -2882,10 +2927,26 @@ impl D2DRenderer {
             || self.target_bitmap.is_none()
         {
             if self.light_mode {
-                self.fill_rounded_rect(rect, rad, Color::rgba(250, 250, 253, 0.96 * fade_op));
-                self.stroke_rounded_rect(rect, rad, Color::rgba(0, 0, 0, 0.12 * fade_op), 1.0);
+                self.draw_light_ambient_shadow(rect, rad, 0.0, 0.0, fade_op * sh_s);
+                let fill = Color::rgba(255, 255, 255, 0.97 * fade_op);
+                let fill = match self.glass_tuning.user_tint {
+                    Some(t) => t.glaze_color(fill),
+                    None => fill,
+                };
+                self.fill_rounded_rect(rect, rad, fill);
+                self.stroke_rounded_rect(
+                    rect,
+                    rad,
+                    Theme::LIGHT_HAIRLINE_INK.with_alpha(0.08 * fade_op),
+                    1.0,
+                );
             } else {
-                self.fill_rounded_rect(rect, rad, Color::rgba(30, 30, 36, 0.96 * fade_op));
+                let fill = Color::rgba(30, 30, 36, 0.96 * fade_op);
+                let fill = match self.glass_tuning.user_tint {
+                    Some(t) => t.glaze_color(fill),
+                    None => fill,
+                };
+                self.fill_rounded_rect(rect, rad, fill);
                 self.stroke_rounded_rect(rect, rad, Color::rgba(255, 255, 255, 0.10 * fade_op), 1.0);
             }
             return;
@@ -2895,11 +2956,11 @@ impl D2DRenderer {
         if blend > 0.01 && self.liquid_glass_gpu.is_some() {
             let s = self.dpi_scale.max(1.0);
             let rim_mul = (rim_color.a / 0.44).clamp(0.75, 1.25);
-            // In Light Mode keep floating pills/popovers/modals whisper-light (peak <= ~6% vs
-            // Dark Mode's ~35%) so white surfaces stay airy and clean per Apple HIG `materials.md`.
+            // Light Mode: soft diffused ambient (bottom-edge peak ~8.5%) instead of Dark Mode's
+            // deeper ~35% elevation, so white pills/popovers stay airy (`materials.md`).
             let (sh_close, sh_far, sh_dy) = if rad > 2.0 && sh_s > 0.01 {
                 if self.light_mode {
-                    (0.036 * sh_s, 0.024 * sh_s, 1.6 * (0.45 + 0.55 * sh_s))
+                    (0.035 * sh_s, 0.050 * sh_s, 2.6 * (0.45 + 0.55 * sh_s))
                 } else {
                     (0.24 * sh_s, 0.11 * sh_s, 3.6 * (0.45 + 0.55 * sh_s))
                 }
@@ -2950,7 +3011,9 @@ impl D2DRenderer {
         };
         if refracted_drawn {
             self.record_live_glass_rect(rect);
-            if !self.light_mode && rad > 2.0 && sh_s > 0.01 {
+            if self.light_mode && rad > 2.0 && sh_s > 0.01 {
+                self.draw_light_ambient_shadow(rect, rad, 0.0, 0.0, fade_op * sh_s);
+            } else if !self.light_mode && rad > 2.0 && sh_s > 0.01 {
                 self.draw_exterior_glass_shadow(
                     rect,
                     rad,
@@ -2962,6 +3025,10 @@ impl D2DRenderer {
         }
 
         // Frosted translucent fallback target used smoothly during 250ms adaptive degradation (`blend -> 0.0`)
+        let tint = match self.glass_tuning.user_tint {
+            Some(t) => t.glaze_color(tint),
+            None => tint,
+        };
         let (frost_top, frost_bot) = if self.light_mode {
             (
                 tint.lerp(Color::rgb(252, 252, 255), 0.45)
@@ -2999,7 +3066,9 @@ impl D2DRenderer {
                 bot_glaze,
             );
         } else if blend <= 0.01 {
-            if !self.light_mode && rad > 2.0 && sh_s > 0.01 {
+            if self.light_mode && rad > 2.0 && sh_s > 0.01 {
+                self.draw_light_ambient_shadow(rect, rad, 0.0, 0.0, fade_op * sh_s);
+            } else if !self.light_mode && rad > 2.0 && sh_s > 0.01 {
                 self.fill_rounded_rect(
                     RectF::new(rect.x - 1.0, rect.y + 3.0, rect.w + 2.0, rect.h + 2.0),
                     (rad + 1.0).min(rect.h * 0.5 + 1.0),

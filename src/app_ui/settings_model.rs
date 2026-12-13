@@ -157,6 +157,34 @@ pub(in crate::app_ui) fn default_liquid_glass_dispersion() -> f32 {
     1.0
 }
 
+pub(in crate::app_ui) fn default_liquid_glass_tint_alpha() -> f32 {
+    GlassUserTint::DEFAULT_ALPHA
+}
+
+/// Curated accent presets (`全局主题色`): Apple system hues tuned to read on both canvases.
+pub(in crate::app_ui) const ACCENT_SWATCHES: [([u8; 3], &str); 8] = [
+    ([250, 45, 72], "Apple Red"),
+    ([255, 149, 0], "Orange"),
+    ([255, 204, 0], "Yellow"),
+    ([52, 199, 89], "Green"),
+    ([48, 176, 199], "Teal"),
+    ([10, 132, 255], "Blue"),
+    ([94, 92, 230], "Indigo"),
+    ([191, 90, 242], "Purple"),
+];
+
+/// Curated Liquid Glass base tints (`液态玻璃底色`): soft hues that glaze without muddying covers.
+pub(in crate::app_ui) const GLASS_TINT_SWATCHES: [([u8; 3], &str); 8] = [
+    ([255, 255, 255], "Frost"),
+    ([120, 170, 255], "Sky"),
+    ([110, 220, 200], "Mint"),
+    ([255, 196, 120], "Amber"),
+    ([255, 150, 170], "Rose"),
+    ([190, 150, 255], "Lavender"),
+    ([150, 160, 175], "Slate"),
+    ([24, 26, 32], "Smoke"),
+];
+
 pub(in crate::app_ui) fn default_custom_bg_color() -> [u8; 3] {
     [28, 74, 142]
 }
@@ -659,6 +687,15 @@ pub struct AppSettings {
     /// Application appearance mode (`Dark` / `Light` / `System`). Defaults to `Dark` for legacy compatibility.
     #[serde(default)]
     pub theme_mode: AppThemeMode,
+    /// Custom global theme accent (`None` = Apple Red `#FA2D48`), applied in both appearances.
+    #[serde(default)]
+    pub custom_accent_rgb: Option<[u8; 3]>,
+    /// Custom Liquid Glass base tint (`None` = Auto neutral glass).
+    #[serde(default)]
+    pub liquid_glass_tint_rgb: Option<[u8; 3]>,
+    /// Glaze opacity of `liquid_glass_tint_rgb` (`0.0..=0.55`, default `0.16`).
+    #[serde(default = "default_liquid_glass_tint_alpha")]
+    pub liquid_glass_tint_alpha: f32,
     #[serde(default = "default_playback_volume")]
     pub playback_volume: f64,
     pub hidden_sidebar_keys: Vec<String>,
@@ -836,6 +873,9 @@ impl Default for AppSettings {
             lyrics_font_style: d2d_renderer::LyricsFontStyle::default(),
             language: AppLanguage::Auto,
             theme_mode: AppThemeMode::Dark,
+            custom_accent_rgb: None,
+            liquid_glass_tint_rgb: None,
+            liquid_glass_tint_alpha: default_liquid_glass_tint_alpha(),
             playback_volume: default_playback_volume(),
             hidden_sidebar_keys: Vec::new(),
             auto_check_updates: true,
@@ -1027,6 +1067,7 @@ impl AppSettings {
         } else {
             default_custom_bg_blur()
         };
+        s.liquid_glass_tint_alpha = GlassUserTint::clamped_alpha(s.liquid_glass_tint_alpha);
         if !s.liquid_glass_v2_migrated {
             s.liquid_glass_enabled = true;
             s.liquid_glass_v2_migrated = true;
@@ -1069,6 +1110,7 @@ impl AppSettings {
         } else {
             default_custom_bg_blur()
         };
+        s.liquid_glass_tint_alpha = GlassUserTint::clamped_alpha(s.liquid_glass_tint_alpha);
         s.viz_custom_fps = s.viz_custom_fps.clamp(30, 360);
         s.lyrics_custom_fps = s.lyrics_custom_fps.clamp(30, 360);
         s.playback_volume = if s.playback_volume.is_finite() {
@@ -1085,6 +1127,7 @@ impl AppSettings {
         am_agent::set_active_storefront(&s.storefront);
         i18n::set_active_language(s.language);
         Theme::set_light_mode(s.theme_mode.resolve_is_light());
+        Theme::set_accent_rgb(s.custom_accent_rgb);
         sync_backend_runtime_globals(&s);
         if dirty {
             s.save();
@@ -1115,6 +1158,7 @@ impl AppSettings {
         } else {
             default_custom_bg_blur()
         };
+        s.liquid_glass_tint_alpha = GlassUserTint::clamped_alpha(s.liquid_glass_tint_alpha);
         s.viz_custom_fps = s.viz_custom_fps.clamp(30, 360);
         s.lyrics_custom_fps = s.lyrics_custom_fps.clamp(30, 360);
         s.playback_volume = if s.playback_volume.is_finite() {
@@ -1165,6 +1209,7 @@ impl AppSettings {
         am_agent::set_active_storefront(&s.storefront);
         i18n::set_active_language(s.language);
         Theme::set_light_mode(s.theme_mode.resolve_is_light());
+        Theme::set_accent_rgb(s.custom_accent_rgb);
         sync_backend_runtime_globals(&s);
         if dirty {
             s.save();

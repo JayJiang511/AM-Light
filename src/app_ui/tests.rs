@@ -10023,3 +10023,478 @@ fn settings_toggle_ids_unique_and_settle_to_zero_cpu_across_all_backends() {
     drop(renderer);
     destroy_offscreen_test_window(hwnd, com_init);
 }
+
+#[test]
+fn theme_glass_custom_accent_and_tint_serde_and_actions() {
+    let prev_light = Theme::is_light();
+    Theme::set_accent_rgb(None);
+
+    // 1. Legacy JSON without new fields deserializes to safe defaults
+    let legacy: AppSettings = serde_json::from_str(r#"{"storefront":"cn"}"#)
+        .expect("legacy AppSettings without custom accent/glass tint must deserialize");
+    assert_eq!(legacy.custom_accent_rgb, None);
+    assert_eq!(legacy.liquid_glass_tint_rgb, None);
+    assert!((legacy.liquid_glass_tint_alpha - 0.16).abs() < 1e-5);
+
+    // 2. Round-trip + out-of-range alpha clamping through load_from_paths
+    let tmp = std::env::temp_dir().join(format!(
+        "amlight_theme_glass_serde_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&tmp);
+    let mut s = AppSettings::default();
+    s.custom_accent_rgb = Some([94, 92, 230]);
+    s.liquid_glass_tint_rgb = Some([120, 170, 255]);
+    s.liquid_glass_tint_alpha = 0.99; // exceeds MAX_ALPHA (0.55)
+    s.save_to_paths(&[tmp.clone()]);
+    let loaded = AppSettings::load_from_paths(&[tmp.clone()]).expect("load round-trip");
+    let _ = std::fs::remove_file(&tmp);
+    assert_eq!(loaded.custom_accent_rgb, Some([94, 92, 230]));
+    assert_eq!(loaded.liquid_glass_tint_rgb, Some([120, 170, 255]));
+    assert!(
+        (loaded.liquid_glass_tint_alpha - GlassUserTint::MAX_ALPHA).abs() < 1e-5,
+        "alpha must clamp to 0.55, got {}",
+        loaded.liquid_glass_tint_alpha
+    );
+
+    // 3. Actions update AppSettings and global Theme::accent() live, and Reset restores defaults
+    let mut ui = AppUi::new(0);
+    ui.execute_action(UiAction::SetThemeColor(
+        ThemeColorTarget::Accent,
+        Some([10, 132, 255]),
+    ));
+    assert_eq!(ui.settings.custom_accent_rgb, Some([10, 132, 255]));
+    assert_eq!(Theme::accent(), Color::rgb(10, 132, 255));
+
+    ui.execute_action(UiAction::ToggleThemeColorRgb(ThemeColorTarget::Accent));
+    assert!(ui.accent_rgb_expanded);
+    ui.execute_action(UiAction::ToggleThemeColorRgb(ThemeColorTarget::GlassTint));
+    assert!(ui.glass_tint_rgb_expanded);
+
+    let bar = RectF::new(100.0, 200.0, 200.0, 4.0);
+    ui.mouse_pos = (200.0, 202.0); // 50% along bar
+    ui.execute_action(UiAction::ScrubThemeColorChannel(
+        ThemeColorTarget::Accent,
+        RgbChannel::R,
+        bar,
+    ));
+    assert_eq!(ui.settings.custom_accent_rgb.unwrap()[0], 128);
+
+    ui.execute_action(UiAction::SetThemeColor(
+        ThemeColorTarget::GlassTint,
+        Some([120, 170, 255]),
+    ));
+    assert_eq!(ui.settings.liquid_glass_tint_rgb, Some([120, 170, 255]));
+    ui.mouse_pos = (300.0, 202.0); // 100% -> 0.55
+    ui.execute_action(UiAction::ScrubLiquidGlassTintAlpha(bar));
+    assert!((ui.settings.liquid_glass_tint_alpha - 0.55).abs() < 0.01);
+
+    // Reset both back to defaults
+    ui.execute_action(UiAction::SetThemeColor(ThemeColorTarget::Accent, None));
+    assert_eq!(ui.settings.custom_accent_rgb, None);
+    assert_eq!(Theme::accent(), Color::rgb(250, 45, 72));
+
+    ui.execute_action(UiAction::SetThemeColor(ThemeColorTarget::GlassTint, None));
+    assert_eq!(ui.settings.liquid_glass_tint_rgb, None);
+    assert!((ui.settings.liquid_glass_tint_alpha - 0.16).abs() < 1e-5);
+
+    Theme::set_accent_rgb(None);
+    Theme::set_light_mode(prev_light);
+}
+
+#[test]
+fn theme_glass_porcelain_custom_tint_and_hires_badges_real_d2d_proof() {
+    use crate::am_agent::AgentTrackInput;
+    use crate::audio_viz::{LiveVisualizerSnapshot, StreamAudioSpecs};
+    use crate::backends::{HomeSection, HomeSectionLayout, PlatformCard};
+    use crate::visualizers::VizStyle;
+    use settings_nav::SettingsSectionId;
+
+    let prev_light = Theme::is_light();
+    let prev_lang = i18n::active_language();
+    Theme::set_accent_rgb(None);
+
+    let (hwnd, com_init, mut renderer) = {
+        use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, WS_EX_TOOLWINDOW, WS_POPUP,
+        };
+        let ci = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
+        let hw = unsafe {
+            CreateWindowExW(
+                WS_EX_TOOLWINDOW,
+                windows::core::w!("STATIC"),
+                windows::core::w!("AMLightThemeGlassProof"),
+                WS_POPUP,
+                0,
+                0,
+                1280,
+                820,
+                None,
+                None,
+                None,
+                None,
+            )
+            .expect("create 1280x820 offscreen hwnd")
+        };
+        let r = D2DRenderer::new(hw, 1280, 820, 1.0).expect("D2DRenderer::new(1280, 820)");
+        (hw, ci, r)
+    };
+    let dump_dir = std::env::var_os("AM_LIGHT_TEST_THEME_GLASS_DIR").map(PathBuf::from);
+    if let Some(ref dir) = dump_dir {
+        let _ = std::fs::create_dir_all(dir);
+    }
+
+    for (key, c0, c1, acc) in [
+        ("tg://art/sky", (24, 96, 188), (82, 168, 240), (206, 236, 255)),
+        ("tg://art/amber", (176, 86, 28), (236, 162, 62), (255, 232, 156)),
+        ("tg://art/emerald", (16, 118, 96), (34, 178, 146), (176, 244, 220)),
+        ("tg://art/indigo", (48, 36, 134), (118, 72, 218), (222, 182, 255)),
+    ] {
+        let thumb = make_procedural_artwork_bgra(256, c0, c1, acc);
+        renderer.upload_decoded_artwork(key.to_string(), thumb, false);
+        let hero = make_procedural_artwork_bgra(512, c0, c1, acc);
+        renderer.upload_decoded_artwork(key.to_string(), hero, true);
+    }
+
+    let make_card = |id: &str, title: &str, sub: &str, badge: Option<&str>, art: &str| PlatformCard {
+        id: id.to_string(),
+        kind: "albums".to_string(),
+        title: title.to_string(),
+        subtitle: sub.to_string(),
+        description: String::new(),
+        artwork_url: Some(art.to_string()),
+        badge: badge.map(|b| b.to_string()),
+        track_input: None,
+        play_count: None,
+        item_count: Some(10),
+        motion_video_url: None,
+        motion_tall_video_url: None,
+    };
+
+    let mut ui = AppUi::new(0);
+    ui.settings.language = AppLanguage::ZhCn;
+    i18n::set_active_language(AppLanguage::ZhCn);
+    ui.settings.reduce_motion = true;
+    ui.settings.liquid_glass_enabled = true;
+    ui.settings.reduce_transparency = false;
+    ui.settings.playback_backend = PlaybackBackend::AppleMusicNative;
+    ui.settings.visual_render_tier = VisualRenderTier::Balanced;
+    ui.route = PageRoute::Home;
+    ui.route_trans = 1.0;
+
+    ui.home_sections = vec![
+        HomeSection {
+            id: "top_picks".to_string(),
+            title: "为你精选".to_string(),
+            subtitle: String::new(),
+            layout: HomeSectionLayout::HomeTopPicks,
+            items: vec![
+                make_card("tp-1", "Porcelain Morning", "Hi-Res Lossless · Piano", Some("Hi-Res"), "tg://art/sky"),
+                make_card("tp-2", "Golden Resonance", "24-bit / 192 kHz · Studio", Some("无损精选"), "tg://art/amber"),
+                make_card("tp-3", "Emerald Horizon", "Ambient · Mastering", Some("空间音频"), "tg://art/emerald"),
+                make_card("tp-4", "Midnight Indigo", "Symphonic · Live", Some("新专速递"), "tg://art/indigo"),
+            ],
+            tracks: Vec::new(),
+            more: ShelfMoreTarget::None,
+        },
+    ];
+    ui.smtc.title = "Merry Christmas Mr. Lawrence".to_string();
+    ui.smtc.artist = "Ryuichi Sakamoto".to_string();
+    ui.smtc.album = "Playing the Piano (Hi-Res)".to_string();
+    ui.smtc.artwork_url = Some("tg://art/indigo".to_string());
+    ui.smtc.status = "Playing".to_string();
+    ui.smtc.position_sec = 92.0;
+    ui.smtc.duration_sec = 278.0;
+    ui.smtc.audio_quality = Some("Hi-Res 无损 ALAC · 24-bit / 192 kHz".to_string());
+    ui.smtc.stream_specs = Some(StreamAudioSpecs {
+        codec: "ALAC".to_string(),
+        codec_label: "ALAC 24-bit/192kHz".to_string(),
+        sample_rate_hz: 192_000,
+        bit_depth: Some(24),
+        bitrate_kbps: 5440,
+        channels: "2".to_string(),
+        tier_label: "Hi-Res 无损".to_string(),
+        hires_catalog_trait: true,
+        ..StreamAudioSpecs::default()
+    });
+
+    // Shot 1: Soft off-white porcelain Light Mode Home (#F7F9FC canvas + #F0F3F6 sidebar)
+    ui.execute_action(UiAction::SetThemeMode(AppThemeMode::Light));
+    for _ in 0..4 {
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+    }
+    assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+    let (w, _, px_home) = renderer.readback_backbuffer_bgra().expect("readback shot 1");
+    let idx = ((70 * w + 1250) * 4) as usize;
+    let (cb, cg, cr) = (px_home[idx], px_home[idx + 1], px_home[idx + 2]);
+    assert!(
+        cr < 253 && cb >= cr && cr >= 240,
+        "Light Mode canvas must be soft cool porcelain (~#F7F9FC), got rgb({cr},{cg},{cb})"
+    );
+    if let Some(ref dir) = dump_dir {
+        renderer
+            .save_backbuffer_to_png(&dir.join("01_light_porcelain_home_1280x820.png"))
+            .expect("save shot 1");
+    }
+
+    // Shot 2: Light Mode Settings -> Appearance with custom Indigo accent + Sky glass tint + RGB expanded
+    ui.route = PageRoute::Settings;
+    ui.execute_action(UiAction::SettingsJumpSection(SettingsSectionId::Appearance));
+    ui.execute_action(UiAction::SetThemeColor(
+        ThemeColorTarget::Accent,
+        Some([94, 92, 230]),
+    ));
+    ui.execute_action(UiAction::SetThemeColor(
+        ThemeColorTarget::GlassTint,
+        Some([120, 170, 255]),
+    ));
+    ui.settings.liquid_glass_tint_alpha = 0.28;
+    ui.execute_action(UiAction::ToggleThemeColorRgb(ThemeColorTarget::Accent));
+    for _ in 0..4 {
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+    }
+    assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+    assert!(
+        ui.hit_regions
+            .iter()
+            .any(|hr| matches!(hr.action, UiAction::SetThemeColor(ThemeColorTarget::Accent, None))),
+        "Reset button for 全局主题色 must be rendered"
+    );
+    assert!(
+        ui.hit_regions
+            .iter()
+            .any(|hr| matches!(hr.action, UiAction::SetThemeColor(ThemeColorTarget::GlassTint, None))),
+        "Reset button for 液态玻璃底色 must be rendered"
+    );
+    assert!(
+        ui.hit_regions
+            .iter()
+            .any(|hr| matches!(hr.action, UiAction::ScrubLiquidGlassTintAlpha(_))),
+        "底色浓度 slider must be rendered when custom glass tint is active"
+    );
+    if let Some(ref dir) = dump_dir {
+        renderer
+            .save_backbuffer_to_png(&dir.join("02_light_settings_custom_accent_glass_1280x820.png"))
+            .expect("save shot 2");
+    }
+
+    // Shot 3: Light Mode Detail page with gold-framed Hi-Res hero badge + borderless monochrome inline row badges
+    let make_track = |id: &str, name: &str, artist: &str, hires: bool| AgentTrackInput {
+        id: id.to_string(),
+        name: name.to_string(),
+        artist_name: artist.to_string(),
+        album_name: "Playing the Piano (Hi-Res)".to_string(),
+        artwork_url: Some("tg://art/amber".to_string()),
+        duration_sec: 245.0,
+        audio_traits: if hires {
+            vec!["hi-res-lossless".to_string(), "lossless".to_string()]
+        } else {
+            vec!["lossless".to_string()]
+        },
+        ..Default::default()
+    };
+    ui.route = PageRoute::ContainerDetail {
+        kind: "albums".to_string(),
+        id: "alb-hires-1".to_string(),
+        title_hint: "Playing the Piano (Hi-Res)".to_string(),
+    };
+    ui.scroll_y = 0.0;
+    ui.scroll_target_y = 0.0;
+    ui.detail_extra_tags = vec!["Hi-Res".to_string(), "24-bit / 192 kHz".to_string()];
+    ui.detail_data = Some(ContainerDetailData {
+        id: "alb-hires-1".to_string(),
+        kind: "albums".to_string(),
+        title: "Playing the Piano (Hi-Res)".to_string(),
+        subtitle: "Ryuichi Sakamoto · 2024".to_string(),
+        description: "Studio master 24-bit / 192 kHz Hi-Res recording showcasing framed hero & monochrome row badges.".to_string(),
+        artwork_url: Some("tg://art/amber".to_string()),
+        motion_video_url: None,
+        tracks: vec![
+            make_track("t-1", "Merry Christmas Mr. Lawrence", "Ryuichi Sakamoto", true),
+            make_track("t-2", "Energy Flow (Master)", "Ryuichi Sakamoto", true),
+            make_track("t-3", "Aqua (CD Lossless)", "Ryuichi Sakamoto", false),
+            make_track("t-4", "Bibo no Aozora (24/192)", "Ryuichi Sakamoto", true),
+        ],
+        related_albums: Vec::new(),
+        release_sections: Vec::new(),
+    });
+    for _ in 0..4 {
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+    }
+    assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+    if let Some(ref dir) = dump_dir {
+        renderer
+            .save_backbuffer_to_png(&dir.join("03_light_detail_hires_badges_1280x820.png"))
+            .expect("save shot 3");
+    }
+
+    // Shot 4: Lyrics Overlay with prominent metallic-gold Hi-Res badge between timestamps
+    ui.show_lyrics_overlay = true;
+    ui.lyrics_open_spring.snap(1.0);
+    for _ in 0..4 {
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+    }
+    assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+    if let Some(ref dir) = dump_dir {
+        renderer
+            .save_backbuffer_to_png(&dir.join("04_dark_lyrics_hires_gold_badge_1280x820.png"))
+            .expect("save shot 4");
+    }
+    ui.show_lyrics_overlay = false;
+
+    // Shot 5: Visualizer AudioInspector with prominent gold-framed Hi-Res verdict badge
+    ui.route = PageRoute::Visualizer;
+    ui.viz_state.style = VizStyle::AudioInspector;
+    ui.latest_viz_snap = LiveVisualizerSnapshot {
+        active_signal: true,
+        sample_rate: 192_000,
+        bit_depth: 24,
+        tier_code: "hires_lossless".to_string(),
+        verdict_title: "真 Hi-Res 高解析无损".to_string(),
+        detected_bit_grid: "24-bit 实测".to_string(),
+        estimated_bitrate: "~5440 kbps".to_string(),
+        confidence_pct: 98,
+        cutoff_hz: 44_200.0,
+        rms_db: -13.4,
+        ..LiveVisualizerSnapshot::default()
+    };
+    for _ in 0..4 {
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+    }
+    assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+    if let Some(ref dir) = dump_dir {
+        renderer
+            .save_backbuffer_to_png(&dir.join("05_visualizer_hires_verdict_1280x820.png"))
+            .expect("save shot 5");
+    }
+
+    // Shot 6: Direct side-by-side verification canvas of BOTH Hi-Res badge variants (at inline 15px,
+    // standard 22px, and large 44px showcase) + Auto vs custom-tinted Liquid Glass pills in Light & Dark!
+    let draw_glass_comparison = |r: &mut D2DRenderer, user_tint: Option<GlassUserTint>, light: bool| -> Vec<u8> {
+        r.set_light_mode(light);
+        r.set_glass_refraction_blend(1.0);
+        r.set_liquid_glass_tuning(LiquidGlassTuning {
+            style: LiquidGlassStyle::Auto,
+            refraction_strength: 1.0,
+            dispersion_strength: 1.0,
+            user_tint,
+        });
+        r.begin_draw(if light { Theme::LIGHT_BG_PRIMARY } else { Theme::BG_PRIMARY });
+        r.fill_rect(RectF::new(0.0, 0.0, 1280.0, 820.0), if light { Theme::LIGHT_BG_PRIMARY } else { Theme::BG_PRIMARY });
+        r.fill_rounded_rect(RectF::new(100.0, 120.0, 320.0, 140.0), 16.0, Color::rgb(220, 224, 232));
+        r.begin_glass_backdrop_snapshot(false);
+        r.draw_liquid_glass(
+            RectF::new(140.0, 150.0, 240.0, 68.0),
+            34.0,
+            16.0,
+            if light { Color::rgba(255, 255, 255, 0.66) } else { Theme::GLASS_REGULAR_FILL },
+            if light { Color::rgba(255, 255, 255, 0.86) } else { Theme::GLASS_RIM_LIGHT },
+            false,
+        );
+        r.end_glass_backdrop_snapshot();
+        r.end_window_draw_and_present(0.0, true, 0);
+        r.readback_backbuffer_bgra().expect("readback glass compare").2
+    };
+    let px_auto_glass = draw_glass_comparison(&mut renderer, None, true);
+    let px_tinted_glass = draw_glass_comparison(
+        &mut renderer,
+        Some(GlassUserTint {
+            rgb: [64, 156, 255],
+            alpha: 0.36,
+        }),
+        true,
+    );
+    let sample_i = ((184 * 1280 + 260) * 4) as usize;
+    let auto_b_minus_r = px_auto_glass[sample_i] as i32 - px_auto_glass[sample_i + 2] as i32;
+    let tinted_b_minus_r = px_tinted_glass[sample_i] as i32 - px_tinted_glass[sample_i + 2] as i32;
+    assert!(
+        tinted_b_minus_r > auto_b_minus_r + 18,
+        "custom blue Liquid Glass tint must visibly tint the rendered pill (auto B-R={auto_b_minus_r}, tinted B-R={tinted_b_minus_r})"
+    );
+
+    // Render combined 1280x820 Light/Dark Hi-Res badge + custom glass tint showcase PNG
+    renderer.begin_draw(Theme::LIGHT_BG_PRIMARY);
+    renderer.set_light_mode(true);
+    renderer.fill_rect(RectF::new(0.0, 0.0, 1280.0, 410.0), Theme::LIGHT_BG_PRIMARY);
+    renderer.fill_rect(RectF::new(0.0, 0.0, 264.0, 410.0), Theme::LIGHT_SIDEBAR);
+    let light_card = RectF::new(300.0, 36.0, 940.0, 338.0);
+    renderer.draw_light_ambient_shadow(light_card, 18.0, 0.0, 0.0, 0.9);
+    renderer.fill_rounded_rect(light_card, 18.0, Theme::LIGHT_BG_ELEVATED);
+    renderer.stroke_rounded_rect(light_card, 18.0, Theme::LIGHT_HAIRLINE_INK.with_alpha(0.07), 1.0);
+    renderer.draw_text("Light Mode — Monochrome Borderless & Metallic Gold Hi-Res Badges", RectF::new(330.0, 56.0, 880.0, 28.0), 17.0, 600, Theme::LIGHT_TEXT_PRIMARY, TextAlign::Left, true, false);
+    renderer.draw_hires_badge(RectF::new(330.0, 110.0, 58.0, 15.0), false, Theme::LIGHT_TEXT_SECONDARY);
+    renderer.draw_hires_badge(RectF::new(416.0, 105.0, 96.0, 24.0), false, Theme::LIGHT_TEXT_SECONDARY);
+    renderer.draw_hires_badge(RectF::new(540.0, 95.0, 184.0, 44.0), false, Theme::LIGHT_TEXT_SECONDARY);
+    renderer.draw_hires_badge(RectF::new(330.0, 178.0, 82.0, 22.0), true, Color::rgb(245, 222, 147));
+    renderer.draw_hires_badge(RectF::new(438.0, 172.0, 122.0, 32.0), true, Color::rgb(245, 222, 147));
+    renderer.draw_hires_badge(RectF::new(586.0, 160.0, 212.0, 54.0), true, Color::rgb(245, 222, 147));
+    renderer.begin_glass_backdrop_snapshot(false);
+    for (idx, (lbl, ut)) in [
+        ("Auto Neutral Glass", None),
+        ("Sky Tint #78AAFF (26%)", Some(GlassUserTint { rgb: [120, 170, 255], alpha: 0.26 })),
+        ("Rose Tint #FF96AA (26%)", Some(GlassUserTint { rgb: [255, 150, 170], alpha: 0.26 })),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        renderer.set_liquid_glass_tuning(LiquidGlassTuning {
+            style: LiquidGlassStyle::Auto,
+            refraction_strength: 1.0,
+            dispersion_strength: 1.0,
+            user_tint: ut,
+        });
+        let pr = RectF::new(330.0 + idx as f32 * 296.0, 260.0, 276.0, 64.0);
+        renderer.draw_liquid_glass(pr, 32.0, 16.0, Color::rgba(255, 255, 255, 0.66), Color::rgba(255, 255, 255, 0.86), false);
+        renderer.draw_text(lbl, pr, 13.5, 600, Theme::LIGHT_TEXT_PRIMARY, TextAlign::Center, true, false);
+    }
+    renderer.end_glass_backdrop_snapshot();
+
+    renderer.set_light_mode(false);
+    renderer.fill_rect(RectF::new(0.0, 410.0, 1280.0, 410.0), Theme::BG_PRIMARY);
+    renderer.fill_rect(RectF::new(0.0, 410.0, 264.0, 410.0), Theme::SIDEBAR_OPAQUE);
+    let dark_card = RectF::new(300.0, 446.0, 940.0, 338.0);
+    renderer.fill_rounded_rect(dark_card, 18.0, Theme::BG_ELEVATED);
+    renderer.stroke_rounded_rect(dark_card, 18.0, Theme::SEPARATOR, 1.0);
+    renderer.draw_text("Dark Mode — Monochrome Borderless & Metallic Gold Hi-Res Badges", RectF::new(330.0, 466.0, 880.0, 28.0), 17.0, 600, Theme::TEXT_PRIMARY, TextAlign::Left, true, false);
+    renderer.draw_hires_badge(RectF::new(330.0, 520.0, 58.0, 15.0), false, Theme::TEXT_SECONDARY);
+    renderer.draw_hires_badge(RectF::new(416.0, 515.0, 96.0, 24.0), false, Theme::TEXT_SECONDARY);
+    renderer.draw_hires_badge(RectF::new(540.0, 505.0, 184.0, 44.0), false, Theme::TEXT_SECONDARY);
+    renderer.draw_hires_badge(RectF::new(330.0, 588.0, 82.0, 22.0), true, Color::rgb(245, 222, 147));
+    renderer.draw_hires_badge(RectF::new(438.0, 582.0, 122.0, 32.0), true, Color::rgb(245, 222, 147));
+    renderer.draw_hires_badge(RectF::new(586.0, 570.0, 212.0, 54.0), true, Color::rgb(245, 222, 147));
+    renderer.begin_glass_backdrop_snapshot(false);
+    for (idx, (lbl, ut)) in [
+        ("Auto Neutral Glass", None),
+        ("Sky Tint #78AAFF (26%)", Some(GlassUserTint { rgb: [120, 170, 255], alpha: 0.26 })),
+        ("Lavender Tint #BE96FF (26%)", Some(GlassUserTint { rgb: [190, 150, 255], alpha: 0.26 })),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        renderer.set_liquid_glass_tuning(LiquidGlassTuning {
+            style: LiquidGlassStyle::Auto,
+            refraction_strength: 1.0,
+            dispersion_strength: 1.0,
+            user_tint: ut,
+        });
+        let pr = RectF::new(330.0 + idx as f32 * 296.0, 670.0, 276.0, 64.0);
+        renderer.draw_liquid_glass(pr, 32.0, 16.0, Theme::GLASS_REGULAR_FILL, Theme::GLASS_RIM_LIGHT, false);
+        renderer.draw_text(lbl, pr, 13.5, 600, Theme::TEXT_PRIMARY, TextAlign::Center, true, false);
+    }
+    renderer.end_glass_backdrop_snapshot();
+    renderer.end_window_draw_and_present(0.0, true, 0);
+    assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+    if let Some(ref dir) = dump_dir {
+        renderer
+            .save_backbuffer_to_png(&dir.join("06_hires_badge_showcase_and_glass_tint_1280x820.png"))
+            .expect("save shot 6");
+    }
+
+    Theme::set_accent_rgb(None);
+    Theme::set_light_mode(prev_light);
+    i18n::set_active_language(prev_lang);
+    drop(ui);
+    drop(renderer);
+    destroy_offscreen_test_window(hwnd, com_init);
+}

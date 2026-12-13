@@ -147,7 +147,7 @@ impl AppUi {
                 11.4,
                 if is_cur { 600 } else { 400 },
                 if is_cur {
-                    Theme::ACCENT_RED
+                    Theme::accent()
                 } else {
                     Theme::text_muted()
                 },
@@ -161,7 +161,7 @@ impl AppUi {
                 13.0,
                 if is_cur { 600 } else { 400 },
                 if is_cur {
-                    Theme::ACCENT_RED
+                    Theme::accent()
                 } else {
                     Theme::text_primary()
                 },
@@ -1844,7 +1844,7 @@ impl AppUi {
                         if val_hov {
                             Theme::control_fill_hover()
                         } else if off_nonzero {
-                            Theme::ACCENT_RED.with_alpha(0.20)
+                            Theme::accent().with_alpha(0.20)
                         } else {
                             Theme::control_fill()
                         },
@@ -1855,7 +1855,7 @@ impl AppUi {
                         12.0,
                         600,
                         if off_nonzero {
-                            Theme::ACCENT_RED.lerp(Theme::text_primary(), 0.25)
+                            Theme::accent().lerp(Theme::text_primary(), 0.25)
                         } else {
                             Theme::text_primary()
                         },
@@ -1933,7 +1933,7 @@ impl AppUi {
                             if Theme::is_light() {
                                 Color::rgb(215, 0, 21)
                             } else {
-                                Theme::ACCENT_RED.lerp(Theme::TEXT_PRIMARY, 0.25)
+                                Theme::accent().lerp(Theme::TEXT_PRIMARY, 0.25)
                             }
                         } else {
                             Theme::text_primary()
@@ -2009,7 +2009,7 @@ impl AppUi {
                                         r.fill_rounded_rect(
                                             pr,
                                             7.0,
-                                            Theme::ACCENT_RED.with_alpha(if Theme::is_light() { 0.14 } else { 0.26 }),
+                                            Theme::accent().with_alpha(if Theme::is_light() { 0.14 } else { 0.26 }),
                                         );
                                     }
                                     r.draw_text(
@@ -2057,7 +2057,7 @@ impl AppUi {
                                 r.fill_rounded_rect(
                                     pr,
                                     7.0,
-                                    Theme::ACCENT_RED.with_alpha(if Theme::is_light() { 0.14 } else { 0.26 }),
+                                    Theme::accent().with_alpha(if Theme::is_light() { 0.14 } else { 0.26 }),
                                 );
                             }
                             r.draw_text(
