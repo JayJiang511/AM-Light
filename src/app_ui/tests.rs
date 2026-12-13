@@ -10498,3 +10498,560 @@ fn theme_glass_porcelain_custom_tint_and_hires_badges_real_d2d_proof() {
     drop(renderer);
     destroy_offscreen_test_window(hwnd, com_init);
 }
+
+#[test]
+fn local_music_all_11_sort_modes_natural_collation_split_views_and_cache() {
+    use std::cmp::Ordering;
+
+    // 1. Natural case-insensitive collation checks
+    assert_eq!(natural_cmp_ci("Track 2", "Track 10"), Ordering::Less);
+    assert_eq!(natural_cmp_ci("5:20AM", "12:00AM"), Ordering::Less);
+    assert_eq!(natural_cmp_ci("alpha", "Beta"), Ordering::Less);
+    assert_eq!(natural_cmp_ci("SONG 01", "song 2"), Ordering::Less);
+
+    // 2. Column header cycle state machine & compact indicators
+    let mut mode = LocalMusicSortMode::Default;
+    assert_eq!(
+        mode.column_header_parts(LocalMusicSortColumn::Title),
+        ("标题", None)
+    );
+    mode = mode.cycle_column(LocalMusicSortColumn::Title);
+    assert_eq!(mode, LocalMusicSortMode::TitleAsc);
+    assert_eq!(
+        mode.column_header_parts(LocalMusicSortColumn::Title),
+        ("标题", Some("↑"))
+    );
+    mode = mode.cycle_column(LocalMusicSortColumn::Title);
+    assert_eq!(mode, LocalMusicSortMode::TitleDesc);
+    assert_eq!(
+        mode.column_header_parts(LocalMusicSortColumn::Title),
+        ("标题", Some("↓"))
+    );
+    mode = mode.cycle_column(LocalMusicSortColumn::Title);
+    assert_eq!(mode, LocalMusicSortMode::ArtistAsc);
+    assert_eq!(
+        mode.column_header_parts(LocalMusicSortColumn::Title),
+        ("歌手", Some("↑"))
+    );
+    mode = mode.cycle_column(LocalMusicSortColumn::Title);
+    assert_eq!(mode, LocalMusicSortMode::ArtistDesc);
+    assert_eq!(
+        mode.column_header_parts(LocalMusicSortColumn::Title),
+        ("歌手", Some("↓"))
+    );
+    mode = mode.cycle_column(LocalMusicSortColumn::Title);
+    assert_eq!(mode, LocalMusicSortMode::Default);
+
+    // Album / Duration / Size cycle Default -> Asc -> Desc -> Default
+    assert_eq!(
+        LocalMusicSortMode::Default.cycle_column(LocalMusicSortColumn::Album),
+        LocalMusicSortMode::AlbumAsc
+    );
+    assert_eq!(
+        LocalMusicSortMode::AlbumAsc.cycle_column(LocalMusicSortColumn::Album),
+        LocalMusicSortMode::AlbumDesc
+    );
+    assert_eq!(
+        LocalMusicSortMode::AlbumDesc.cycle_column(LocalMusicSortColumn::Album),
+        LocalMusicSortMode::Default
+    );
+    assert_eq!(
+        LocalMusicSortMode::Default.cycle_column(LocalMusicSortColumn::Duration),
+        LocalMusicSortMode::DurationAsc
+    );
+    assert_eq!(
+        LocalMusicSortMode::DurationAsc.cycle_column(LocalMusicSortColumn::Duration),
+        LocalMusicSortMode::DurationDesc
+    );
+    assert_eq!(
+        LocalMusicSortMode::DurationDesc.cycle_column(LocalMusicSortColumn::Duration),
+        LocalMusicSortMode::Default
+    );
+    assert_eq!(
+        LocalMusicSortMode::Default.cycle_column(LocalMusicSortColumn::Size),
+        LocalMusicSortMode::SizeAsc
+    );
+    assert_eq!(
+        LocalMusicSortMode::SizeAsc.cycle_column(LocalMusicSortColumn::Size),
+        LocalMusicSortMode::SizeDesc
+    );
+    assert_eq!(
+        LocalMusicSortMode::SizeDesc.cycle_column(LocalMusicSortColumn::Size),
+        LocalMusicSortMode::Default
+    );
+    // Cross-column jump starts at target column's Asc mode
+    assert_eq!(
+        LocalMusicSortMode::TitleDesc.cycle_column(LocalMusicSortColumn::Size),
+        LocalMusicSortMode::SizeAsc
+    );
+
+    // 3. Seed tracks covering natural numeric titles, mixed case, durations, file sizes, and split groups
+    let mut ui = AppUi::new(0);
+    ui.route = PageRoute::LocalMusic;
+    ui.settings.reduce_motion = true;
+    let seed = [
+        ("local:t1", "Track 10", "Charlie", "Zebra", 240.0, 50_000_000u64, "C:\\Music\\A"),
+        ("local:t2", "Track 2", "alpha", "Moon", 180.0, 120_000_000u64, "C:\\Music\\A"),
+        ("local:t3", "beta Song", "Bravo", "Apple", 310.0, 15_000_000u64, "C:\\Music\\A"),
+        ("local:t4", "Alpha Song", "alpha", "Sunrise", 120.0, 80_000_000u64, "C:\\Music\\B"),
+    ];
+    for (id, name, artist, album, dur, sz, folder) in seed {
+        ui.local_songs.push(AgentTrackInput {
+            id: id.to_string(),
+            name: name.to_string(),
+            artist_name: artist.to_string(),
+            album_name: album.to_string(),
+            duration_sec: dur,
+            ..Default::default()
+        });
+        ui.local_track_file_sizes.insert(id.to_string(), sz);
+        ui.local_track_folder_paths
+            .insert(id.to_string(), folder.to_string());
+    }
+    ui.local_lib_rev = 1;
+
+    let ids_for = |ui: &mut AppUi, m: LocalMusicSortMode| -> Vec<String> {
+        ui.execute_action(UiAction::SetLocalSortMode(m));
+        ui.current_local_visible_tracks_arc()
+            .iter()
+            .map(|t| t.id.clone())
+            .collect()
+    };
+
+    assert_eq!(
+        ids_for(&mut ui, LocalMusicSortMode::Default),
+        vec!["local:t1", "local:t2", "local:t3", "local:t4"]
+    );
+    assert_eq!(
+        ids_for(&mut ui, LocalMusicSortMode::TitleAsc),
+        vec!["local:t4", "local:t3", "local:t2", "local:t1"]
+    );
+    assert_eq!(
+        ids_for(&mut ui, LocalMusicSortMode::TitleDesc),
+        vec!["local:t1", "local:t2", "local:t3", "local:t4"]
+    );
+    assert_eq!(
+        ids_for(&mut ui, LocalMusicSortMode::ArtistAsc),
+        vec!["local:t4", "local:t2", "local:t3", "local:t1"]
+    );
+    assert_eq!(
+        ids_for(&mut ui, LocalMusicSortMode::ArtistDesc),
+        vec!["local:t1", "local:t3", "local:t4", "local:t2"]
+    );
+    assert_eq!(
+        ids_for(&mut ui, LocalMusicSortMode::AlbumAsc),
+        vec!["local:t3", "local:t2", "local:t4", "local:t1"]
+    );
+    assert_eq!(
+        ids_for(&mut ui, LocalMusicSortMode::AlbumDesc),
+        vec!["local:t1", "local:t4", "local:t2", "local:t3"]
+    );
+    assert_eq!(
+        ids_for(&mut ui, LocalMusicSortMode::DurationAsc),
+        vec!["local:t4", "local:t2", "local:t1", "local:t3"]
+    );
+    assert_eq!(
+        ids_for(&mut ui, LocalMusicSortMode::DurationDesc),
+        vec!["local:t3", "local:t1", "local:t2", "local:t4"]
+    );
+    assert_eq!(
+        ids_for(&mut ui, LocalMusicSortMode::SizeAsc),
+        vec!["local:t3", "local:t1", "local:t4", "local:t2"]
+    );
+    assert_eq!(
+        ids_for(&mut ui, LocalMusicSortMode::SizeDesc),
+        vec!["local:t2", "local:t4", "local:t1", "local:t3"]
+    );
+
+    // 4. Cache hit returns exact same Arc pointer without cloning/re-sorting
+    let arc1 = ui.current_local_visible_tracks_arc();
+    let arc2 = ui.current_local_visible_tracks_arc();
+    assert!(
+        std::sync::Arc::ptr_eq(&arc1, &arc2),
+        "steady-state frames must hit sorted visible cache with O(1) Arc clone"
+    );
+
+    // 5. Split-view right pane (`Artists` & `Folders`) applies active sort mode consistently
+    ui.execute_action(UiAction::SetLocalMusicTab(LocalMusicTab::Artists));
+    ui.execute_action(UiAction::SelectLocalMasterGroup {
+        tab: LocalMusicTab::Artists,
+        key: "alpha".to_string(),
+    });
+    assert_eq!(
+        ids_for(&mut ui, LocalMusicSortMode::DurationAsc),
+        vec!["local:t4", "local:t2"]
+    );
+    assert_eq!(
+        ids_for(&mut ui, LocalMusicSortMode::DurationDesc),
+        vec!["local:t2", "local:t4"]
+    );
+
+    ui.execute_action(UiAction::SetLocalMusicTab(LocalMusicTab::Folders));
+    ui.execute_action(UiAction::SelectLocalMasterGroup {
+        tab: LocalMusicTab::Folders,
+        key: "c:\\music\\a".to_string(),
+    });
+    assert_eq!(
+        ids_for(&mut ui, LocalMusicSortMode::SizeDesc),
+        vec!["local:t2", "local:t1", "local:t3"]
+    );
+    assert_eq!(
+        ui.local_visible_track_at(0).map(|t| t.id),
+        Some("local:t2".to_string()),
+        "local_visible_track_at must match sorted visible row index"
+    );
+}
+
+#[test]
+fn local_music_batch_mode_select_all_play_queue_next_remove_and_esc_exit() {
+    let mut ui = AppUi::new(0);
+    ui.route = PageRoute::LocalMusic;
+    ui.settings.playback_backend = PlaybackBackend::Local;
+    ui.settings.reduce_motion = false;
+
+    for (id, name, artist, dur, sz) in [
+        ("local:b1", "Alpha", "林俊杰", 210.0, 40_000_000u64),
+        ("local:b2", "Beta", "周杰伦", 180.0, 90_000_000u64),
+        ("local:b3", "Gamma", "林俊杰", 250.0, 60_000_000u64),
+    ] {
+        ui.local_songs.push(AgentTrackInput {
+            id: id.to_string(),
+            name: name.to_string(),
+            artist_name: artist.to_string(),
+            duration_sec: dur,
+            ..Default::default()
+        });
+        ui.local_track_file_sizes.insert(id.to_string(), sz);
+    }
+    ui.local_lib_rev = 1;
+
+    // Enter batch mode from `•••` popover
+    ui.execute_action(UiAction::ToggleLocalMoreMenu);
+    assert!(ui.local_more_menu_open);
+    ui.execute_action(UiAction::EnterLocalBatchMode);
+    assert!(ui.local_batch.active);
+    assert!(!ui.local_more_menu_open);
+    assert!(ui.local_batch.selected_ids.is_empty());
+
+    // Animations step smoothly and converge to idle (0% CPU)
+    assert!(ui.is_local_anim_active());
+    for _ in 0..80 {
+        ui.step_local_ui_animations(0.016);
+    }
+    assert!(!ui.is_local_anim_active(), "local animations must settle cleanly");
+    assert_eq!(ui.local_anim.batch_t, 1.0);
+
+    // Filter to 林俊杰 (2 visible songs), then Select All only selects visible filtered songs
+    ui.local_filter_query = "林俊杰".to_string();
+    ui.execute_action(UiAction::LocalBatchToggleSelectAll);
+    assert_eq!(ui.local_batch.selected_ids.len(), 2);
+    assert!(ui.local_batch.selected_ids.contains("local:b1"));
+    assert!(ui.local_batch.selected_ids.contains("local:b3"));
+    assert!(!ui.local_batch.selected_ids.contains("local:b2"));
+
+    // Clicking Select All again deselects all currently visible filtered tracks
+    ui.execute_action(UiAction::LocalBatchToggleSelectAll);
+    assert!(ui.local_batch.selected_ids.is_empty());
+
+    // Clear filter, toggle b2 & b1, sort by SizeDesc => selected order follows visible sorted order (b2 then b1)
+    ui.local_filter_query.clear();
+    ui.execute_action(UiAction::SetLocalSortMode(LocalMusicSortMode::SizeDesc));
+    ui.execute_action(UiAction::LocalBatchToggleTrack("local:b1".to_string()));
+    ui.execute_action(UiAction::LocalBatchToggleTrack("local:b2".to_string()));
+    let ordered: Vec<String> = ui
+        .local_batch_selected_tracks()
+        .into_iter()
+        .map(|t| t.id)
+        .collect();
+    assert_eq!(ordered, vec!["local:b2", "local:b1"]);
+
+    // Queue Next preserves sorted selection order when another track is active
+    ui.smtc.title = "Now Playing".to_string();
+    ui.hybrid_queue_active = true;
+    ui.execute_action(UiAction::LocalBatchQueueNextSelected);
+    assert!(!ui.local_batch.active);
+    let queued: Vec<String> = ui.play_next_queue.iter().map(|t| t.id.clone()).collect();
+    assert_eq!(queued, vec!["local:b2", "local:b1"]);
+
+    // Re-enter batch mode, test playlist menu open + Esc closes playlist menu first, then second Esc exits batch mode
+    ui.sidebar_playlists.push(MediaCardItem {
+        id: "pl-1".to_string(),
+        title: "我的最爱".to_string(),
+        subtitle: String::new(),
+        kind: "library-playlists".to_string(),
+        artwork_url: None,
+        description: String::new(),
+        badge: None,
+        track_input: None,
+    });
+    ui.execute_action(UiAction::EnterLocalBatchMode);
+    ui.execute_action(UiAction::LocalBatchToggleTrack("local:b2".to_string()));
+    ui.execute_action(UiAction::LocalBatchTogglePlaylistMenu);
+    assert!(ui.local_batch.playlist_menu_open);
+    assert!(ui.handle_escape_key());
+    assert!(!ui.local_batch.playlist_menu_open);
+    assert!(ui.local_batch.active);
+    assert!(ui.handle_escape_key());
+    assert!(!ui.local_batch.active);
+    assert!(ui.local_batch.selected_ids.is_empty());
+
+    // Batch remove removes only selected tracks from local_songs and increments local_lib_rev
+    let rev_before = ui.local_lib_rev;
+    ui.execute_action(UiAction::EnterLocalBatchMode);
+    ui.execute_action(UiAction::LocalBatchToggleTrack("local:b2".to_string()));
+    ui.execute_action(UiAction::LocalBatchRemoveSelected);
+    assert_eq!(ui.local_songs.len(), 2);
+    assert!(ui.local_songs.iter().all(|t| t.id != "local:b2"));
+    assert!(!ui.local_track_file_sizes.contains_key("local:b2"));
+    assert!(ui.local_lib_rev > rev_before);
+
+    // Batch Play Selected exits batch mode cleanly
+    ui.execute_action(UiAction::LocalBatchToggleTrack("local:b1".to_string()));
+    ui.execute_action(UiAction::LocalBatchPlaySelected);
+    assert!(!ui.local_batch.active);
+    assert!(ui.local_batch.selected_ids.is_empty());
+}
+
+#[test]
+fn local_music_overhaul_liquid_glass_sort_batch_popover_real_d2d_zero_errors() {
+    use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, WS_EX_TOOLWINDOW, WS_POPUP,
+    };
+
+    let com_init = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok() };
+
+    let make_cover = |c0: [u8; 3], c1: [u8; 3], accent: [u8; 3]| -> d2d_renderer::DecodedArtworkCpu {
+        let (w, h) = (160u32, 160u32);
+        let mut pixels = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h {
+            let ty = y as f32 / (h - 1) as f32;
+            for x in 0..w {
+                let tx = x as f32 / (w - 1) as f32;
+                let dx = tx - 0.5;
+                let dy = ty - 0.45;
+                let glow = (1.0 - (dx * dx + dy * dy).sqrt() * 1.85).clamp(0.0, 1.0).powi(2);
+                let r = (c0[0] as f32 * (1.0 - ty) + c1[0] as f32 * ty) * (1.0 - 0.42 * glow)
+                    + accent[0] as f32 * 0.42 * glow;
+                let g = (c0[1] as f32 * (1.0 - ty) + c1[1] as f32 * ty) * (1.0 - 0.42 * glow)
+                    + accent[1] as f32 * 0.42 * glow;
+                let b = (c0[2] as f32 * (1.0 - ty) + c1[2] as f32 * ty) * (1.0 - 0.42 * glow)
+                    + accent[2] as f32 * 0.42 * glow;
+                let idx = ((y * w + x) * 4) as usize;
+                pixels[idx] = b.clamp(0.0, 255.0) as u8;
+                pixels[idx + 1] = g.clamp(0.0, 255.0) as u8;
+                pixels[idx + 2] = r.clamp(0.0, 255.0) as u8;
+                pixels[idx + 3] = 255;
+            }
+        }
+        d2d_renderer::DecodedArtworkCpu {
+            pixels,
+            width: w,
+            height: h,
+            palette: [
+                Color::rgb(c0[0], c0[1], c0[2]),
+                Color::rgb(c1[0], c1[1], c1[2]),
+                Color::rgb(accent[0], accent[1], accent[2]),
+                Color::rgb(28, 30, 38),
+            ],
+        }
+    };
+
+    let hwnd = unsafe {
+        CreateWindowExW(
+            WS_EX_TOOLWINDOW,
+            windows::core::w!("STATIC"),
+            windows::core::w!("AMLightLocalOverhaulProof"),
+            WS_POPUP,
+            0,
+            0,
+            1280,
+            820,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("create offscreen test hwnd")
+    };
+    let mut renderer = D2DRenderer::new(hwnd, 1280, 820, 1.0).expect("D2DRenderer::new");
+    let proof_dir = std::env::var_os("AMLIGHT_LOCAL_OVERHAUL_PROOF_DIR").map(PathBuf::from);
+    if let Some(ref d) = proof_dir {
+        let _ = std::fs::create_dir_all(d);
+    }
+
+    let cover_urls = [
+        "local-art://ov-1",
+        "local-art://ov-2",
+        "local-art://ov-3",
+        "local-art://ov-4",
+        "local-art://ov-5",
+    ];
+    let palettes = [
+        ([232, 74, 124], [116, 26, 122], [255, 198, 224]),
+        ([28, 168, 184], [14, 78, 118], [164, 240, 255]),
+        ([240, 152, 34], [142, 66, 16], [255, 232, 156]),
+        ([72, 126, 242], [28, 48, 132], [186, 214, 255]),
+        ([52, 186, 126], [18, 86, 62], [176, 250, 212]),
+    ];
+    for (u, (c0, c1, ac)) in cover_urls.iter().zip(palettes.iter()) {
+        let _ = renderer.upload_decoded_artwork((*u).to_string(), make_cover(*c0, *c1, *ac), false);
+        let _ = renderer.upload_decoded_artwork((*u).to_string(), make_cover(*c0, *c1, *ac), true);
+    }
+
+    let mut ui = AppUi::new(0);
+    ui.settings.language = AppLanguage::ZhCn;
+    i18n::set_active_language(AppLanguage::ZhCn);
+    ui.settings.reduce_motion = true;
+    ui.settings.liquid_glass_enabled = true;
+    ui.settings.reduce_transparency = false;
+    ui.settings.playback_backend = PlaybackBackend::Local;
+    ui.route = PageRoute::LocalMusic;
+
+    let seed_rows: &[(&str, &str, &str, &str, f64, u64, Option<&str>, &[&str], &str)] = &[
+        ("local:ov-01", "想你时风起", "单依纯", "爱啊,快乐", 231.0, (90.2 * 1024.0 * 1024.0) as u64, Some(cover_urls[0]), &["hi-res-lossless"], "C:\\Music\\24bit高音质"),
+        ("local:ov-02", "一点", "Muyoi / Pazzi", "一点", 200.0, (134.5 * 1024.0 * 1024.0) as u64, Some(cover_urls[1]), &["hi-res-lossless"], "C:\\Music\\24bit高音质"),
+        ("local:ov-03", "背叛", "曹格", "背叛的·我已不知道", 279.0, (170.8 * 1024.0 * 1024.0) as u64, Some(cover_urls[2]), &["hi-res-lossless"], "C:\\Music\\24bit高音质"),
+        ("local:ov-04", "晚风告白", "星野", "晚风告白", 235.0, (151.0 * 1024.0 * 1024.0) as u64, Some(cover_urls[3]), &["hi-res-lossless"], "C:\\Music\\网易云母带"),
+        ("local:ov-05", "碎碎念", "队长", "碎碎念", 132.0, (85.8 * 1024.0 * 1024.0) as u64, Some(cover_urls[4]), &["hi-res-lossless"], "C:\\Music\\网易云母带"),
+        ("local:ov-06", "如果再见能抱紧你的人", "谢春花 / Honey L", "如果再见能抱紧你的人", 186.0, (205.3 * 1024.0 * 1024.0) as u64, Some(cover_urls[0]), &["lossless"], "C:\\Music\\经典无损"),
+        ("local:ov-07", "美人鱼", "林俊杰", "第二天堂", 254.0, (158.9 * 1024.0 * 1024.0) as u64, Some(cover_urls[1]), &["hi-res-lossless"], "C:\\Music\\经典无损"),
+        ("local:ov-08", "LOVE SCENARIO", "iKON", "Return", 209.0, (138.8 * 1024.0 * 1024.0) as u64, Some(cover_urls[3]), &["lossless"], "C:\\Music\\经典无损"),
+    ];
+    for &(id, name, artist, album, dur, sz, art, traits, folder) in seed_rows {
+        ui.local_songs.push(AgentTrackInput {
+            id: id.to_string(),
+            kind: Some("local-song".to_string()),
+            name: name.to_string(),
+            artist_name: artist.to_string(),
+            album_name: album.to_string(),
+            duration_sec: dur,
+            artwork_url: art.map(str::to_string),
+            audio_traits: traits.iter().map(|s| (*s).to_string()).collect(),
+            ..Default::default()
+        });
+        ui.local_track_file_sizes.insert(id.to_string(), sz);
+        ui.local_track_folder_paths
+            .insert(id.to_string(), folder.to_string());
+    }
+    ui.local_lib_rev = 1;
+    ui.smtc.active = true;
+    ui.smtc.status = "Playing".to_string();
+    ui.smtc.adam_id = Some("local:ov-03".to_string());
+    ui.smtc.title = "背叛".to_string();
+    ui.smtc.artist = "曹格".to_string();
+    ui.smtc.album = "背叛的·我已不知道".to_string();
+    ui.smtc.duration_sec = 279.0;
+    ui.smtc.position_sec = 92.0;
+    ui.smtc.artwork_url = Some(cover_urls[2].to_string());
+
+    // 1. Normal Dark Mode with active sort (`标题 ↑` via clicking rendered column header!)
+    Theme::set_light_mode(false);
+    renderer.set_light_mode(false);
+    ui.settings.theme_mode = AppThemeMode::Dark;
+    for _ in 0..3 {
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+    }
+    let title_hdr_hit = ui
+        .hit_regions
+        .iter()
+        .find(|hr| matches!(hr.action, UiAction::CycleLocalSortColumn(LocalMusicSortColumn::Title)))
+        .expect("sortable 标题 header hit region must exist")
+        .rect;
+    ui.on_mouse_down(title_hdr_hit.center_x(), title_hdr_hit.center_y());
+    ui.on_mouse_up(title_hdr_hit.center_x(), title_hdr_hit.center_y());
+    assert_eq!(ui.local_sort_mode, LocalMusicSortMode::TitleAsc);
+    for _ in 0..3 {
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+    }
+    if let Some(ref d) = proof_dir {
+        renderer
+            .save_backbuffer_to_png(&d.join("local_overhaul_normal_dark_1280x820.png"))
+            .expect("save local_overhaul_normal_dark_1280x820.png");
+    }
+
+    // 2. Normal Light Mode with `歌手 ↓` indicator
+    Theme::set_light_mode(true);
+    renderer.set_light_mode(true);
+    ui.settings.theme_mode = AppThemeMode::Light;
+    ui.execute_action(UiAction::SetLocalSortMode(LocalMusicSortMode::ArtistDesc));
+    for _ in 0..3 {
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+    }
+    if let Some(ref d) = proof_dir {
+        renderer
+            .save_backbuffer_to_png(&d.join("local_overhaul_normal_light_1280x820.png"))
+            .expect("save local_overhaul_normal_light_1280x820.png");
+    }
+
+    // 3. `•••` Liquid Glass Popover (Light Mode matching reference video 00:02-00:07)
+    ui.execute_action(UiAction::SetLocalSortMode(LocalMusicSortMode::Default));
+    ui.execute_action(UiAction::ToggleLocalMoreMenu);
+    for _ in 0..3 {
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+    }
+    assert!(ui.local_more_menu_rect.w >= 200.0);
+    let batch_entry_hit = ui
+        .hit_regions
+        .iter()
+        .find(|hr| matches!(hr.action, UiAction::EnterLocalBatchMode))
+        .expect("批量操作 item in ••• popover must exist")
+        .rect;
+    if let Some(ref d) = proof_dir {
+        renderer
+            .save_backbuffer_to_png(&d.join("local_overhaul_more_popover_light_1280x820.png"))
+            .expect("save local_overhaul_more_popover_light_1280x820.png");
+    }
+
+    // 4. Batch Operations Mode (Light Mode, clicking `批量操作` inside popover & selecting 4 rows)
+    ui.on_mouse_down(batch_entry_hit.center_x(), batch_entry_hit.center_y());
+    ui.on_mouse_up(batch_entry_hit.center_x(), batch_entry_hit.center_y());
+    assert!(ui.local_batch.active);
+    for id in ["local:ov-01", "local:ov-02", "local:ov-03", "local:ov-04"] {
+        ui.execute_action(UiAction::LocalBatchToggleTrack(id.to_string()));
+    }
+    for _ in 0..3 {
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+    }
+    if let Some(ref d) = proof_dir {
+        renderer
+            .save_backbuffer_to_png(&d.join("local_overhaul_batch_light_1280x820.png"))
+            .expect("save local_overhaul_batch_light_1280x820.png");
+    }
+
+    // 5. Batch Operations Mode (Dark Mode)
+    Theme::set_light_mode(false);
+    renderer.set_light_mode(false);
+    ui.settings.theme_mode = AppThemeMode::Dark;
+    for _ in 0..3 {
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+    }
+    if let Some(ref d) = proof_dir {
+        renderer
+            .save_backbuffer_to_png(&d.join("local_overhaul_batch_dark_1280x820.png"))
+            .expect("save local_overhaul_batch_dark_1280x820.png");
+    }
+
+    // 6. Verify liquid_glass_enabled == false / reduce_transparency == true fallback renders cleanly
+    ui.settings.liquid_glass_enabled = false;
+    ui.settings.reduce_transparency = true;
+    ui.step_and_render_ex(&mut renderer, 0.016, false);
+    ui.execute_action(UiAction::ExitLocalBatchMode);
+    ui.step_and_render_ex(&mut renderer, 0.016, false);
+    assert!(!ui.local_batch.active);
+
+    assert_eq!(
+        renderer.total_d2d_end_draw_errors(),
+        0,
+        "all Local Music overhaul views (Normal/Batch/Popover, Dark/Light, Glass/Fallback) must render with 0 D2D EndDraw errors"
+    );
+
+    Theme::set_light_mode(false);
+    drop(renderer);
+    unsafe {
+        let _ = DestroyWindow(hwnd);
+        if com_init {
+            CoUninitialize();
+        }
+    }
+}

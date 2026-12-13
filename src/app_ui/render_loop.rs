@@ -778,6 +778,7 @@ impl AppUi {
             );
         }
         self.step_popover_and_modal_scrolls(dt);
+        self.step_local_ui_animations(dt);
 
         // Latch lyrics cover clarity once if an active track is already loaded before a track-change event.
         if self.latched_lyrics_clarity_track_key.is_empty() {
@@ -2118,10 +2119,20 @@ impl AppUi {
         {
             self.draw_output_device_popover(r, win_rect);
         }
-        if self.local_more_menu_open && self.route == PageRoute::LocalMusic {
+        if (self.local_more_menu_open || self.local_anim.more_popover_t > 0.012)
+            && self.route == PageRoute::LocalMusic
+        {
             self.draw_local_more_menu_popover(r, win_rect);
         } else {
             self.local_more_menu_rect = RectF::default();
+        }
+        if self.local_batch.active
+            && self.local_batch.playlist_menu_open
+            && self.route == PageRoute::LocalMusic
+        {
+            self.draw_local_batch_playlist_popover(r, win_rect);
+        } else {
+            self.local_batch.playlist_menu_rect = RectF::default();
         }
         if self.context_menu.is_some()
             || (self.closing_context_menu.is_some() && self.context_menu_open_spring.value > 0.012)

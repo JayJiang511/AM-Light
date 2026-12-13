@@ -2428,6 +2428,11 @@ impl AppUi {
         if next != PageRoute::LocalMusic {
             self.local_filter_focused = false;
             self.local_more_menu_open = false;
+            self.local_batch.active = false;
+            self.local_batch.selected_ids.clear();
+            self.local_batch.playlist_menu_open = false;
+            self.local_anim.batch_t = 0.0;
+            self.local_anim.more_popover_t = 0.0;
         }
         if self.is_aggressive_memory_trim_enabled() {
             self.pending_route_mem_trim = true;

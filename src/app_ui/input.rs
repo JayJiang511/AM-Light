@@ -29,7 +29,7 @@ impl AppUi {
             fm.scroll_y = (fm.scroll_y - px).clamp(0.0, fm.max_scroll_y);
             return;
         }
-        if self.local_more_menu_open {
+        if self.local_more_menu_open || self.local_batch.playlist_menu_open {
             return;
         }
         if let Some(ref mut ap) = self.artist_picker_modal {
@@ -1160,12 +1160,14 @@ impl AppUi {
             || self.show_output_device_popover
             || self.context_menu.is_some()
             || self.local_more_menu_open
+            || self.local_batch.playlist_menu_open
         {
             self.show_queue_popover = false;
             self.show_more_popover = false;
             self.show_output_device_popover = false;
             self.context_menu = None;
             self.local_more_menu_open = false;
+            self.local_batch.playlist_menu_open = false;
             return true;
         }
 
@@ -1477,6 +1479,14 @@ impl AppUi {
         }
         if self.local_more_menu_open {
             self.execute_action(UiAction::CloseLocalMoreMenu);
+            return true;
+        }
+        if self.local_batch.playlist_menu_open {
+            self.execute_action(UiAction::LocalBatchClosePlaylistMenu);
+            return true;
+        }
+        if self.route == PageRoute::LocalMusic && self.local_batch.active {
+            self.execute_action(UiAction::ExitLocalBatchMode);
             return true;
         }
         if self.artist_picker_modal.is_some() {

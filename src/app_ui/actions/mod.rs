@@ -1255,6 +1255,45 @@ impl AppUi {
                     self.execute_action(UiAction::OpenTrackContextMenu { track, anchor });
                 }
             }
+            UiAction::CycleLocalSortColumn(col) => {
+                self.handle_local_cycle_sort_column(col);
+            }
+            UiAction::SetLocalSortMode(mode) => {
+                self.handle_local_set_sort_mode(mode);
+            }
+            UiAction::EnterLocalBatchMode => {
+                self.handle_local_enter_batch_mode();
+            }
+            UiAction::ExitLocalBatchMode => {
+                self.handle_local_exit_batch_mode();
+            }
+            UiAction::LocalBatchToggleTrack(track_id) => {
+                self.handle_local_batch_toggle_track(track_id);
+            }
+            UiAction::LocalBatchToggleSelectAll => {
+                self.handle_local_batch_toggle_select_all();
+            }
+            UiAction::LocalBatchPlaySelected => {
+                self.handle_local_batch_play_selected();
+            }
+            UiAction::LocalBatchQueueNextSelected => {
+                self.handle_local_batch_queue_next_selected();
+            }
+            UiAction::LocalBatchTogglePlaylistMenu => {
+                self.handle_local_batch_toggle_playlist_menu();
+            }
+            UiAction::LocalBatchClosePlaylistMenu => {
+                self.local_batch.playlist_menu_open = false;
+            }
+            UiAction::LocalBatchAddToPlaylist {
+                playlist_id,
+                playlist_name,
+            } => {
+                self.handle_local_batch_add_to_playlist(playlist_id, playlist_name);
+            }
+            UiAction::LocalBatchRemoveSelected => {
+                self.handle_local_batch_remove_selected();
+            }
             UiAction::PlayLocalMusicShuffled => {
                 self.local_more_menu_open = false;
                 let list = self.current_local_visible_tracks();

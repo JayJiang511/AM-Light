@@ -1040,6 +1040,21 @@ pub enum UiAction {
         index: usize,
         anchor: RectF,
     },
+    CycleLocalSortColumn(LocalMusicSortColumn),
+    SetLocalSortMode(LocalMusicSortMode),
+    EnterLocalBatchMode,
+    ExitLocalBatchMode,
+    LocalBatchToggleTrack(String),
+    LocalBatchToggleSelectAll,
+    LocalBatchPlaySelected,
+    LocalBatchQueueNextSelected,
+    LocalBatchTogglePlaylistMenu,
+    LocalBatchClosePlaylistMenu,
+    LocalBatchAddToPlaylist {
+        playlist_id: Option<String>,
+        playlist_name: String,
+    },
+    LocalBatchRemoveSelected,
     PlayLocalMusicShuffled,
     FocusLocalFilter,
     ClearLocalFilter,
@@ -1387,6 +1402,148 @@ impl LocalMusicTab {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Hash)]
+pub enum LocalMusicSortMode {
+    #[default]
+    Default,
+    TitleAsc,
+    TitleDesc,
+    ArtistAsc,
+    ArtistDesc,
+    AlbumAsc,
+    AlbumDesc,
+    DurationAsc,
+    DurationDesc,
+    SizeAsc,
+    SizeDesc,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LocalMusicSortColumn {
+    Title,
+    Album,
+    Duration,
+    Size,
+}
+
+impl LocalMusicSortMode {
+    /// Cycles sort mode when clicking a Local Music table column header:
+    /// - `Title`: Default -> TitleAsc -> TitleDesc -> ArtistAsc -> ArtistDesc -> Default
+    /// - `Album` / `Duration` / `Size`: Default -> Asc -> Desc -> Default
+    #[inline]
+    pub const fn cycle_column(self, col: LocalMusicSortColumn) -> Self {
+        match col {
+            LocalMusicSortColumn::Title => match self {
+                Self::TitleAsc => Self::TitleDesc,
+                Self::TitleDesc => Self::ArtistAsc,
+                Self::ArtistAsc => Self::ArtistDesc,
+                Self::ArtistDesc => Self::Default,
+                _ => Self::TitleAsc,
+            },
+            LocalMusicSortColumn::Album => match self {
+                Self::AlbumAsc => Self::AlbumDesc,
+                Self::AlbumDesc => Self::Default,
+                _ => Self::AlbumAsc,
+            },
+            LocalMusicSortColumn::Duration => match self {
+                Self::DurationAsc => Self::DurationDesc,
+                Self::DurationDesc => Self::Default,
+                _ => Self::DurationAsc,
+            },
+            LocalMusicSortColumn::Size => match self {
+                Self::SizeAsc => Self::SizeDesc,
+                Self::SizeDesc => Self::Default,
+                _ => Self::SizeAsc,
+            },
+        }
+    }
+
+    #[inline]
+    pub const fn active_column(self) -> Option<LocalMusicSortColumn> {
+        match self {
+            Self::Default => None,
+            Self::TitleAsc | Self::TitleDesc | Self::ArtistAsc | Self::ArtistDesc => {
+                Some(LocalMusicSortColumn::Title)
+            }
+            Self::AlbumAsc | Self::AlbumDesc => Some(LocalMusicSortColumn::Album),
+            Self::DurationAsc | Self::DurationDesc => Some(LocalMusicSortColumn::Duration),
+            Self::SizeAsc | Self::SizeDesc => Some(LocalMusicSortColumn::Size),
+        }
+    }
+
+    /// Returns `(base_label, optional_arrow)` for a given column header.
+    #[inline]
+    pub const fn column_header_parts(
+        self,
+        col: LocalMusicSortColumn,
+    ) -> (&'static str, Option<&'static str>) {
+        match col {
+            LocalMusicSortColumn::Title => match self {
+                Self::TitleAsc => ("标题", Some("↑")),
+                Self::TitleDesc => ("标题", Some("↓")),
+                Self::ArtistAsc => ("歌手", Some("↑")),
+                Self::ArtistDesc => ("歌手", Some("↓")),
+                _ => ("标题", None),
+            },
+            LocalMusicSortColumn::Album => match self {
+                Self::AlbumAsc => ("专辑", Some("↑")),
+                Self::AlbumDesc => ("专辑", Some("↓")),
+                _ => ("专辑", None),
+            },
+            LocalMusicSortColumn::Duration => match self {
+                Self::DurationAsc => ("时长", Some("↑")),
+                Self::DurationDesc => ("时长", Some("↓")),
+                _ => ("时长", None),
+            },
+            LocalMusicSortColumn::Size => match self {
+                Self::SizeAsc => ("大小", Some("↑")),
+                Self::SizeDesc => ("大小", Some("↓")),
+                _ => ("大小", None),
+            },
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct LocalBatchState {
+    pub active: bool,
+    pub selected_ids: HashSet<String>,
+    pub playlist_menu_open: bool,
+    pub playlist_btn_rect: RectF,
+    pub playlist_menu_rect: RectF,
+}
+
+#[derive(Clone, Debug)]
+pub struct LocalUiAnimState {
+    /// 0.0 = normal toolbar, 1.0 = batch operations toolbar
+    pub batch_t: f32,
+    /// Smoothly sliding segmented tab capsule (`x`, `w`)
+    pub tab_pill_x: f32,
+    pub tab_pill_w: f32,
+    pub tab_pill_target_x: f32,
+    pub tab_pill_target_w: f32,
+    pub tab_pill_init: bool,
+    /// Subtle sort-change row reorder reveal (`0.0` on sort click -> `1.0` settled)
+    pub sort_reveal_t: f32,
+    /// `•••` popover open/close animation progress (`0.0..=1.0`)
+    pub more_popover_t: f32,
+}
+
+impl Default for LocalUiAnimState {
+    fn default() -> Self {
+        Self {
+            batch_t: 0.0,
+            tab_pill_x: 0.0,
+            tab_pill_w: 0.0,
+            tab_pill_target_x: 0.0,
+            tab_pill_target_w: 0.0,
+            tab_pill_init: false,
+            sort_reveal_t: 1.0,
+            more_popover_t: 0.0,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct LocalMusicGroup {
     pub key: String,
@@ -1526,6 +1683,17 @@ impl Default for CachedDetailTracksHybrid {
     }
 }
 
+pub(in crate::app_ui) type LocalSortedVisibleKey = (
+    u64,
+    TrackSliceO1Sig,
+    usize,
+    usize,
+    String,
+    LocalMusicSortMode,
+    LocalMusicTab,
+    Option<String>,
+);
+
 pub(in crate::app_ui) struct LocalSearchCache {
     pub(in crate::app_ui) index_sig: Option<TrackSliceO1Sig>,
     pub(in crate::app_ui) haystack: Vec<String>,
@@ -1535,6 +1703,8 @@ pub(in crate::app_ui) struct LocalSearchCache {
     pub(in crate::app_ui) cards_arc: std::sync::Arc<[MediaCardItem]>,
     pub(in crate::app_ui) groups_key: Option<(LocalMusicTab, TrackSliceO1Sig, usize, String)>,
     pub(in crate::app_ui) groups_arc: std::sync::Arc<[LocalMusicGroup]>,
+    pub(in crate::app_ui) sorted_visible_key: Option<LocalSortedVisibleKey>,
+    pub(in crate::app_ui) sorted_visible_arc: std::sync::Arc<[AgentTrackInput]>,
 }
 
 impl Default for LocalSearchCache {
@@ -1548,6 +1718,8 @@ impl Default for LocalSearchCache {
             cards_arc: std::sync::Arc::from(Vec::<MediaCardItem>::new()),
             groups_key: None,
             groups_arc: std::sync::Arc::from(Vec::<LocalMusicGroup>::new()),
+            sorted_visible_key: None,
+            sorted_visible_arc: std::sync::Arc::from(Vec::<AgentTrackInput>::new()),
         }
     }
 }

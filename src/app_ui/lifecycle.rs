@@ -371,6 +371,9 @@ impl AppUi {
             local_more_menu_open: false,
             local_more_btn_rect: RectF::default(),
             local_more_menu_rect: RectF::default(),
+            local_sort_mode: LocalMusicSortMode::Default,
+            local_batch: LocalBatchState::default(),
+            local_anim: LocalUiAnimState::default(),
             local_cover_match_running: false,
             local_folder_modal: None,
             local_lyrics_indexed_count: 0,
@@ -2501,6 +2504,7 @@ impl AppUi {
             || self.has_active_album_bg_motion()
             || self.has_active_custom_bg_animation
             || (self.route == PageRoute::Settings && self.settings_nav.is_animating())
+            || (self.route == PageRoute::LocalMusic && self.is_local_anim_active())
             || self.route == PageRoute::Visualizer
             || lyr_open_t > 0.004
             || max_trans_active;
@@ -2540,6 +2544,15 @@ impl AppUi {
                 self.local_selected_folder_key.hash(&mut rh);
                 self.local_master_scroll_y.to_bits().hash(&mut rh);
                 self.local_more_menu_open.hash(&mut rh);
+                self.local_sort_mode.hash(&mut rh);
+                self.local_batch.active.hash(&mut rh);
+                self.local_batch.selected_ids.len().hash(&mut rh);
+                self.local_batch.playlist_menu_open.hash(&mut rh);
+                self.local_anim.batch_t.to_bits().hash(&mut rh);
+                self.local_anim.tab_pill_x.to_bits().hash(&mut rh);
+                self.local_anim.tab_pill_w.to_bits().hash(&mut rh);
+                self.local_anim.sort_reveal_t.to_bits().hash(&mut rh);
+                self.local_anim.more_popover_t.to_bits().hash(&mut rh);
                 self.local_folder_modal.is_some().hash(&mut rh);
             }
             PageRoute::LibAlbums => {
@@ -2676,6 +2689,18 @@ impl AppUi {
                 self.local_selected_folder_key.hash(&mut ch);
                 self.local_master_scroll_y.to_bits().hash(&mut ch);
                 self.local_more_menu_open.hash(&mut ch);
+                self.local_sort_mode.hash(&mut ch);
+                self.local_batch.active.hash(&mut ch);
+                self.local_batch.selected_ids.len().hash(&mut ch);
+                self.local_batch.playlist_menu_open.hash(&mut ch);
+                for id in &self.local_batch.selected_ids {
+                    id.hash(&mut ch);
+                }
+                self.local_anim.batch_t.to_bits().hash(&mut ch);
+                self.local_anim.tab_pill_x.to_bits().hash(&mut ch);
+                self.local_anim.tab_pill_w.to_bits().hash(&mut ch);
+                self.local_anim.sort_reveal_t.to_bits().hash(&mut ch);
+                self.local_anim.more_popover_t.to_bits().hash(&mut ch);
                 self.local_track_file_sizes.len().hash(&mut ch);
                 self.local_track_folder_paths.len().hash(&mut ch);
                 if let Some(ref fm) = self.local_folder_modal {
@@ -4085,6 +4110,9 @@ impl AppUi {
         if self.route == PageRoute::Settings && self.settings_nav.is_animating() {
             return true;
         }
+        if self.route == PageRoute::LocalMusic && self.is_local_anim_active() {
+            return true;
+        }
         if (self.route == PageRoute::Visualizer && !self.show_lyrics_overlay)
             || self.show_lyrics_overlay
         {
@@ -4314,6 +4342,9 @@ impl AppUi {
             return true;
         }
         if self.route == PageRoute::Settings && self.settings_nav.is_animating() {
+            return true;
+        }
+        if self.route == PageRoute::LocalMusic && self.is_local_anim_active() {
             return true;
         }
         if self.route_trans < 0.998 {

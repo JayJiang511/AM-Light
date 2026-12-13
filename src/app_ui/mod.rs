@@ -93,7 +93,8 @@ use runtime_ctx::sync_backend_runtime_globals;
 pub use page_local::{
     apply_local_folder_modal_entries, build_local_folder_modal_entries,
     detect_windows_standard_music_dirs, format_local_file_size, group_local_tracks_by_album,
-    group_local_tracks_by_artist, group_local_tracks_by_folder,
+    group_local_tracks_by_artist, group_local_tracks_by_folder, natural_cmp_ci,
+    sort_local_tracks_in_place,
 };
 
 /// 3-tier visual rendering optimization profile persisted in `AppSettings::visual_render_tier`.
@@ -423,6 +424,9 @@ pub struct AppUi {
     pub local_more_menu_open: bool,
     pub local_more_btn_rect: RectF,
     pub local_more_menu_rect: RectF,
+    pub local_sort_mode: LocalMusicSortMode,
+    pub local_batch: LocalBatchState,
+    pub local_anim: LocalUiAnimState,
     pub local_cover_match_running: bool,
     pub local_folder_modal: Option<LocalFolderPickerModalState>,
     pub local_lyrics_indexed_count: usize,

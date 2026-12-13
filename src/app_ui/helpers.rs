@@ -1492,6 +1492,17 @@ pub(in crate::app_ui) fn ui_action_label(act: &UiAction) -> &'static str {
         UiAction::SelectLocalMasterGroup { .. } => "SelectLocalMasterGroup",
         UiAction::PlayLocalVisibleTracks { .. } => "PlayLocalVisibleTracks",
         UiAction::OpenLocalVisibleTrackContextMenu { .. } => "OpenLocalVisibleTrackContextMenu",
+        UiAction::CycleLocalSortColumn(_) | UiAction::SetLocalSortMode(_) => "LocalSortMode",
+        UiAction::EnterLocalBatchMode
+        | UiAction::ExitLocalBatchMode
+        | UiAction::LocalBatchToggleTrack(_)
+        | UiAction::LocalBatchToggleSelectAll
+        | UiAction::LocalBatchPlaySelected
+        | UiAction::LocalBatchQueueNextSelected
+        | UiAction::LocalBatchTogglePlaylistMenu
+        | UiAction::LocalBatchClosePlaylistMenu
+        | UiAction::LocalBatchAddToPlaylist { .. }
+        | UiAction::LocalBatchRemoveSelected => "LocalBatchAction",
         UiAction::PlayLocalMusicShuffled => "PlayLocalMusicShuffled",
         UiAction::FocusLocalFilter | UiAction::ClearLocalFilter => "LocalFilter",
         UiAction::ToggleLocalSourcesChips => "ToggleLocalSourcesChips",
