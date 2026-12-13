@@ -9659,6 +9659,11 @@ fn unit3_global_media_hotkeys_defaults_recording_and_settings_ui_proof() {
             .expect("save unit3_global_hotkeys_settings_1280x820.png");
     }
     assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+    // Also verify compatibility fallback mode badge ("兼容模式已生效") renders cleanly with zero conflicts & zero D2D errors
+    ui.global_hotkey_conflicts = [false, false, false];
+    ui.global_hotkey_fallback_active = [true, false, false];
+    ui.step_and_render_ex(&mut renderer, 0.016, false);
+    assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
     drop(renderer);
     destroy_offscreen_test_window(hwnd, com_init);
 }

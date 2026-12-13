@@ -25,30 +25,18 @@ mod studio {
 
     use std::cell::RefCell;
     use std::f64::consts::TAU;
-    use std::ffi::c_void;
     use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
 
     use windows::core::{w, PCWSTR};
     use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-    use windows::Win32::Graphics::Dwm::{
-        DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_USE_IMMERSIVE_DARK_MODE,
-        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
-    };
     use windows::Win32::Graphics::Gdi::{
         GetMonitorInfoW, InvalidateRect, MonitorFromWindow, ScreenToClient, ValidateRect,
         MONITORINFO, MONITOR_DEFAULTTONEAREST,
     };
     use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-    use windows::Win32::System::Threading::{
-        CreateWaitableTimerExW, SetWaitableTimer, WaitForSingleObject,
-        CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS,
-    };
-    use windows::Win32::UI::HiDpi::{
-        GetDpiForSystem, GetDpiForWindow, SetProcessDpiAwarenessContext,
-        DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
-    };
+    use windows::Win32::System::Threading::{SetWaitableTimer, WaitForSingleObject};
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT,
         VK_ESCAPE, VK_LEFT, VK_NUMPAD1, VK_NUMPAD4, VK_OEM_4, VK_OEM_6, VK_RIGHT, VK_SPACE,
@@ -1536,7 +1524,7 @@ mod studio {
 
     fn dpi_scale_for_hwnd(hwnd: HWND) -> f32 {
         unsafe {
-            let dpi = GetDpiForWindow(hwnd);
+            let dpi = am_light_lib::win_compat::get_dpi_for_window(hwnd);
             if dpi > 0 {
                 (dpi as f32) / 96.0
             } else {
@@ -1998,7 +1986,7 @@ mod studio {
 
             let screen_w = GetSystemMetrics(SM_CXSCREEN).max(800);
             let screen_h = GetSystemMetrics(SM_CYSCREEN).max(600);
-            let sys_dpi = GetDpiForSystem();
+            let sys_dpi = am_light_lib::win_compat::get_dpi_for_system();
             let sys_scale = if sys_dpi > 0 {
                 (sys_dpi as f32 / 96.0).max(1.0)
             } else {
@@ -2009,8 +1997,13 @@ mod studio {
             let pos_x = ((screen_w - init_w) / 2).max(12);
             let pos_y = ((screen_h - init_h) / 2).max(12);
 
+            let init_ex_style = if am_light_lib::win_compat::supports_direct_composition() {
+                WS_EX_NOREDIRECTIONBITMAP
+            } else {
+                windows::Win32::UI::WindowsAndMessaging::WINDOW_EX_STYLE(0)
+            };
             let hwnd = CreateWindowExW(
-                WS_EX_NOREDIRECTIONBITMAP,
+                init_ex_style,
                 class_name,
                 w!("AM Light Visualizer Studio"),
                 WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU | WS_VISIBLE,
@@ -2023,29 +2016,30 @@ mod studio {
                 Some(hinstance.into()),
                 None,
             )
+            .or_else(|_| {
+                CreateWindowExW(
+                    windows::Win32::UI::WindowsAndMessaging::WINDOW_EX_STYLE(0),
+                    class_name,
+                    w!("AM Light Visualizer Studio"),
+                    WS_POPUP
+                        | WS_THICKFRAME
+                        | WS_MINIMIZEBOX
+                        | WS_MAXIMIZEBOX
+                        | WS_SYSMENU
+                        | WS_VISIBLE,
+                    pos_x,
+                    pos_y,
+                    init_w,
+                    init_h,
+                    None,
+                    None,
+                    Some(hinstance.into()),
+                    None,
+                )
+            })
             .map_err(|e| format!("CreateWindowExW failed: {e}"))?;
 
-            let dark_on: i32 = 1;
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_USE_IMMERSIVE_DARK_MODE,
-                &dark_on as *const i32 as *const c_void,
-                std::mem::size_of::<i32>() as u32,
-            );
-            let corner_pref = DWMWCP_DONOTROUND.0 as u32;
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_WINDOW_CORNER_PREFERENCE,
-                &corner_pref as *const u32 as *const c_void,
-                std::mem::size_of::<u32>() as u32,
-            );
-            let border_none: u32 = DWMWA_COLOR_NONE;
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_BORDER_COLOR,
-                &border_none as *const u32 as *const c_void,
-                std::mem::size_of::<u32>() as u32,
-            );
+            am_light_lib::win_compat::apply_dwm_window_attributes_compat(hwnd, false, true);
 
             let mut rc = RECT::default();
             let _ = GetClientRect(hwnd, &mut rc);
@@ -2091,13 +2085,7 @@ mod studio {
             let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
             let _ = InvalidateRect(Some(hwnd), None, false);
 
-            let hr_timer: Option<HANDLE> = CreateWaitableTimerExW(
-                None,
-                None,
-                CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
-                TIMER_ALL_ACCESS.0,
-            )
-            .ok();
+            let hr_timer: Option<HANDLE> = am_light_lib::win_compat::create_waitable_timer_compat();
 
             let mut last_frame = Instant::now();
             let mut msg = MSG::default();
@@ -2827,7 +2815,7 @@ mod studio {
 
     pub fn entry() {
         unsafe {
-            let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            am_light_lib::win_compat::set_process_dpi_awareness_compat();
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         }
 

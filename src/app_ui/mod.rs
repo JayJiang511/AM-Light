@@ -71,6 +71,8 @@ pub const WM_APP_SYNC_FULLSCREEN_WINDOW: u32 = 0x8020;
 pub const WM_APP_SYNC_WINDOW_THEME: u32 = 0x8021;
 /// Custom Win32 message posted when toggling or editing independent system-wide global media hotkeys.
 pub const WM_APP_SYNC_GLOBAL_HOTKEYS: u32 = 0x8022;
+/// Custom Win32 message posted by the opt-in `WH_KEYBOARD_LL` fallback hook when a bound slot fires.
+pub const WM_APP_GLOBAL_HOTKEY_FALLBACK: u32 = 0x8030;
 
 static SMTC_POLL_RESET_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static WIC_DECODE_SEM: once_cell::sync::Lazy<tokio::sync::Semaphore> =
@@ -725,9 +727,10 @@ pub struct AppUi {
     pub output_device_max_scroll_y: f32,
     pub output_device_popover_open_spring: lyrics::Spring1D,
     last_devices_refreshed_at: Option<Instant>,
-    // Independent Win32 system-wide global media hotkeys (`WM_HOTKEY`) recording & conflict state
+    // Independent Win32 system-wide global media hotkeys (`WM_HOTKEY` / `WH_KEYBOARD_LL`) state
     pub recording_global_hotkey: Option<GlobalHotkeySlot>,
     pub global_hotkey_conflicts: [bool; 3],
+    pub global_hotkey_fallback_active: [bool; 3],
     // NetEase Infinite Personal FM rolling deduplication & auto-refill state
     pub netease_personal_fm_active: bool,
     pub netease_personal_fm_seen_ids: std::collections::VecDeque<String>,

@@ -78,14 +78,11 @@ impl D2DRenderer {
             let mut mf_dxgi_device_manager: Option<IMFDXGIDeviceManager> = None;
             let mut mf_dxgi_reset_token: u32 = 0;
             if d3d_video_support {
-                let mut mgr_opt: Option<IMFDXGIDeviceManager> = None;
                 let mut token: u32 = 0;
-                if MFCreateDXGIDeviceManager(&mut token, &mut mgr_opt).is_ok() {
-                    if let Some(mgr) = mgr_opt {
-                        if mgr.ResetDevice(&d3d_device, token).is_ok() {
-                            mf_dxgi_device_manager = Some(mgr);
-                            mf_dxgi_reset_token = token;
-                        }
+                if let Some(mgr) = crate::win_compat::try_create_mf_dxgi_device_manager(&mut token) {
+                    if mgr.ResetDevice(&d3d_device, token).is_ok() {
+                        mf_dxgi_device_manager = Some(mgr);
+                        mf_dxgi_reset_token = token;
                     }
                 }
             }
@@ -142,7 +139,7 @@ impl D2DRenderer {
                 Flags: 0,
             };
 
-            if let Ok(dc_dev) = DCompositionCreateDevice::<_, IDCompositionDevice>(&dxgi_device) {
+            if let Some(dc_dev) = crate::win_compat::try_create_dcomp_device(&dxgi_device) {
                 if let (Ok(sc), Ok(tgt), Ok(vis)) = (
                     dxgi_factory.CreateSwapChainForComposition(&d3d_device, &desc_comp, None),
                     dc_dev.CreateTargetForHwnd(hwnd, true),
@@ -165,14 +162,46 @@ impl D2DRenderer {
                 sc
             } else {
                 swap_buffer_count = 3;
-                let desc_hwnd = DXGI_SWAP_CHAIN_DESC1 {
+                let desc_hwnd_flip = DXGI_SWAP_CHAIN_DESC1 {
                     BufferCount: 3,
                     AlphaMode: DXGI_ALPHA_MODE_IGNORE,
                     ..desc_comp
                 };
-                dxgi_factory
-                    .CreateSwapChainForHwnd(&d3d_device, hwnd, &desc_hwnd, None, None)
-                    .map_err(|e| format!("CreateSwapChainForHwnd 失败: {e}"))?
+                match dxgi_factory.CreateSwapChainForHwnd(
+                    &d3d_device,
+                    hwnd,
+                    &desc_hwnd_flip,
+                    None,
+                    None,
+                ) {
+                    Ok(sc) => sc,
+                    Err(_) => {
+                        // Legacy Win7 / WDDM 1.1 fallback when FLIP_SEQUENTIAL is unsupported.
+                        swap_buffer_count = 2;
+                        let desc_hwnd_seq = DXGI_SWAP_CHAIN_DESC1 {
+                            BufferCount: 2,
+                            SwapEffect: DXGI_SWAP_EFFECT_SEQUENTIAL,
+                            AlphaMode: DXGI_ALPHA_MODE_UNSPECIFIED,
+                            ..desc_comp
+                        };
+                        dxgi_factory
+                            .CreateSwapChainForHwnd(&d3d_device, hwnd, &desc_hwnd_seq, None, None)
+                            .or_else(|_| {
+                                let desc_hwnd_discard = DXGI_SWAP_CHAIN_DESC1 {
+                                    SwapEffect: DXGI_SWAP_EFFECT_DISCARD,
+                                    ..desc_hwnd_seq
+                                };
+                                dxgi_factory.CreateSwapChainForHwnd(
+                                    &d3d_device,
+                                    hwnd,
+                                    &desc_hwnd_discard,
+                                    None,
+                                    None,
+                                )
+                            })
+                            .map_err(|e| format!("CreateSwapChainForHwnd 失败: {e}"))?
+                    }
+                }
             };
 
             let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)

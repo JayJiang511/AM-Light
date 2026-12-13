@@ -2400,6 +2400,8 @@ impl AppUi {
                         let row_r = RectF::new(cx, ry, cw, 44.0);
                         let is_recording = self.recording_global_hotkey == Some(slot);
                         let has_conflict = self.global_hotkey_conflicts[slot.index()];
+                        let is_compat_fallback =
+                            !has_conflict && self.global_hotkey_fallback_active[slot.index()];
                         let binding = self.settings.global_hotkey_for(slot);
 
                         r.draw_text(
@@ -2413,10 +2415,13 @@ impl AppUi {
                             false,
                         );
 
+                        let pill_w = 172.0f32.min((cw - 210.0).max(118.0));
+                        let pill_r = RectF::new(cx + cw - 18.0 - pill_w, ry + 7.0, pill_w, 30.0);
+
                         if has_conflict && !is_recording {
                             r.draw_text(
                                 "已被占用",
-                                RectF::new(cx + cw - 270.0, ry, 72.0, 44.0),
+                                RectF::new(pill_r.x - 80.0, ry, 72.0, 44.0),
                                 11.4,
                                 500,
                                 Theme::signal_amber(),
@@ -2424,10 +2429,19 @@ impl AppUi {
                                 true,
                                 false,
                             );
+                        } else if is_compat_fallback && !is_recording {
+                            let badge_w = 112.0f32.min((pill_r.x - (cx + 150.0) - 8.0).max(72.0));
+                            r.draw_text(
+                                "兼容模式已生效",
+                                RectF::new(pill_r.x - 8.0 - badge_w, ry, badge_w, 44.0),
+                                11.4,
+                                500,
+                                Theme::signal_green(),
+                                TextAlign::Right,
+                                true,
+                                false,
+                            );
                         }
-
-                        let pill_w = 172.0f32.min((cw - 210.0).max(118.0));
-                        let pill_r = RectF::new(cx + cw - 18.0 - pill_w, ry + 7.0, pill_w, 30.0);
                         let pill_hov = self.mouse_pos.1 >= self.settings_top_guard_y()
                             && pill_r.contains(self.mouse_pos.0, self.mouse_pos.1);
                         let (pill_bg, pill_border, pill_fg) = if is_recording {
@@ -2499,8 +2513,12 @@ impl AppUi {
 
                     Self::draw_ipad_divider(r, cx, cw, ry);
                     let any_conflict = self.global_hotkey_conflicts.iter().any(|&c| c);
+                    let any_compat = !any_conflict
+                        && self.global_hotkey_fallback_active.iter().any(|&c| c);
                     let hint_txt = if any_conflict {
                         "部分快捷键被其他程序占用，请点击按键框更换组合键"
+                    } else if any_compat {
+                        "兼容模式已生效：部分快捷键已自动通过兼容模式接管"
                     } else {
                         "点击按键框自定义，Esc 取消，Backspace 清除单个键位"
                     };
@@ -2511,6 +2529,8 @@ impl AppUi {
                         400,
                         if any_conflict {
                             Theme::signal_amber()
+                        } else if any_compat {
+                            Theme::signal_green()
                         } else {
                             Theme::text_muted()
                         },

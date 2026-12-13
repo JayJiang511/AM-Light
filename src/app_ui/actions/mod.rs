@@ -2023,6 +2023,7 @@ impl AppUi {
                 if !self.settings.global_hotkeys_enabled {
                     self.recording_global_hotkey = None;
                     self.global_hotkey_conflicts = [false; 3];
+                    self.global_hotkey_fallback_active = [false; 3];
                 }
                 if self.wake_hwnd != 0 {
                     self.save_settings();
@@ -2041,6 +2042,8 @@ impl AppUi {
             }
             UiAction::ResetGlobalHotkeys => {
                 self.recording_global_hotkey = None;
+                self.global_hotkey_conflicts = [false; 3];
+                self.global_hotkey_fallback_active = [false; 3];
                 self.settings.global_hotkey_play_pause = GlobalHotkeyBinding::default_play_pause();
                 self.settings.global_hotkey_next = GlobalHotkeyBinding::default_next_track();
                 self.settings.global_hotkey_prev = GlobalHotkeyBinding::default_prev_track();

@@ -1311,6 +1311,18 @@ static EXACT_TABLE: Lazy<HashMap<&'static str, [&'static str; 4]>> = Lazy::new(|
         ("请按下快捷键…", ["請按下快捷鍵…", "Press shortcut…", "ショートカットを入力…", "단축키를 누르세요…"]),
         ("未设置", ["未設定", "Not Set", "未設定", "설정 안 됨"]),
         ("已被占用", ["已被佔用", "In Use", "使用中", "충돌"]),
+        ("兼容模式已生效", [
+            "相容模式已生效",
+            "Compat Mode Active",
+            "互換モード有効",
+            "호환 모드 활성화됨"
+        ]),
+        ("兼容模式已生效：部分快捷键已自动通过兼容模式接管", [
+            "相容模式已生效：部分快捷鍵已自動透過相容模式接管",
+            "Compat mode active: occupied hotkeys are handled via fallback hook",
+            "互換モード有効：一部のショートカットを互換フックで引き継ぎました",
+            "호환 모드 활성화됨: 일부 단축키를 호환 훅으로 자동 인계했습니다"
+        ]),
         ("点击按键框自定义，Esc 取消，Backspace 清除单个键位", [
             "點擊按鍵框自訂，Esc 取消，Backspace 清除單個鍵位",
             "Click a box to bind, Esc to cancel, Backspace to clear",
@@ -6235,6 +6247,8 @@ mod tests {
             "请按下快捷键…",
             "未设置",
             "已被占用",
+            "兼容模式已生效",
+            "兼容模式已生效：部分快捷键已自动通过兼容模式接管",
             "点击按键框自定义，Esc 取消，Backspace 清除单个键位",
             "部分快捷键被其他程序占用，请点击按键框更换组合键",
             "已恢复默认全局媒体快捷键",

@@ -1460,6 +1460,7 @@ impl AppUi {
             self.settings
                 .set_global_hotkey_for(slot, GlobalHotkeyBinding::unbound());
             self.global_hotkey_conflicts[slot.index()] = false;
+            self.global_hotkey_fallback_active[slot.index()] = false;
             self.recording_global_hotkey = None;
             if self.wake_hwnd != 0 {
                 self.save_settings();
@@ -1484,6 +1485,7 @@ impl AppUi {
                 self.settings
                     .set_global_hotkey_for(other, GlobalHotkeyBinding::unbound());
                 self.global_hotkey_conflicts[other.index()] = false;
+                self.global_hotkey_fallback_active[other.index()] = false;
             }
         }
         self.settings.set_global_hotkey_for(slot, binding);

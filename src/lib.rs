@@ -61,6 +61,7 @@ pub mod viz_support;
 pub mod viz_wmp;
 #[cfg(feature = "full-app")]
 pub mod watchdog;
+pub mod win_compat;
 pub mod window_transition;
 
 #[cfg(all(feature = "full-app", target_os = "windows"))]
@@ -170,32 +171,9 @@ impl EcoQosGuard {
 
 #[cfg(target_os = "windows")]
 fn apply_process_power_throttling(state: EcoQosState) {
-    use std::ffi::c_void;
-    use windows::Win32::System::Threading::{
-        GetCurrentProcess, ProcessPowerThrottling, SetProcessInformation,
-        PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
-        PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, PROCESS_POWER_THROTTLING_STATE,
-    };
-    let mask =
-        PROCESS_POWER_THROTTLING_EXECUTION_SPEED | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION;
-    let info = match state {
-        EcoQosState::HighResponsiveness => PROCESS_POWER_THROTTLING_STATE {
-            Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
-            ControlMask: mask,
-            StateMask: 0,
-        },
-        EcoQosState::OsDefault => PROCESS_POWER_THROTTLING_STATE {
-            Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
-            ControlMask: 0,
-            StateMask: 0,
-        },
-    };
     unsafe {
-        let _ = SetProcessInformation(
-            GetCurrentProcess(),
-            ProcessPowerThrottling,
-            &info as *const PROCESS_POWER_THROTTLING_STATE as *const c_void,
-            std::mem::size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
+        let _ = crate::win_compat::set_process_power_throttling_compat(
+            state == EcoQosState::HighResponsiveness,
         );
     }
 }
@@ -634,15 +612,21 @@ mod win_app {
     use crate::am_agent;
     use crate::app_ui::{
         AppThemeMode, AppUi, CloseWindowAction, GlobalHotkeyBinding, GlobalHotkeySlot, PageRoute,
-        UiAction, WM_APP_SYNC_FULLSCREEN_WINDOW, WM_APP_SYNC_GLOBAL_HOTKEYS,
-        WM_APP_SYNC_MINIMAL_WINDOW, WM_APP_SYNC_WINDOW_THEME, WM_APP_TRAY_FORCE_EXIT,
-        WM_APP_TRAY_HIDE_WINDOW, WM_APP_TRAY_RESTORE_WINDOW, WM_APP_TRAY_UPDATE_TOOLTIP,
+        UiAction, WM_APP_GLOBAL_HOTKEY_FALLBACK, WM_APP_SYNC_FULLSCREEN_WINDOW,
+        WM_APP_SYNC_GLOBAL_HOTKEYS, WM_APP_SYNC_MINIMAL_WINDOW, WM_APP_SYNC_WINDOW_THEME,
+        WM_APP_TRAY_FORCE_EXIT, WM_APP_TRAY_HIDE_WINDOW, WM_APP_TRAY_RESTORE_WINDOW,
+        WM_APP_TRAY_UPDATE_TOOLTIP,
     };
     use crate::theme::Theme;
     use crate::audio_viz::{self, WM_APP_AUDIO_WAKE};
     use crate::binaural_dsp;
     use crate::d2d_renderer::D2DRenderer;
     use crate::watchdog::{self, UiStage};
+    use crate::win_compat::{
+        self, HotkeyRepeatDebouncer, HotkeySlotSpec, HotkeySlotStatus, LoadedTrayIcon,
+        LowLevelHotkeyFallback, TrayActiveProfile, TrayCallbackEvent, TrayContextMenuGuard,
+        TrayProtocolMode, TrayRetryScheduler, TrayStructMode,
+    };
 
     use std::cell::RefCell;
     use std::ffi::c_void;
@@ -650,10 +634,6 @@ mod win_app {
 
     use windows::core::{PCWSTR, w};
     use windows::Win32::Foundation::{GetLastError, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-    use windows::Win32::Graphics::Dwm::{
-        DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_USE_IMMERSIVE_DARK_MODE,
-        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
-    };
     use windows::Win32::Graphics::Gdi::{
         EnumDisplaySettingsW, GetMonitorInfoW, InvalidateRect, MonitorFromWindow, ScreenToClient,
         ValidateRect, DEVMODEW, ENUM_CURRENT_SETTINGS, MONITORINFO, MONITORINFOEXW,
@@ -661,49 +641,39 @@ mod win_app {
     };
     use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-    use windows::Win32::System::Threading::{
-        CreateWaitableTimerExW, SetWaitableTimer, WaitForSingleObject,
-        CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS,
-    };
-    use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow};
+    use windows::Win32::System::Threading::{SetWaitableTimer, WaitForSingleObject};
     use windows::Win32::UI::Input::Ime::{
         ImmGetContext, ImmReleaseContext, ImmSetCompositionWindow, CFS_POINT, COMPOSITIONFORM,
     };
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         GetKeyState, RegisterHotKey, ReleaseCapture, SetCapture, TrackMouseEvent, UnregisterHotKey,
-        HOT_KEY_MODIFIERS, MOD_NOREPEAT, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT, VK_CONTROL,
-        VK_ESCAPE, VK_LWIN, VK_MENU, VK_OEM_COMMA, VK_RETURN, VK_RWIN, VK_SHIFT,
-    };
-    use windows::Win32::UI::Shell::{
-        Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIIF_NOSOUND,
-        NIM_ADD, NIM_DELETE, NIM_MODIFY, NIN_BALLOONUSERCLICK, NOTIFYICONDATAW,
+        HOT_KEY_MODIFIERS, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT, VK_CONTROL, VK_ESCAPE,
+        VK_LWIN, VK_MENU, VK_OEM_COMMA, VK_RETURN, VK_RWIN, VK_SHIFT,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        AppendMenuW, ChangeWindowMessageFilterEx, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
-        DestroyMenu, DestroyWindow, DispatchMessageW, GetClientRect, GetCursorPos,
-        GetForegroundWindow, GetMessageW, GetSystemMetrics, GetWindowLongPtrW, GetWindowPlacement,
-        GetWindowRect, IsIconic, IsWindowVisible, IsZoomed, KillTimer, LoadCursorW, LoadIconW,
-        LoadImageW, MsgWaitForMultipleObjectsEx, PeekMessageW, PostMessageW, PostQuitMessage,
-        RegisterClassExW, RegisterWindowMessageW, SetCursor, SetForegroundWindow, SetTimer,
-        SetWindowLongPtrW, SetWindowPos, ShowWindow, TrackPopupMenu, TranslateMessage, GWL_EXSTYLE,
-        GWL_STYLE, HICON, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT,
-        HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_TOP, IDC_ARROW, IDC_HAND, IDC_IBEAM,
-        IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTCOLOR, LR_SHARED, MF_SEPARATOR, MF_STRING,
-        MINMAXINFO, MSG, MSGFLT_ALLOW, MWMO_INPUTAVAILABLE, NCCALCSIZE_PARAMS, PM_REMOVE, QS_INPUT,
-        QS_POSTMESSAGE, SIZE_MINIMIZED, SM_CXSCREEN, SM_CXSMICON, SM_CYSCREEN, SM_CYSMICON,
+        AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
+        DispatchMessageW, GetClientRect, GetCursorPos, GetForegroundWindow, GetMessageW,
+        GetSystemMetrics, GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, IsIconic,
+        IsWindowVisible, IsZoomed, KillTimer, LoadCursorW, LoadIconW,
+        MsgWaitForMultipleObjectsEx, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassExW,
+        RegisterWindowMessageW, SetCursor, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
+        SetWindowPos, ShowWindow, TrackPopupMenu, TranslateMessage, GWL_EXSTYLE, GWL_STYLE, HICON,
+        HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP,
+        HTTOPLEFT, HTTOPRIGHT, HWND_TOP, IDC_ARROW, IDC_HAND, IDC_IBEAM, IDI_APPLICATION,
+        MF_SEPARATOR, MF_STRING, MINMAXINFO, MSG, MWMO_INPUTAVAILABLE, NCCALCSIZE_PARAMS,
+        PM_REMOVE, QS_INPUT, QS_POSTMESSAGE, SIZE_MINIMIZED, SM_CXSCREEN, SM_CYSCREEN,
         SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
         SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, TPM_BOTTOMALIGN,
-        TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WINDOWPLACEMENT, WM_ACTIVATE,
-        WM_APP, WM_CANCELMODE, WM_CHAR, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_DISPLAYCHANGE,
-        WM_DPICHANGED, WM_ENTERMENULOOP, WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITMENULOOP,
-        WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_HOTKEY, WM_IME_STARTCOMPOSITION, WM_KEYDOWN,
-        WM_LBUTTONDBLCLK,
-        WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCHITTEST,
-        WM_NCLBUTTONDBLCLK, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_NULL, WM_PAINT, WM_RBUTTONUP,
+        TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WINDOWPLACEMENT,
+        WINDOW_EX_STYLE, WM_ACTIVATE, WM_APP, WM_CANCELMODE, WM_CHAR, WM_CLOSE, WM_DESTROY,
+        WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENTERMENULOOP, WM_ENTERSIZEMOVE, WM_ERASEBKGND,
+        WM_EXITMENULOOP, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_HOTKEY, WM_IME_STARTCOMPOSITION,
+        WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE,
+        WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_NULL, WM_PAINT,
         WM_SETCURSOR, WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_SIZE, WM_SIZING, WM_SYSCHAR,
-        WM_SYSCOMMAND, WM_SYSKEYDOWN,
-        WM_TIMER, WM_WINDOWPOSCHANGED, WM_XBUTTONUP, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP,
-        WS_MAXIMIZE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+        WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_TIMER, WM_WINDOWPOSCHANGED, WM_XBUTTONUP, WNDCLASSEXW,
+        WS_EX_NOREDIRECTIONBITMAP, WS_MAXIMIZE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP,
+        WS_SYSMENU, WS_THICKFRAME,
     };
     const WM_MOUSELEAVE_MSG: u32 = 0x02A3;
     const WM_TRAYICON: u32 = WM_APP + 42;
@@ -717,6 +687,7 @@ mod win_app {
     const SIZEMOVE_TIMER_ID: usize = 0xA117;
     const MARQUEE_WAKE_TIMER_ID: usize = 0xA118;
     const TRAY_TOOLTIP_FLUSH_TIMER_ID: usize = 0xA119;
+    const TRAY_REGISTER_RETRY_TIMER_ID: usize = 0xA11A;
 
     struct WindowContext {
         renderer: D2DRenderer,
@@ -743,11 +714,17 @@ mod win_app {
         /// Set true when exiting via Tray menu "退出 AM Light" or confirmed close exit.
         force_exit: bool,
         tray_added: bool,
-        tray_icon: HICON,
+        tray_profile: TrayActiveProfile,
+        tray_icon: LoadedTrayIcon,
+        tray_retry: TrayRetryScheduler,
+        tray_menu_guard: TrayContextMenuGuard,
         taskbar_created_msg: u32,
         tray_tooltip_gate: crate::TrayTooltipGate,
         tray_tooltip_timer_armed: bool,
         tray_hint_shown: bool,
+        hotkey_statuses: [HotkeySlotStatus; 3],
+        hotkey_debouncer: HotkeyRepeatDebouncer,
+        hotkey_ll_fallback: LowLevelHotkeyFallback,
     }
 
     thread_local! {
@@ -770,13 +747,7 @@ mod win_app {
     }
 
     unsafe fn apply_dwm_window_theme(hwnd: HWND, is_light: bool) {
-        let dark_on: i32 = if is_light { 0 } else { 1 };
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_USE_IMMERSIVE_DARK_MODE,
-            &dark_on as *const i32 as *const c_void,
-            std::mem::size_of::<i32>() as u32,
-        );
+        win_compat::apply_dwm_window_attributes_compat(hwnd, is_light, false);
     }
 
     unsafe fn unregister_all_global_hotkeys(hwnd: HWND) {
@@ -785,53 +756,127 @@ mod win_app {
         }
     }
 
-    /// Synchronizes Win32 system-wide `RegisterHotKey` registrations with `AppSettings`.
-    /// Borrows `WIN_CTX` briefly to snapshot config, drops the borrow before Win32 calls,
-    /// then stores any registration conflicts back into `AppUi`.
+    /// Synchronizes Win32 system-wide `RegisterHotKey` registrations with `AppSettings`,
+    /// applying the full Win7/Win10/Win11 compatibility ladder:
+    /// 1. `RegisterHotKey` with `MOD_NOREPEAT`
+    /// 2. Retry `RegisterHotKey` without `MOD_NOREPEAT` (software repeat debounce >= 220ms)
+    /// 3. Opt-in-on-fallback `WH_KEYBOARD_LL` thread ONLY for bound slots that failed native registration
+    /// 4. Mark `conflict = true` ONLY when both native and LL fallback fail.
     unsafe fn sync_global_hotkeys_for_hwnd(hwnd: HWND) {
-        let snapshot: Option<(bool, bool, [GlobalHotkeyBinding; 3])> = WIN_CTX.with(|cell| {
-            cell.try_borrow().ok().and_then(|b| {
-                b.as_ref().map(|ctx| {
-                    (
-                        ctx.ui.settings.global_hotkeys_enabled,
-                        ctx.ui.recording_global_hotkey.is_some(),
-                        ctx.ui.settings.all_global_hotkeys(),
-                    )
-                })
-            })
-        });
-        let Some((enabled, recording_active, bindings)) = snapshot else {
-            return;
-        };
-
-        unregister_all_global_hotkeys(hwnd);
-        let mut conflicts = [false; 3];
-        if enabled && !recording_active {
-            for slot in GlobalHotkeySlot::ALL {
-                let b = bindings[slot.index()];
-                if !b.is_bound() {
-                    continue;
-                }
-                let mods = HOT_KEY_MODIFIERS(b.modifiers | MOD_NOREPEAT.0);
-                if let Err(err) = RegisterHotKey(Some(hwnd), slot.win32_id(), mods, b.vk as u32) {
-                    conflicts[slot.index()] = true;
-                    crate::logger::warn(
-                        "hotkey",
-                        &format!(
-                            "RegisterHotKey failed for {:?} ({}): {err}",
-                            slot,
-                            b.display_label()
-                        ),
-                    );
-                }
-            }
-        }
-
+        let mut snapshot: Option<(bool, bool, [GlobalHotkeyBinding; 3], LowLevelHotkeyFallback)> =
+            None;
         WIN_CTX.with(|cell| {
             if let Ok(mut borrow) = cell.try_borrow_mut() {
                 if let Some(ctx) = borrow.as_mut() {
-                    if ctx.ui.global_hotkey_conflicts != conflicts {
+                    let ll = std::mem::take(&mut ctx.hotkey_ll_fallback);
+                    snapshot = Some((
+                        ctx.ui.settings.global_hotkeys_enabled,
+                        ctx.ui.recording_global_hotkey.is_some(),
+                        ctx.ui.settings.all_global_hotkeys(),
+                        ll,
+                    ));
+                }
+            }
+        });
+        let Some((enabled, recording_active, bindings, mut ll_fallback)) = snapshot else {
+            return;
+        };
+
+        let specs = [
+            HotkeySlotSpec::new(
+                GlobalHotkeySlot::PlayPause.win32_id(),
+                bindings[0].modifiers,
+                bindings[0].vk,
+            ),
+            HotkeySlotSpec::new(
+                GlobalHotkeySlot::NextTrack.win32_id(),
+                bindings[1].modifiers,
+                bindings[1].vk,
+            ),
+            HotkeySlotSpec::new(
+                GlobalHotkeySlot::PrevTrack.win32_id(),
+                bindings[2].modifiers,
+                bindings[2].vk,
+            ),
+        ];
+
+        let outcome = win_compat::sync_hotkeys_with_fallback(
+            enabled,
+            recording_active,
+            specs,
+            || unregister_all_global_hotkeys(hwnd),
+            |spec, mods, vk| {
+                if RegisterHotKey(Some(hwnd), spec.win32_id, HOT_KEY_MODIFIERS(mods), vk as u32)
+                    .is_ok()
+                {
+                    Ok(())
+                } else {
+                    let gle = GetLastError().0;
+                    Err(if gle != 0 { gle } else { 1 })
+                }
+            },
+            |ll_targets| {
+                let res = ll_fallback.sync(hwnd, WM_APP_GLOBAL_HOTKEY_FALLBACK, ll_targets);
+                if let Err(gle) = res {
+                    crate::logger::warn(
+                        "hotkey",
+                        &format!("WH_KEYBOARD_LL fallback hook install failed (gle=0x{gle:08X})"),
+                    );
+                }
+                res
+            },
+        );
+
+        for slot in GlobalHotkeySlot::ALL {
+            let idx = slot.index();
+            match outcome.statuses[idx] {
+                HotkeySlotStatus::NativeLegacyDebounced => {
+                    crate::logger::info(
+                        "hotkey",
+                        &format!(
+                            "RegisterHotKey fell back to legacy mode without MOD_NOREPEAT for {:?} ({})",
+                            slot,
+                            bindings[idx].display_label()
+                        ),
+                    );
+                }
+                HotkeySlotStatus::LowLevelHookFallback => {
+                    crate::logger::info(
+                        "hotkey",
+                        &format!(
+                            "RegisterHotKey occupied/rejected for {:?} ({}); WH_KEYBOARD_LL compatibility mode active",
+                            slot,
+                            bindings[idx].display_label()
+                        ),
+                    );
+                }
+                HotkeySlotStatus::Conflict => {
+                    crate::logger::warn(
+                        "hotkey",
+                        &format!(
+                            "Both RegisterHotKey and WH_KEYBOARD_LL fallback failed for {:?} ({})",
+                            slot,
+                            bindings[idx].display_label()
+                        ),
+                    );
+                }
+                HotkeySlotStatus::Inactive | HotkeySlotStatus::NativeNoRepeat => {}
+            }
+        }
+
+        let conflicts = outcome.conflicts();
+        let fallbacks = outcome.fallback_active();
+        WIN_CTX.with(|cell| {
+            if let Ok(mut borrow) = cell.try_borrow_mut() {
+                if let Some(ctx) = borrow.as_mut() {
+                    ctx.hotkey_ll_fallback = ll_fallback;
+                    ctx.hotkey_statuses = outcome.statuses;
+                    ctx.hotkey_debouncer.reset();
+                    if ctx.ui.global_hotkey_conflicts != conflicts
+                        || ctx.ui.global_hotkey_fallback_active != fallbacks
+                    {
                         ctx.ui.global_hotkey_conflicts = conflicts;
+                        ctx.ui.global_hotkey_fallback_active = fallbacks;
                         ctx.dirty = true;
                     }
                 }
@@ -852,145 +897,191 @@ mod win_app {
         s.eq_ignore_ascii_case("ImmersiveColorSet")
     }
 
-    unsafe fn add_tray_icon(hwnd: HWND, hicon: HICON, tooltip: &str) -> bool {
-        let nid = NOTIFYICONDATAW {
-            cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
-            hWnd: hwnd,
-            uID: TRAY_ICON_UID,
-            uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
-            uCallbackMessage: WM_TRAYICON,
-            hIcon: hicon,
-            szTip: crate::encode_tray_tip_utf16(tooltip),
-            ..Default::default()
-        };
-        let ok = Shell_NotifyIconW(NIM_ADD, &nid).as_bool();
-        if ok {
-            crate::logger::info(
-                "tray",
-                &format!(
-                    "NIM_ADD succeeded (hicon_valid={}, uid={})",
-                    !hicon.is_invalid(),
-                    TRAY_ICON_UID
-                ),
-            );
-        } else {
-            let err = GetLastError().0;
-            crate::logger::warn(
-                "tray",
-                &format!(
-                    "NIM_ADD failed (hicon_valid={}, uid={}, gle=0x{:08X})",
-                    !hicon.is_invalid(),
-                    TRAY_ICON_UID,
-                    err
-                ),
-            );
+    unsafe fn add_tray_icon(
+        hwnd: HWND,
+        hicon: HICON,
+        tooltip: &str,
+    ) -> Option<TrayActiveProfile> {
+        match win_compat::add_tray_icon_compat(hwnd, TRAY_ICON_UID, WM_TRAYICON, hicon, tooltip) {
+            Ok(profile) => {
+                crate::logger::info(
+                    "tray",
+                    &format!(
+                        "NIM_ADD succeeded (hicon_valid={}, uid={}, struct={:?}, proto={:?})",
+                        !hicon.is_invalid(),
+                        TRAY_ICON_UID,
+                        profile.struct_mode,
+                        profile.protocol
+                    ),
+                );
+                Some(profile)
+            }
+            Err(err) => {
+                crate::logger::warn(
+                    "tray",
+                    &format!(
+                        "NIM_ADD failed across standard+V3 (hicon_valid={}, uid={}, std_gle=0x{:08X}, v3_gle=0x{:08X})",
+                        !hicon.is_invalid(),
+                        TRAY_ICON_UID,
+                        err.standard_gle,
+                        err.legacy_v3_gle
+                    ),
+                );
+                None
+            }
         }
-        ok
     }
 
-    unsafe fn refresh_tray_icon(hwnd: HWND, hicon: HICON, tooltip: &str) -> bool {
-        let nid = NOTIFYICONDATAW {
-            cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
-            hWnd: hwnd,
-            uID: TRAY_ICON_UID,
-            uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
-            uCallbackMessage: WM_TRAYICON,
-            hIcon: hicon,
-            szTip: crate::encode_tray_tip_utf16(tooltip),
-            ..Default::default()
-        };
-        let ok = Shell_NotifyIconW(NIM_MODIFY, &nid).as_bool();
-        if !ok {
-            let err = GetLastError().0;
-            crate::logger::warn(
-                "tray",
-                &format!(
-                    "NIM_MODIFY refresh failed (hicon_valid={}, uid={}, gle=0x{:08X})",
-                    !hicon.is_invalid(),
-                    TRAY_ICON_UID,
-                    err
-                ),
-            );
+    unsafe fn refresh_tray_icon(
+        hwnd: HWND,
+        hicon: HICON,
+        tooltip: &str,
+        mode: TrayStructMode,
+    ) -> bool {
+        match win_compat::refresh_tray_icon_compat(
+            hwnd,
+            TRAY_ICON_UID,
+            WM_TRAYICON,
+            hicon,
+            tooltip,
+            mode,
+        ) {
+            Ok(()) => true,
+            Err(err) => {
+                crate::logger::warn(
+                    "tray",
+                    &format!(
+                        "NIM_MODIFY refresh failed (hicon_valid={}, uid={}, struct={:?}, gle=0x{:08X})",
+                        !hicon.is_invalid(),
+                        TRAY_ICON_UID,
+                        mode,
+                        err
+                    ),
+                );
+                false
+            }
         }
-        ok
     }
 
     unsafe fn ensure_tray_icon_registered(
         hwnd: HWND,
-        primary_icon: HICON,
+        primary_icon: LoadedTrayIcon,
         tooltip: &str,
-    ) -> (crate::TrayRegistrationOutcome, HICON) {
-        let mut fallback_icon = HICON::default();
+        current_profile: TrayActiveProfile,
+    ) -> (crate::TrayRegistrationOutcome, LoadedTrayIcon, TrayActiveProfile) {
+        let mut fallback_icon = LoadedTrayIcon::invalid();
+        let active_profile = std::cell::Cell::new(current_profile);
         let outcome = crate::recover_tray_icon_registration(
-            || refresh_tray_icon(hwnd, primary_icon, tooltip),
-            || remove_tray_icon(hwnd),
-            || add_tray_icon(hwnd, primary_icon, tooltip),
             || {
-                fallback_icon = LoadIconW(None, IDI_APPLICATION)
-                    .ok()
-                    .filter(|h| !h.is_invalid())
-                    .unwrap_or_default();
-                !fallback_icon.is_invalid() && add_tray_icon(hwnd, fallback_icon, tooltip)
+                refresh_tray_icon(
+                    hwnd,
+                    primary_icon.handle,
+                    tooltip,
+                    active_profile.get().struct_mode,
+                )
+            },
+            || remove_tray_icon(hwnd, active_profile.get().struct_mode),
+            || {
+                if let Some(p) = add_tray_icon(hwnd, primary_icon.handle, tooltip) {
+                    active_profile.set(p);
+                    true
+                } else {
+                    false
+                }
+            },
+            || {
+                fallback_icon = win_compat::load_system_fallback_icon();
+                if fallback_icon.is_valid() {
+                    if let Some(p) = add_tray_icon(hwnd, fallback_icon.handle, tooltip) {
+                        active_profile.set(p);
+                        return true;
+                    }
+                }
+                false
             },
             || {
                 std::thread::sleep(Duration::from_millis(40));
             },
         );
         let active_icon = if outcome == crate::TrayRegistrationOutcome::ReaddedFallbackIcon
-            && !fallback_icon.is_invalid()
+            && fallback_icon.is_valid()
         {
             fallback_icon
         } else {
             primary_icon
         };
-        (outcome, active_icon)
+        (outcome, active_icon, active_profile.get())
     }
 
-    unsafe fn update_tray_tooltip(hwnd: HWND, tooltip: &str) -> bool {
-        let nid = NOTIFYICONDATAW {
-            cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
-            hWnd: hwnd,
-            uID: TRAY_ICON_UID,
-            uFlags: NIF_TIP,
-            szTip: crate::encode_tray_tip_utf16(tooltip),
-            ..Default::default()
-        };
-        Shell_NotifyIconW(NIM_MODIFY, &nid).as_bool()
+    unsafe fn update_tray_tooltip(hwnd: HWND, tooltip: &str, mode: TrayStructMode) -> bool {
+        match win_compat::update_tray_tooltip_compat(hwnd, TRAY_ICON_UID, tooltip, mode) {
+            Ok(()) => true,
+            Err(gle) => {
+                crate::logger::warn(
+                    "tray",
+                    &format!(
+                        "NIM_MODIFY tooltip failed (struct={:?}, gle=0x{:08X})",
+                        mode, gle
+                    ),
+                );
+                false
+            }
+        }
     }
 
-    unsafe fn show_tray_minimized_balloon(hwnd: HWND) -> bool {
+    unsafe fn show_tray_minimized_balloon(hwnd: HWND, mode: TrayStructMode) -> bool {
         let title = crate::i18n::translate_ui_text("AM Light 已最小化到系统托盘");
         let body = crate::i18n::translate_ui_text(
             "点击右下角托盘图标（如未直接显示可在 ^ 折叠区查看）可随时恢复主窗口",
         );
-        let nid = NOTIFYICONDATAW {
-            cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
-            hWnd: hwnd,
-            uID: TRAY_ICON_UID,
-            uFlags: NIF_INFO,
-            szInfo: crate::encode_tray_info_body_utf16(&body),
-            szInfoTitle: crate::encode_tray_info_title_utf16(&title),
-            dwInfoFlags: NIIF_INFO | NIIF_NOSOUND,
-            ..Default::default()
-        };
-        Shell_NotifyIconW(NIM_MODIFY, &nid).as_bool()
+        win_compat::show_tray_balloon_compat(hwnd, TRAY_ICON_UID, &title, &body, mode)
     }
 
-    unsafe fn remove_tray_icon(hwnd: HWND) {
-        let nid = NOTIFYICONDATAW {
-            cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
-            hWnd: hwnd,
-            uID: TRAY_ICON_UID,
-            ..Default::default()
-        };
-        let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
+    unsafe fn remove_tray_icon(hwnd: HWND, mode: TrayStructMode) {
+        win_compat::remove_tray_icon_compat(hwnd, TRAY_ICON_UID, mode);
+    }
+
+    unsafe fn schedule_tray_register_retry(hwnd: HWND) {
+        let mut next_delay: Option<(u32, usize)> = None;
+        WIN_CTX.with(|cell| {
+            if let Ok(mut borrow) = cell.try_borrow_mut() {
+                if let Some(ctx) = borrow.as_mut() {
+                    if !ctx.tray_added && !ctx.tray_retry.is_timer_armed() {
+                        if let Some(delay) = ctx.tray_retry.schedule_next() {
+                            next_delay = Some((delay, ctx.tray_retry.attempts_scheduled()));
+                        }
+                    }
+                }
+            }
+        });
+        if let Some((delay_ms, attempt)) = next_delay {
+            if SetTimer(Some(hwnd), TRAY_REGISTER_RETRY_TIMER_ID, delay_ms, None) == 0 {
+                let gle = GetLastError().0;
+                crate::logger::warn(
+                    "tray",
+                    &format!("Failed to arm tray retry timer #{attempt} (gle=0x{gle:08X})"),
+                );
+                WIN_CTX.with(|cell| {
+                    if let Ok(mut borrow) = cell.try_borrow_mut() {
+                        if let Some(ctx) = borrow.as_mut() {
+                            ctx.tray_retry.mark_timer_fired();
+                        }
+                    }
+                });
+            } else {
+                crate::logger::info(
+                    "tray",
+                    &format!("Scheduled non-blocking tray registration retry #{attempt} in {delay_ms}ms"),
+                );
+            }
+        }
     }
 
     unsafe fn apply_tray_tooltip_update(hwnd: HWND) {
         enum Action {
             None { cancel_timer: bool },
             Defer { delay_ms: u32, arm_timer: bool },
-            Apply { tip: String, cancel_timer: bool },
+            Apply { tip: String, cancel_timer: bool, struct_mode: TrayStructMode },
         }
 
         let mut action = Action::None {
@@ -1032,6 +1123,7 @@ mod win_app {
                             action = Action::Apply {
                                 tip: next_tip,
                                 cancel_timer,
+                                struct_mode: ctx.tray_profile.struct_mode,
                             };
                         }
                     }
@@ -1061,11 +1153,15 @@ mod win_app {
                     });
                 }
             }
-            Action::Apply { tip, cancel_timer } => {
+            Action::Apply {
+                tip,
+                cancel_timer,
+                struct_mode,
+            } => {
                 if cancel_timer {
                     let _ = KillTimer(Some(hwnd), TRAY_TOOLTIP_FLUSH_TIMER_ID);
                 }
-                if update_tray_tooltip(hwnd, &tip) {
+                if update_tray_tooltip(hwnd, &tip, struct_mode) {
                     let applied_at = Instant::now();
                     WIN_CTX.with(|cell| {
                         if let Ok(mut borrow) = cell.try_borrow_mut() {
@@ -1079,16 +1175,18 @@ mod win_app {
                 } else {
                     crate::logger::warn(
                         "tray",
-                        "NIM_MODIFY tooltip failed; marking tray_added=false and resetting tooltip cache",
+                        "NIM_MODIFY tooltip failed; marking tray_added=false and scheduling tray retry",
                     );
                     WIN_CTX.with(|cell| {
                         if let Ok(mut borrow) = cell.try_borrow_mut() {
                             if let Some(ctx) = borrow.as_mut() {
                                 ctx.tray_added = false;
                                 ctx.tray_tooltip_gate.reset();
+                                ctx.tray_retry.reset();
                             }
                         }
                     });
+                    schedule_tray_register_retry(hwnd);
                 }
             }
         }
@@ -1164,7 +1262,8 @@ mod win_app {
     }
 
     unsafe fn hide_window_to_tray(hwnd: HWND) {
-        let mut snapshot: Option<(bool, HICON, String, bool, bool)> = None;
+        let mut snapshot: Option<(bool, LoadedTrayIcon, TrayActiveProfile, String, bool, bool)> =
+            None;
         WIN_CTX.with(|cell| {
             if let Ok(mut borrow) = cell.try_borrow_mut() {
                 if let Some(ctx) = borrow.as_mut() {
@@ -1179,6 +1278,7 @@ mod win_app {
                     snapshot = Some((
                         ctx.tray_added,
                         ctx.tray_icon,
+                        ctx.tray_profile,
                         tip,
                         ctx.tray_hint_shown,
                         cancel_timer,
@@ -1186,8 +1286,12 @@ mod win_app {
                 }
             }
         });
-        let Some((was_added, hicon, tooltip, hint_shown, cancel_timer)) = snapshot else {
-            crate::logger::warn("tray", "WIN_CTX unavailable during hide_window_to_tray; minimizing instead");
+        let Some((was_added, hicon, current_profile, tooltip, hint_shown, cancel_timer)) = snapshot
+        else {
+            crate::logger::warn(
+                "tray",
+                "WIN_CTX unavailable during hide_window_to_tray; minimizing instead",
+            );
             let _ = ShowWindow(hwnd, SW_MINIMIZE);
             return;
         };
@@ -1195,13 +1299,14 @@ mod win_app {
             let _ = KillTimer(Some(hwnd), TRAY_TOOLTIP_FLUSH_TIMER_ID);
         }
 
-        let (outcome, active_icon) = ensure_tray_icon_registered(hwnd, hicon, &tooltip);
+        let (outcome, active_icon, active_profile) =
+            ensure_tray_icon_registered(hwnd, hicon, &tooltip, current_profile);
         let tray_ok = outcome.is_ready();
         if outcome != crate::TrayRegistrationOutcome::Refreshed {
             crate::logger::info(
                 "tray",
                 &format!(
-                    "Tray recovery before hide finished (was_added={was_added}, outcome={outcome:?})"
+                    "Tray recovery before hide finished (was_added={was_added}, outcome={outcome:?}, profile={active_profile:?})"
                 ),
             );
         }
@@ -1209,9 +1314,14 @@ mod win_app {
         WIN_CTX.with(|cell| {
             if let Ok(mut borrow) = cell.try_borrow_mut() {
                 if let Some(ctx) = borrow.as_mut() {
+                    if ctx.tray_icon.handle.0 != active_icon.handle.0 {
+                        ctx.tray_icon.destroy_if_owned();
+                    }
                     ctx.tray_added = tray_ok;
                     ctx.tray_icon = active_icon;
+                    ctx.tray_profile = active_profile;
                     if tray_ok {
+                        ctx.tray_retry.reset();
                         ctx.tray_tooltip_gate.record_applied(tooltip, applied_at);
                     } else {
                         ctx.tray_tooltip_gate.reset();
@@ -1221,6 +1331,7 @@ mod win_app {
         });
 
         if tray_ok {
+            let _ = KillTimer(Some(hwnd), TRAY_REGISTER_RETRY_TIMER_ID);
             crate::logger::info("tray", "Hiding main window to system tray (SW_HIDE)");
             WIN_CTX.with(|cell| {
                 if let Ok(mut borrow) = cell.try_borrow_mut() {
@@ -1231,7 +1342,7 @@ mod win_app {
             });
             let _ = ShowWindow(hwnd, SW_HIDE);
             if !hint_shown {
-                let balloon_ok = show_tray_minimized_balloon(hwnd);
+                let balloon_ok = show_tray_minimized_balloon(hwnd, active_profile.struct_mode);
                 crate::logger::info(
                     "tray",
                     &format!("One-time minimize-to-tray balloon posted (ok={balloon_ok})"),
@@ -1261,6 +1372,7 @@ mod win_app {
                     }
                 }
             });
+            schedule_tray_register_retry(hwnd);
         }
     }
 
@@ -1382,7 +1494,7 @@ mod win_app {
 
     fn dpi_scale_for_hwnd(hwnd: HWND) -> f32 {
         unsafe {
-            let dpi = GetDpiForWindow(hwnd);
+            let dpi = win_compat::get_dpi_for_window(hwnd);
             if dpi > 0 {
                 (dpi as f32) / 96.0
             } else {
@@ -1816,6 +1928,37 @@ mod win_app {
                         }
                     });
                     apply_tray_tooltip_update(hwnd);
+                } else if wparam.0 == TRAY_REGISTER_RETRY_TIMER_ID {
+                    let _ = KillTimer(Some(hwnd), TRAY_REGISTER_RETRY_TIMER_ID);
+                    let mut retry_info: Option<(LoadedTrayIcon, String)> = None;
+                    WIN_CTX.with(|cell| {
+                        if let Ok(mut borrow) = cell.try_borrow_mut() {
+                            if let Some(ctx) = borrow.as_mut() {
+                                ctx.tray_retry.mark_timer_fired();
+                                if !ctx.tray_added {
+                                    let tip = crate::format_tray_tooltip(&ctx.ui.smtc.title);
+                                    retry_info = Some((ctx.tray_icon, tip));
+                                }
+                            }
+                        }
+                    });
+                    if let Some((icon, tip)) = retry_info {
+                        if let Some(profile) = add_tray_icon(hwnd, icon.handle, &tip) {
+                            let applied_at = Instant::now();
+                            WIN_CTX.with(|cell| {
+                                if let Ok(mut borrow) = cell.try_borrow_mut() {
+                                    if let Some(ctx) = borrow.as_mut() {
+                                        ctx.tray_added = true;
+                                        ctx.tray_profile = profile;
+                                        ctx.tray_retry.reset();
+                                        ctx.tray_tooltip_gate.record_applied(tip, applied_at);
+                                    }
+                                }
+                            });
+                        } else {
+                            schedule_tray_register_retry(hwnd);
+                        }
+                    }
                 } else if wparam.0 == SIZEMOVE_TIMER_ID
                     && !IsIconic(hwnd).as_bool()
                     && IsWindowVisible(hwnd).as_bool()
@@ -2813,6 +2956,30 @@ mod win_app {
             WM_HOTKEY => {
                 let id = wparam.0 as i32;
                 if let Some(slot) = GlobalHotkeySlot::from_win32_id(id) {
+                    let now_ms = win_compat::monotonic_ms();
+                    WIN_CTX.with(|cell| {
+                        if let Ok(mut borrow) = cell.try_borrow_mut() {
+                            if let Some(ctx) = borrow.as_mut() {
+                                let allow = if ctx.hotkey_statuses[slot.index()]
+                                    .needs_software_repeat_debounce()
+                                {
+                                    ctx.hotkey_debouncer.allow_fire(slot.index(), now_ms)
+                                } else {
+                                    true
+                                };
+                                if allow && ctx.ui.handle_global_hotkey(slot) {
+                                    ctx.dirty = true;
+                                }
+                            }
+                        }
+                    });
+                }
+                LRESULT(0)
+            }
+
+            WM_APP_GLOBAL_HOTKEY_FALLBACK => {
+                let id = wparam.0 as i32;
+                if let Some(slot) = GlobalHotkeySlot::from_win32_id(id) {
                     WIN_CTX.with(|cell| {
                         if let Ok(mut borrow) = cell.try_borrow_mut() {
                             if let Some(ctx) = borrow.as_mut() {
@@ -2888,15 +3055,41 @@ mod win_app {
             }
 
             WM_TRAYICON => {
-                let event = (lparam.0 as u32) & 0xFFFF;
-                match event {
-                    WM_LBUTTONUP | WM_LBUTTONDBLCLK | NIN_BALLOONUSERCLICK => {
+                let protocol = WIN_CTX.with(|cell| {
+                    cell.try_borrow()
+                        .ok()
+                        .and_then(|b| b.as_ref().map(|ctx| ctx.tray_profile.protocol))
+                        .unwrap_or(TrayProtocolMode::LegacyV3)
+                });
+                match win_compat::decode_tray_callback(lparam.0, protocol, TRAY_ICON_UID) {
+                    TrayCallbackEvent::RestoreWindow => {
                         restore_and_focus_window(hwnd);
                     }
-                    WM_RBUTTONUP | WM_CONTEXTMENU => {
-                        show_tray_context_menu(hwnd);
+                    TrayCallbackEvent::OpenContextMenu { from_rbutton_up } => {
+                        let now = Instant::now();
+                        let should_open = WIN_CTX.with(|cell| {
+                            cell.try_borrow()
+                                .ok()
+                                .and_then(|b| {
+                                    b.as_ref()
+                                        .map(|ctx| ctx.tray_menu_guard.should_open(from_rbutton_up, now))
+                                })
+                                .unwrap_or(true)
+                        });
+                        if should_open {
+                            show_tray_context_menu(hwnd);
+                            let closed_at = Instant::now();
+                            WIN_CTX.with(|cell| {
+                                if let Ok(mut borrow) = cell.try_borrow_mut() {
+                                    if let Some(ctx) = borrow.as_mut() {
+                                        ctx.tray_menu_guard
+                                            .record_menu_closed(from_rbutton_up, closed_at);
+                                    }
+                                }
+                            });
+                        }
                     }
-                    _ => {}
+                    TrayCallbackEvent::Ignore => {}
                 }
                 LRESULT(0)
             }
@@ -2977,19 +3170,31 @@ mod win_app {
                 watchdog::stop_ui_watchdog();
                 unregister_all_global_hotkeys(hwnd);
                 let _ = KillTimer(Some(hwnd), TRAY_TOOLTIP_FLUSH_TIMER_ID);
+                let _ = KillTimer(Some(hwnd), TRAY_REGISTER_RETRY_TIMER_ID);
                 let _ = ShowWindow(hwnd, SW_HIDE);
-                remove_tray_icon(hwnd);
+                let mut tray_cleanup: Option<(bool, TrayStructMode)> = None;
+                let mut ll_to_stop: Option<LowLevelHotkeyFallback> = None;
                 WIN_CTX.with(|cell| {
                     if let Ok(mut borrow) = cell.try_borrow_mut() {
                         if let Some(ctx) = borrow.as_mut() {
+                            tray_cleanup = Some((ctx.tray_added, ctx.tray_profile.struct_mode));
                             ctx.tray_added = false;
                             ctx.tray_tooltip_timer_armed = false;
                             ctx.tray_tooltip_gate.reset();
+                            ctx.tray_retry.reset();
+                            ctx.tray_icon.destroy_if_owned();
+                            ll_to_stop = Some(std::mem::take(&mut ctx.hotkey_ll_fallback));
                             ctx.ui.abort_background_tasks_on_exit();
                             ctx.ui.flush_pending_disk_writes_sync();
                         }
                     }
                 });
+                if let Some(mut ll) = ll_to_stop {
+                    ll.stop();
+                }
+                if let Some((true, struct_mode)) = tray_cleanup {
+                    remove_tray_icon(hwnd, struct_mode);
+                }
                 crate::smtc::shutdown_publisher();
                 let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
                 let _ = std::thread::Builder::new()
@@ -3030,37 +3235,52 @@ mod win_app {
                         .unwrap_or(false)
                 });
                 if is_taskbar_created {
-                    let mut readd_info: Option<(HICON, String, bool)> = None;
+                    let mut readd_info: Option<(LoadedTrayIcon, TrayActiveProfile, String, bool)> =
+                        None;
                     WIN_CTX.with(|cell| {
                         if let Ok(mut borrow) = cell.try_borrow_mut() {
                             if let Some(ctx) = borrow.as_mut() {
                                 let cancel_timer = ctx.tray_tooltip_timer_armed;
+                                ctx.tray_added = false;
                                 ctx.tray_tooltip_timer_armed = false;
                                 ctx.tray_tooltip_gate.reset();
+                                ctx.tray_retry.reset();
                                 let tip = crate::format_tray_tooltip(&ctx.ui.smtc.title);
-                                readd_info = Some((ctx.tray_icon, tip, cancel_timer));
+                                readd_info =
+                                    Some((ctx.tray_icon, ctx.tray_profile, tip, cancel_timer));
                             }
                         }
                     });
-                    if let Some((hicon, tip, cancel_timer)) = readd_info {
+                    if let Some((hicon, current_profile, tip, cancel_timer)) = readd_info {
                         if cancel_timer {
                             let _ = KillTimer(Some(hwnd), TRAY_TOOLTIP_FLUSH_TIMER_ID);
                         }
-                        crate::logger::info("tray", "TaskbarCreated received; verifying/re-adding tray icon");
-                        let (outcome, active_icon) =
-                            ensure_tray_icon_registered(hwnd, hicon, &tip);
+                        let _ = KillTimer(Some(hwnd), TRAY_REGISTER_RETRY_TIMER_ID);
+                        crate::logger::info(
+                            "tray",
+                            "TaskbarCreated received; verifying/re-adding tray icon",
+                        );
+                        let (outcome, active_icon, active_profile) =
+                            ensure_tray_icon_registered(hwnd, hicon, &tip, current_profile);
                         let ok = outcome.is_ready();
                         crate::logger::info(
                             "tray",
-                            &format!("TaskbarCreated tray recovery finished (outcome={outcome:?})"),
+                            &format!(
+                                "TaskbarCreated tray recovery finished (outcome={outcome:?}, profile={active_profile:?})"
+                            ),
                         );
                         let applied_at = Instant::now();
                         WIN_CTX.with(|cell| {
                             if let Ok(mut borrow) = cell.try_borrow_mut() {
                                 if let Some(ctx) = borrow.as_mut() {
+                                    if ctx.tray_icon.handle.0 != active_icon.handle.0 {
+                                        ctx.tray_icon.destroy_if_owned();
+                                    }
                                     ctx.tray_added = ok;
                                     ctx.tray_icon = active_icon;
+                                    ctx.tray_profile = active_profile;
                                     if ok {
+                                        ctx.tray_retry.reset();
                                         ctx.tray_tooltip_gate.record_applied(tip, applied_at);
                                     } else {
                                         ctx.tray_tooltip_gate.reset();
@@ -3068,6 +3288,9 @@ mod win_app {
                                 }
                             }
                         });
+                        if !ok {
+                            schedule_tray_register_retry(hwnd);
+                        }
                         return LRESULT(0);
                     }
                 }
@@ -3180,29 +3403,18 @@ mod win_app {
             // CoCreateInstance (WICImagingFactory, MMDeviceEnumerator, PolicyConfig, SMTC) so
             // CoInitializeSecurity succeeds with S_OK instead of RPC_E_TOO_LATE (0x80010119).
             let _ = am_agent::init_process_com_security();
+            win_compat::set_process_dpi_awareness_compat();
             binaural_dsp::restore_stale_routing_on_startup();
             let hinstance = GetModuleHandleW(None).unwrap_or_default();
             let class_name = w!("AMLightNativeWindowClass");
 
+            let tray_icon = win_compat::load_reliable_tray_icon(hinstance.into());
             let large_icon = LoadIconW(Some(hinstance.into()), PCWSTR(1 as *const u16))
                 .ok()
                 .filter(|h| !h.is_invalid())
+                .or_else(|| tray_icon.is_valid().then_some(tray_icon.handle))
                 .or_else(|| LoadIconW(None, IDI_APPLICATION).ok().filter(|h| !h.is_invalid()))
                 .unwrap_or_default();
-            let sm_cx = GetSystemMetrics(SM_CXSMICON).max(16);
-            let sm_cy = GetSystemMetrics(SM_CYSMICON).max(16);
-            let tray_icon = LoadImageW(
-                Some(hinstance.into()),
-                PCWSTR(1 as *const u16),
-                IMAGE_ICON,
-                sm_cx,
-                sm_cy,
-                LR_DEFAULTCOLOR | LR_SHARED,
-            )
-            .ok()
-            .map(|h| HICON(h.0))
-            .filter(|h| !h.is_invalid())
-            .unwrap_or(large_icon);
             let cursor = LoadCursorW(None, IDC_ARROW).unwrap_or_default();
 
             let wc = WNDCLASSEXW {
@@ -3210,7 +3422,7 @@ mod win_app {
                 lpfnWndProc: Some(wnd_proc),
                 hInstance: hinstance.into(),
                 hIcon: large_icon,
-                hIconSm: tray_icon,
+                hIconSm: tray_icon.handle,
                 hCursor: cursor,
                 lpszClassName: class_name,
                 ..Default::default()
@@ -3219,7 +3431,7 @@ mod win_app {
 
             let screen_w = GetSystemMetrics(SM_CXSCREEN);
             let screen_h = GetSystemMetrics(SM_CYSCREEN);
-            let sys_dpi = GetDpiForSystem();
+            let sys_dpi = win_compat::get_dpi_for_system();
             let sys_scale = if sys_dpi > 0 {
                 (sys_dpi as f32 / 96.0).max(1.0)
             } else {
@@ -3238,8 +3450,13 @@ mod win_app {
             let pos_x = ((screen_w - init_w) / 2).max(12);
             let pos_y = ((screen_h - init_h) / 2).max(12);
 
+            let init_ex_style = if win_compat::supports_direct_composition() {
+                WS_EX_NOREDIRECTIONBITMAP
+            } else {
+                WINDOW_EX_STYLE(0)
+            };
             let hwnd = match CreateWindowExW(
-                WS_EX_NOREDIRECTIONBITMAP,
+                init_ex_style,
                 class_name,
                 w!("AM Light"),
                 WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU,
@@ -3251,7 +3468,23 @@ mod win_app {
                 None,
                 Some(hinstance.into()),
                 None,
-            ) {
+            )
+            .or_else(|_| {
+                CreateWindowExW(
+                    WINDOW_EX_STYLE(0),
+                    class_name,
+                    w!("AM Light"),
+                    WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU,
+                    pos_x,
+                    pos_y,
+                    init_w,
+                    init_h,
+                    None,
+                    None,
+                    Some(hinstance.into()),
+                    None,
+                )
+            }) {
                 Ok(h) => h,
                 Err(e) => {
                     let _modal = watchdog::enter_modal_pause();
@@ -3260,29 +3493,8 @@ mod win_app {
                 }
             };
 
-            // Disable OS window rounding & OS rectangular border so DirectComposition renders our
-            // exact adjustable rounded-rectangle Liquid Glass window border (0..28 px)!
-            let dark_on: i32 = 1;
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_USE_IMMERSIVE_DARK_MODE,
-                &dark_on as *const i32 as *const c_void,
-                std::mem::size_of::<i32>() as u32,
-            );
-            let corner_pref = DWMWCP_DONOTROUND.0 as u32;
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_WINDOW_CORNER_PREFERENCE,
-                &corner_pref as *const u32 as *const c_void,
-                std::mem::size_of::<u32>() as u32,
-            );
-            let border_none: u32 = DWMWA_COLOR_NONE;
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_BORDER_COLOR,
-                &border_none as *const u32 as *const c_void,
-                std::mem::size_of::<u32>() as u32,
-            );
+            // Disable OS window rounding & OS rectangular border on Win11 while staying graceful on Win7/8/10.
+            win_compat::apply_dwm_window_attributes_compat(hwnd, false, true);
             windows::Win32::UI::Shell::DragAcceptFiles(hwnd, true);
 
             let mut rc = RECT::default();
@@ -3366,14 +3578,18 @@ mod win_app {
 
             let taskbar_created_msg = RegisterWindowMessageW(w!("TaskbarCreated"));
             if taskbar_created_msg != 0 {
-                // Allow TaskbarCreated across UIPI boundaries (e.g. app launched from elevated installer).
-                let _ = ChangeWindowMessageFilterEx(hwnd, taskbar_created_msg, MSGFLT_ALLOW, None);
+                // Allow TaskbarCreated across UIPI/UAC boundaries via dynamic GetProcAddress.
+                let _ = win_compat::allow_window_message_uipi(hwnd, taskbar_created_msg);
             }
             // Allow single-instance activation from a non-elevated shortcut to restore a tray-hidden window.
-            let _ =
-                ChangeWindowMessageFilterEx(hwnd, WM_APP_TRAY_RESTORE_WINDOW, MSGFLT_ALLOW, None);
+            let _ = win_compat::allow_window_message_uipi(hwnd, WM_APP_TRAY_RESTORE_WINDOW);
             let init_tray_tip = crate::format_tray_tooltip("");
-            let tray_added = add_tray_icon(hwnd, tray_icon, &init_tray_tip);
+            let init_tray_profile = add_tray_icon(hwnd, tray_icon.handle, &init_tray_tip);
+            let tray_added = init_tray_profile.is_some();
+            let tray_profile = init_tray_profile.unwrap_or(TrayActiveProfile {
+                struct_mode: TrayStructMode::StandardNoGuid,
+                protocol: TrayProtocolMode::LegacyV3,
+            });
             let tray_tooltip_gate = if tray_added {
                 crate::TrayTooltipGate::with_applied_unthrottled(init_tray_tip)
             } else {
@@ -3400,26 +3616,30 @@ mod win_app {
                     suppress_maximize_transition: false,
                     force_exit: false,
                     tray_added,
+                    tray_profile,
                     tray_icon,
+                    tray_retry: TrayRetryScheduler::new(),
+                    tray_menu_guard: TrayContextMenuGuard::new(),
                     taskbar_created_msg,
                     tray_tooltip_gate,
                     tray_tooltip_timer_armed: false,
                     tray_hint_shown: false,
+                    hotkey_statuses: [HotkeySlotStatus::Inactive; 3],
+                    hotkey_debouncer: HotkeyRepeatDebouncer::default(),
+                    hotkey_ll_fallback: LowLevelHotkeyFallback::new(),
                 });
             });
+
+            if !tray_added {
+                schedule_tray_register_retry(hwnd);
+            }
 
             let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
             let _ = InvalidateRect(Some(hwnd), None, false);
             sync_global_hotkeys_for_hwnd(hwnd);
 
-            // High-resolution kernel timer for sub-millisecond frame pacing (30..360 Hz & adaptive sub-multiples)
-            let hr_timer: Option<HANDLE> = CreateWaitableTimerExW(
-                None,
-                None,
-                CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
-                TIMER_ALL_ACCESS.0,
-            )
-            .ok();
+            // High-resolution kernel timer on Win10 1803+, falling back to standard waitable timer on Win7/8
+            let hr_timer: Option<HANDLE> = win_compat::create_waitable_timer_compat();
 
             let mut last_frame = Instant::now();
             let mut next_sw_deadline: Option<Instant> = None;
@@ -3843,9 +4063,10 @@ mod tray_tests {
     #[test]
     fn wm_app_tray_restore_window_is_unique_among_all_wm_app_messages() {
         use crate::app_ui::{
-            WM_APP_SYNC_FULLSCREEN_WINDOW, WM_APP_SYNC_GLOBAL_HOTKEYS, WM_APP_SYNC_MINIMAL_WINDOW,
-            WM_APP_SYNC_WINDOW_THEME, WM_APP_TRAY_FORCE_EXIT, WM_APP_TRAY_HIDE_WINDOW,
-            WM_APP_TRAY_RESTORE_WINDOW, WM_APP_TRAY_UPDATE_TOOLTIP,
+            WM_APP_GLOBAL_HOTKEY_FALLBACK, WM_APP_SYNC_FULLSCREEN_WINDOW,
+            WM_APP_SYNC_GLOBAL_HOTKEYS, WM_APP_SYNC_MINIMAL_WINDOW, WM_APP_SYNC_WINDOW_THEME,
+            WM_APP_TRAY_FORCE_EXIT, WM_APP_TRAY_HIDE_WINDOW, WM_APP_TRAY_RESTORE_WINDOW,
+            WM_APP_TRAY_UPDATE_TOOLTIP,
         };
         use crate::audio_viz::WM_APP_AUDIO_WAKE;
         use std::collections::HashSet;
@@ -3860,6 +4081,7 @@ mod tray_tests {
             WM_APP_SYNC_FULLSCREEN_WINDOW,
             WM_APP_SYNC_WINDOW_THEME,
             WM_APP_SYNC_GLOBAL_HOTKEYS,
+            WM_APP_GLOBAL_HOTKEY_FALLBACK,
             WM_APP_AUDIO_WAKE,
             WM_TRAYICON_VAL,
         ];

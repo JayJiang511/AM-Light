@@ -652,6 +652,7 @@ impl AppUi {
             last_devices_refreshed_at: None,
             recording_global_hotkey: None,
             global_hotkey_conflicts: [false; 3],
+            global_hotkey_fallback_active: [false; 3],
             netease_personal_fm_active: false,
             netease_personal_fm_seen_ids: std::collections::VecDeque::new(),
             netease_personal_fm_refilling: false,
@@ -2842,6 +2843,7 @@ impl AppUi {
                 self.settings.global_hotkey_prev.hash(&mut ch);
                 self.recording_global_hotkey.hash(&mut ch);
                 self.global_hotkey_conflicts.hash(&mut ch);
+                self.global_hotkey_fallback_active.hash(&mut ch);
                 std::mem::discriminant(&self.am_exclusive_status.phase).hash(&mut ch);
                 self.am_exclusive_status.format_text.hash(&mut ch);
                 self.am_exclusive_status.last_error_code.hash(&mut ch);
