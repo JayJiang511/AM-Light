@@ -6628,9 +6628,11 @@ fn render_audio_source_loop(
                             }
                             for f in start_frame..frames {
                                 let base = f * src_ch;
-                                let l = ogg_pcm_buf[base];
+                                let Some(&l) = ogg_pcm_buf.get(base) else {
+                                    break;
+                                };
                                 let r = if src_ch >= 2 {
-                                    ogg_pcm_buf[base + 1]
+                                    ogg_pcm_buf.get(base + 1).copied().unwrap_or(l)
                                 } else {
                                     l
                                 };

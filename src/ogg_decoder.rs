@@ -43,6 +43,19 @@ pub enum OggReadChunk {
     EndOfStream,
 }
 
+#[inline]
+fn starts_with_ignore_ascii_case(s: &str, prefix: &[u8]) -> bool {
+    s.as_bytes()
+        .get(..prefix.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+}
+
+#[inline]
+pub(crate) fn is_http_url(s: &str) -> bool {
+    let t = s.trim_start();
+    starts_with_ignore_ascii_case(t, b"http://") || starts_with_ignore_ascii_case(t, b"https://")
+}
+
 /// Returns `true` when either the resolved stream's `file_ext` or the source path/URL extension
 /// identifies an OGG container (`.ogg`, `.oga`, `.opus`, `.ogv`).
 pub fn is_ogg_extension_or_ext(source_url_or_path: &str, file_ext: &str) -> bool {
@@ -53,11 +66,13 @@ pub fn is_ogg_extension_or_ext(source_url_or_path: &str, file_ext: &str) -> bool
     if matches!(ext.as_str(), "ogg" | "oga" | "opus" | "ogv") {
         return true;
     }
-    let clean = source_url_or_path
-        .trim()
-        .split(['?', '#'])
-        .next()
-        .unwrap_or(source_url_or_path);
+    let trimmed = source_url_or_path.trim();
+    // Only strip `?query` / `#fragment` on HTTP URLs; `#` is a valid Windows directory/file character (e.g. `MC#`).
+    let clean = if is_http_url(trimmed) {
+        trimmed.split(['?', '#']).next().unwrap_or(trimmed)
+    } else {
+        trimmed
+    };
     Path::new(clean)
         .extension()
         .and_then(|e| e.to_str())
@@ -389,19 +404,21 @@ impl OggAudioReader {
     /// Opens a local `.ogg` / `.oga` / `.opus` file or loopback Range-proxy URL.
     pub fn open(source_url_or_path: &str, file_ext_hint: &str) -> Result<Self, String> {
         let trimmed = source_url_or_path.trim();
-        let is_http = trimmed.len() >= 7
-            && (trimmed[..7].eq_ignore_ascii_case("http://")
-                || (trimmed.len() >= 8 && trimmed[..8].eq_ignore_ascii_case("https://")));
+        let is_http = is_http_url(trimmed);
 
         let mut hint = Hint::new();
         let ext = file_ext_hint.trim().trim_start_matches('.');
         if !ext.is_empty() {
             hint.with_extension(ext);
-        } else if let Some(path_ext) = Path::new(trimmed.split(['?', '#']).next().unwrap_or(trimmed))
-            .extension()
-            .and_then(|e| e.to_str())
-        {
-            hint.with_extension(path_ext);
+        } else {
+            let ext_src = if is_http {
+                trimmed.split(['?', '#']).next().unwrap_or(trimmed)
+            } else {
+                trimmed
+            };
+            if let Some(path_ext) = Path::new(ext_src).extension().and_then(|e| e.to_str()) {
+                hint.with_extension(path_ext);
+            }
         }
 
         if is_http {
@@ -619,7 +636,12 @@ impl OggAudioReader {
                 self.src_ch = buf_ch;
             }
 
-            let total_samples = frames * buf_ch;
+            let total_samples = frames
+                .checked_mul(buf_ch)
+                .ok_or_else(|| "OGG 帧样本数溢出".to_string())?;
+            if decoded.samples_interleaved() != total_samples {
+                continue;
+            }
             out.resize(total_samples, 0.0);
             decoded.copy_to_slice_interleaved::<f32, _>(&mut out[..total_samples]);
 
@@ -939,5 +961,43 @@ mod tests {
         .err()
         .expect("corrupt data must return clean Err");
         assert!(err.contains("OGG"));
+    }
+
+    #[test]
+    fn multibyte_cjk_and_hash_windows_paths_never_panic_on_open_or_ext_check() {
+        // Exact failing shape from crash_latest.log: byte index 7 falls inside '全' (bytes 5..8),
+        // and directory `MC#` contains a literal `#`.
+        let cjk_hash_path = r"E:\E_全部媒体\OLD_G\G\MC#\osu!\Songs\100\audio.ogg";
+        assert!(is_ogg_extension_or_ext(cjk_hash_path, ""));
+        assert!(is_ogg_extension_or_ext(r"全媒体.ogg", ""));
+        assert!(is_ogg_extension_or_ext(r"E:\音乐#1\歌曲.opus", ""));
+        assert!(!is_http_url(cjk_hash_path));
+        assert!(!is_http_url("全媒体音乐"));
+        assert!(is_http_url("HTTP://127.0.0.1:8080/a.ogg?k=1#frag"));
+        assert!(is_http_url("  https://example.com/a.opus"));
+
+        // Opening a non-existent CJK path crossing byte boundary 7/8 must return Err, never panic.
+        let open_err = OggAudioReader::open(cjk_hash_path, "")
+            .err()
+            .expect("non-existent path must return clean Err");
+        assert!(open_err.contains("无法打开 OGG 音频文件"));
+
+        // Opening and decoding a REAL file under a directory containing CJK + `#` must succeed.
+        let dir = std::env::temp_dir().join(format!("E_全部媒体_MC#_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("create CJK + # temp dir");
+        let file_path = dir.join("测试音轨.ogg");
+        let bytes = synthesize_valid_ogg_opus_bytes(12);
+        std::fs::write(&file_path, &bytes).expect("write CJK .ogg file");
+
+        let mut reader = OggAudioReader::open(file_path.to_str().unwrap(), "")
+            .expect("must open real .ogg inside CJK + # path");
+        let mut pcm = Vec::new();
+        let chunk = reader
+            .read_interleaved_f32(&mut pcm)
+            .expect("must decode real .ogg inside CJK + # path");
+        assert!(matches!(chunk, OggReadChunk::Data { frames, .. } if frames > 0));
+
+        let _ = std::fs::remove_file(&file_path);
+        let _ = std::fs::remove_dir(&dir);
     }
 }
