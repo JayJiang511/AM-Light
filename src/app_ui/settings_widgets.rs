@@ -642,6 +642,83 @@ impl AppUi {
         py + Self::FROSTED_GLASS_OPACITY_ROW_H
     }
 
+    pub(in crate::app_ui) const FROSTED_GLASS_RESOLUTION_ROW_H: f32 = 62.0;
+
+    /// Standalone Appearance slider row for user-adjustable FrostedGlass backdrop resolution
+    /// (`25%..=100%`, 5% step, default `50%`), aligned with [`Self::draw_frosted_glass_opacity_slider_row`].
+    pub(in crate::app_ui) fn draw_frosted_glass_resolution_slider_row(
+        &mut self,
+        r: &mut D2DRenderer,
+        cx: f32,
+        py: f32,
+        cw: f32,
+    ) -> f32 {
+        let cur_res = clamp_frosted_glass_resolution(self.settings.frosted_glass_resolution);
+        let muted_56 = if Theme::is_light() {
+            Theme::text_secondary()
+        } else {
+            Color::rgba(255, 255, 255, 0.56)
+        };
+        r.draw_text(
+            "毛玻璃分辨率",
+            RectF::new(cx + 18.0, py + 9.0, 220.0, 22.0),
+            14.0,
+            400,
+            Theme::text_primary(),
+            TextAlign::Left,
+            true,
+            false,
+        );
+        let inc_r = RectF::new(cx + cw - 18.0 - 26.0, py + 7.0, 26.0, 22.0);
+        let val_r = RectF::new(inc_r.x - 48.0, py + 7.0, 44.0, 22.0);
+        let dec_r = RectF::new(val_r.x - 30.0, py + 7.0, 26.0, 22.0);
+        let step_down = clamp_frosted_glass_resolution(((cur_res * 20.0).round() - 1.0) / 20.0);
+        let step_up = clamp_frosted_glass_resolution(((cur_res * 20.0).round() + 1.0) / 20.0);
+        self.draw_ipad_pill_btn(
+            r,
+            dec_r,
+            "-",
+            None,
+            false,
+            Some(UiAction::SetFrostedGlassResolution(step_down)),
+        );
+        r.draw_mono_text(
+            &format!("{:.0}%", cur_res * 100.0),
+            val_r,
+            12.6,
+            500,
+            muted_56,
+            TextAlign::Center,
+            true,
+        );
+        self.draw_ipad_pill_btn(
+            r,
+            inc_r,
+            "+",
+            None,
+            false,
+            Some(UiAction::SetFrostedGlassResolution(step_up)),
+        );
+        let span = (d2d_renderer::MAX_FROSTED_GLASS_RESOLUTION
+            - d2d_renderer::MIN_FROSTED_GLASS_RESOLUTION)
+            .max(0.01);
+        let norm = ((cur_res - d2d_renderer::MIN_FROSTED_GLASS_RESOLUTION) / span).clamp(0.0, 1.0);
+        let res_bar = RectF::new(cx + 22.0, py + 41.0, (cw - 44.0).max(120.0), 4.0);
+        let res_hit = RectF::new(res_bar.x - 6.0, py + 30.0, res_bar.w + 12.0, 28.0);
+        self.draw_ipad_slider(
+            r,
+            res_bar,
+            res_hit,
+            norm,
+            matches!(
+                self.active_drag,
+                Some(ActiveDrag::FrostedGlassResolution(_))
+            ),
+            UiAction::ScrubFrostedGlassResolution(res_bar),
+        );
+        py + Self::FROSTED_GLASS_RESOLUTION_ROW_H
+    }
+
     pub(in crate::app_ui) fn draw_ipad_toggle_row(
         &mut self,
         r: &mut D2DRenderer,

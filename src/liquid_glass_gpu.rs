@@ -791,15 +791,50 @@ float4 main(PSIn i) : SV_Target {
         return float4(shadowCol * sa, sa);
     }
 
-    // Rebuilt FrostedGlass fast path: single shared Gaussian mip-pyramid tap, zero shadows,
+    // Rebuilt FrostedGlass fast path: resolution-scalable mip-pyramid Gaussian blur, zero shadows,
     // crisp dark outer rim, subtle inner bevel, and strictly uniform non-directional hover highlight.
     // Skips 100% of lens refraction, opticalNormal, chromatic RGB dispersion & cursor caustic math!
     [branch]
     if (frostedFlag > 0.5) {
         float cov = 1.0 - smoothstep(-edgeAA, edgeAA, d);
         float2 uv = pt / res;
-        float blurR = max(uOptics1.y, 12.0 * dpr);
-        float3 frostedBg = softBackdropLite(uv, blurR);
+        // uOptics1.x carries frosted_glass_resolution in [0.25, 1.00]; uOptics1.z carries blur_boost.
+        float resScale = clamp(uOptics1.x, 0.25, 1.0);
+        float tRes = saturate((resScale - 0.25) / 0.75);
+        float blurBoostLod = clamp(uOptics1.z, 0.0, 1.5) * 0.45;
+        // 25% -> lod 4.0 (1/16 coarse low-cost tap), 50% -> lod 3.0 (smooth balanced frost),
+        // 100% -> lod 1.0 (fine-grain high-res frosted glass with 9-tap Gaussian kernel).
+        float targetLod = lerp(4.0, 1.0, tRes) + blurBoostLod;
+        float3 frostedBg;
+        if (uSolidBg.a > 0.5) {
+            frostedBg = uSolidBg.rgb;
+        } else if (resScale <= 0.375) {
+            frostedBg = backdropLod(uv, targetLod);
+        } else if (resScale < 0.75) {
+            float rPx = lerp(10.0, 5.5, saturate((resScale - 0.375) / 0.375)) * dpr;
+            float2 rUv = float2(rPx, rPx) / res;
+            float2 c = clampBackdropUv(uv, targetLod);
+            frostedBg = backdropLod(c, targetLod) * 0.44;
+            frostedBg += backdropLod(c + float2(rUv.x, 0.0), targetLod) * 0.14;
+            frostedBg += backdropLod(c - float2(rUv.x, 0.0), targetLod) * 0.14;
+            frostedBg += backdropLod(c + float2(0.0, rUv.y), targetLod) * 0.14;
+            frostedBg += backdropLod(c - float2(0.0, rUv.y), targetLod) * 0.14;
+        } else {
+            float r1Px = lerp(4.5, 2.6, saturate((resScale - 0.75) / 0.25)) * dpr;
+            float r2Px = r1Px * 1.72;
+            float2 r1 = float2(r1Px, r1Px) / res;
+            float2 r2 = float2(r2Px, r2Px) / res;
+            float2 c = clampBackdropUv(uv, targetLod);
+            frostedBg = backdropLod(c, targetLod) * 0.24;
+            frostedBg += (backdropLod(c + float2( r1.x, 0.0), targetLod)
+                        + backdropLod(c - float2( r1.x, 0.0), targetLod)
+                        + backdropLod(c + float2(0.0,  r1.y), targetLod)
+                        + backdropLod(c - float2(0.0,  r1.y), targetLod)) * 0.11;
+            frostedBg += (backdropLod(c + float2( r2.x,  r2.y), targetLod)
+                        + backdropLod(c + float2(-r2.x,  r2.y), targetLod)
+                        + backdropLod(c + float2( r2.x, -r2.y), targetLod)
+                        + backdropLod(c + float2(-r2.x, -r2.y), targetLod)) * 0.08;
+        }
         // Subtle frosted contrast softening + user-adjustable translucent glaze tint
         float3 col = lerp(frostedBg, uTint.rgb, saturate(uTint.a));
 
@@ -2147,6 +2182,7 @@ pub struct LiquidGlassGpu {
     solid_bg_surface: Option<CachedDitherSurface>,
     cover_shadow_surface: Option<CachedDitherSurface>,
     visual_tier: u8,
+    frosted_resolution: f32,
 }
 
 impl LiquidGlassGpu {
@@ -2364,6 +2400,7 @@ impl LiquidGlassGpu {
                 solid_bg_surface: None,
                 cover_shadow_surface: None,
                 visual_tier: 2,
+                frosted_resolution: 0.50,
             })
         }
     }
@@ -2376,6 +2413,20 @@ impl LiquidGlassGpu {
     #[inline]
     pub fn set_visual_tier(&mut self, tier: u8) {
         self.visual_tier = tier.min(2);
+    }
+
+    #[inline]
+    pub fn frosted_glass_resolution(&self) -> f32 {
+        self.frosted_resolution
+    }
+
+    #[inline]
+    pub fn set_frosted_glass_resolution(&mut self, resolution: f32) {
+        self.frosted_resolution = if resolution.is_finite() {
+            resolution.clamp(0.25, 1.00)
+        } else {
+            0.50
+        };
     }
 
     pub fn atlas_bitmap(&self) -> Option<&ID2D1Bitmap1> {
@@ -2588,7 +2639,13 @@ impl LiquidGlassGpu {
             };
             let down_ps = if !hw_srgb {
                 self.ps_down_sw.clone()
-            } else if fast_frosted || visual_tier >= 2 {
+            } else if fast_frosted {
+                if self.frosted_resolution >= 0.75 {
+                    self.ps_down.clone()
+                } else {
+                    self.ps_down_fast.clone()
+                }
+            } else if visual_tier >= 2 {
                 self.ps_down_fast.clone()
             } else {
                 self.ps_down.clone()
@@ -2816,13 +2873,21 @@ impl LiquidGlassGpu {
                 opt.dispersion,
             ],
             optics1: [
-                opt.frost,
+                if params.frosted_only {
+                    self.frosted_resolution.clamp(0.25, 1.00)
+                } else {
+                    opt.frost
+                },
                 if params.frosted_only {
                     (params.sigma_dip.max(12.0) * dpr).clamp(12.0, 28.0)
                 } else {
                     opt.backdrop_blur_px
                 },
-                opt.body,
+                if params.frosted_only {
+                    params.blur_boost.clamp(0.0, 1.5)
+                } else {
+                    opt.body
+                },
                 opt.absorption,
             ],
             optics2: [opt.rim, opt.reflection, opt.highlight, opt.echo],

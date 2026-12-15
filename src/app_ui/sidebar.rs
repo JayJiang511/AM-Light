@@ -105,7 +105,11 @@ pub(in crate::app_ui) enum SidebarBackdropMode {
     /// Full-window custom background is already drawn underneath (`0..win_w × 0..win_h`):
     /// overlay translucent frosted glass so toggling/resizing never shifts the background.
     CustomBgOverlay { is_solid: bool },
-    /// Backdrop already drawn at Z=0 or managed externally (album expand wave / AudioLink stage).
+    /// Neutral frosted base and expanding/retracting album color wave are already drawn at Z=0:
+    /// preserve that underlay while continuously compositing live right-content reflection,
+    /// translucent diffusion glaze, and right-edge hairline above it.
+    AlbumExpandOverlay,
+    /// Backdrop already drawn at Z=0 or managed externally (`Solid` album expand / AudioLink stage).
     SkipBackdrop,
 }
 
@@ -216,10 +220,8 @@ impl AppUi {
     /// cleanly at Z=0 beneath a full-window expanding/retracting album-color sheet.
     pub(in crate::app_ui) fn draw_docked_sidebar_backdrop_surface(&self, r: &mut D2DRenderer, sb: RectF) {
         if self.surface_style().uses_live_backdrop() {
-            let p0 = self.lyrics_view.smooth_palette[0];
-            let p1 = self.lyrics_view.smooth_palette[1];
             let sb_base = self.sidebar_frosted_base_tint();
-            r.draw_dithered_sidebar_backdrop_ex(sb, sb_base, p0, p1, false);
+            r.draw_frosted_sidebar_base_only(sb, Theme::is_light(), sb_base);
         } else {
             r.fill_rect(sb, Theme::sidebar_opaque());
         }
@@ -467,6 +469,7 @@ impl AppUi {
         is_light.hash(&mut h);
         self.surface_style().as_u8().hash(&mut h);
         (self.settings.frosted_glass_opacity * 100.0).round().to_bits().hash(&mut h);
+        (self.settings.frosted_glass_resolution * 100.0).round().to_bits().hash(&mut h);
         self.settings.visual_render_tier.as_u8().hash(&mut h);
         backend_to_u8(self.settings.playback_backend).hash(&mut h);
         self.custom_bg_config().fingerprint().hash(&mut h);
@@ -481,7 +484,19 @@ impl AppUi {
         self.browse_shelves.len().hash(&mut h);
         self.radio_shelves.len().hash(&mut h);
         self.detail_data.as_ref().map(|d| (&d.id, d.tracks.len())).hash(&mut h);
-        self.album_bg_expand.is_some().hash(&mut h);
+        if let Some(ref ab) = self.album_bg_expand {
+            true.hash(&mut h);
+            ab.target_id.hash(&mut h);
+            ab.is_closing.hash(&mut h);
+            ((self.album_bg_expand_spring.value * 128.0).round() as i32).hash(&mut h);
+            for c in ab.palette {
+                ((c.r * 255.0).round() as u8).hash(&mut h);
+                ((c.g * 255.0).round() as u8).hash(&mut h);
+                ((c.b * 255.0).round() as u8).hash(&mut h);
+            }
+        } else {
+            false.hash(&mut h);
+        }
         match self.route {
             PageRoute::LocalMusic => {
                 self.local_music_subtab.hash(&mut h);
@@ -568,10 +583,11 @@ impl AppUi {
                 allow_live_glass,
             );
         } else if live_backdrop {
+            let preserve_underlay = matches!(backdrop_mode, SidebarBackdropMode::AlbumExpandOverlay);
             if !skip_backdrop && allow_live_glass {
                 let sb_base = self.sidebar_frosted_base_tint();
                 let reflect_fp = self.compute_sidebar_right_reflection_fp(r, sb, is_light);
-                r.draw_frosted_sidebar_with_right_reflection_cached(
+                r.draw_frosted_sidebar_with_right_reflection_ex(
                     sb,
                     168.0,
                     is_light,
@@ -581,6 +597,7 @@ impl AppUi {
                     false,
                     0.0,
                     reflect_fp,
+                    preserve_underlay,
                 );
             } else {
                 if !skip_backdrop {

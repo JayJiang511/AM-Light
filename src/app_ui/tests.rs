@@ -17358,6 +17358,147 @@ fn playlist_detail_ux_play_centering_refresh_anim_and_more_menu() {
 }
 
 #[test]
+fn frosted_glass_resolution_serde_clamp_actions_and_settings_ui() {
+    let default_s = AppSettings::default();
+    assert!(
+        (default_s.frosted_glass_resolution - 0.50).abs() < 1e-5,
+        "default frosted_glass_resolution should be 0.50, got {}",
+        default_s.frosted_glass_resolution
+    );
+
+    // Backward compatibility: legacy JSON without `frosted_glass_resolution` defaults to 0.50
+    let legacy_s: AppSettings =
+        serde_json::from_str(r#"{"ui_surface_style":"FrostedGlass"}"#).expect("parse legacy json");
+    assert!((legacy_s.frosted_glass_resolution - 0.50).abs() < 1e-5);
+
+    // Out-of-range values clamp cleanly to 0.25..=1.00
+    let low_s: AppSettings =
+        serde_json::from_str(r#"{"frosted_glass_resolution": 0.05}"#).expect("parse low");
+    assert!((low_s.frosted_glass_resolution - 0.25).abs() < 1e-5);
+    let high_s: AppSettings =
+        serde_json::from_str(r#"{"frosted_glass_resolution": 2.40}"#).expect("parse high");
+    assert!((high_s.frosted_glass_resolution - 1.00).abs() < 1e-5);
+
+    // Actions & serde roundtrip
+    let mut ui = AppUi::new(0);
+    ui.execute_action(UiAction::SetUiSurfaceStyle(UiSurfaceStyle::FrostedGlass));
+    ui.execute_action(UiAction::SetFrostedGlassResolution(0.80));
+    assert!((ui.settings.frosted_glass_resolution - 0.80).abs() < 1e-5);
+    let serialized = serde_json::to_string(&ui.settings).expect("serialize settings");
+    let reloaded: AppSettings = serde_json::from_str(&serialized).expect("reload settings");
+    assert!((reloaded.frosted_glass_resolution - 0.80).abs() < 1e-5);
+
+    // Clamping via SetFrostedGlassResolution
+    ui.execute_action(UiAction::SetFrostedGlassResolution(f32::NAN));
+    assert!((ui.settings.frosted_glass_resolution - 0.50).abs() < 1e-5);
+    ui.execute_action(UiAction::SetFrostedGlassResolution(0.01));
+    assert!((ui.settings.frosted_glass_resolution - 0.25).abs() < 1e-5);
+    ui.execute_action(UiAction::SetFrostedGlassResolution(1.90));
+    assert!((ui.settings.frosted_glass_resolution - 1.00).abs() < 1e-5);
+
+    // Scrub & drag snap cleanly to 5% increments in 25%..=100%
+    let bar = RectF::new(100.0, 200.0, 300.0, 4.0);
+    ui.mouse_pos = (160.0, 202.0); // t = 0.20 -> 0.25 + 0.15 = 0.40
+    ui.execute_action(UiAction::ScrubFrostedGlassResolution(bar));
+    assert!(
+        (ui.settings.frosted_glass_resolution - 0.40).abs() < 1e-4,
+        "scrub at 20% expected 0.40, got {}",
+        ui.settings.frosted_glass_resolution
+    );
+    ui.active_drag = Some(ActiveDrag::FrostedGlassResolution(bar));
+    ui.apply_drag_at(340.0, false); // t = 0.80 -> 0.25 + 0.60 = 0.85
+    assert!(
+        (ui.settings.frosted_glass_resolution - 0.85).abs() < 1e-4,
+        "drag at 80% expected 0.85, got {}",
+        ui.settings.frosted_glass_resolution
+    );
+    ui.active_drag = None;
+
+    // Verify slider row & -/+ buttons render strictly beneath opacity slider ONLY under FrostedGlass
+    let prev_light = Theme::is_light();
+    Theme::reset_custom_palettes();
+    let (hwnd, com_init, mut renderer) =
+        create_offscreen_test_renderer(windows::core::w!("AMLightFrostedResSliderTest"));
+    renderer.resize(1280, 820, 1.0);
+    ui.route = PageRoute::Settings;
+    ui.route_trans = 1.0;
+    ui.settings.theme_mode = AppThemeMode::Dark;
+    ui.settings_nav
+        .open_subpage_instant(settings_nav::SettingsSectionId::Appearance);
+    ui.settings.set_surface_style(UiSurfaceStyle::FrostedGlass);
+    ui.settings.frosted_glass_opacity = 0.62;
+    ui.settings.frosted_glass_resolution = 0.75;
+    ui.scroll_y = 220.0;
+    ui.scroll_target_y = 220.0;
+    for _ in 0..4 {
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+    }
+    let op_bar = ui
+        .hit_regions
+        .iter()
+        .find_map(|hr| match hr.action {
+            UiAction::ScrubFrostedGlassOpacity(r) => Some(r),
+            _ => None,
+        })
+        .expect("FrostedGlass opacity slider must register under FrostedGlass");
+    let res_bar = ui
+        .hit_regions
+        .iter()
+        .find_map(|hr| match hr.action {
+            UiAction::ScrubFrostedGlassResolution(r) => Some(r),
+            _ => None,
+        })
+        .expect("FrostedGlass resolution slider must register under FrostedGlass");
+    assert!(
+        res_bar.y > op_bar.y + 40.0,
+        "Resolution slider ({}) must sit right beneath opacity slider ({})",
+        res_bar.y,
+        op_bar.y
+    );
+    assert!(
+        (res_bar.x - op_bar.x).abs() < 0.5 && (res_bar.w - op_bar.w).abs() < 0.5,
+        "Resolution slider track must align horizontally with opacity slider"
+    );
+    let step_btns = ui
+        .hit_regions
+        .iter()
+        .filter(|hr| matches!(hr.action, UiAction::SetFrostedGlassResolution(_)))
+        .count();
+    assert_eq!(step_btns, 2, "Expected -/+ step buttons for frosted glass resolution");
+
+    if let Ok(dir) = std::env::var("AM_LIGHT_SAVE_W3_GLASS_PROOF_DIR") {
+        let p = std::path::PathBuf::from(&dir);
+        let _ = std::fs::create_dir_all(&p);
+        renderer
+            .save_backbuffer_to_png(&p.join("w3_settings_frosted_sliders_dark_1280x820.png"))
+            .expect("save w3_settings_frosted_sliders_dark_1280x820.png");
+        ui.settings.theme_mode = AppThemeMode::Light;
+        for _ in 0..4 {
+            ui.step_and_render_ex(&mut renderer, 0.016, false);
+        }
+        renderer
+            .save_backbuffer_to_png(&p.join("w3_settings_frosted_sliders_light_1280x820.png"))
+            .expect("save w3_settings_frosted_sliders_light_1280x820.png");
+    }
+
+    for style in [UiSurfaceStyle::LiquidGlass, UiSurfaceStyle::Solid] {
+        ui.settings.set_surface_style(style);
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+        assert!(
+            !ui.hit_regions
+                .iter()
+                .any(|hr| matches!(hr.action, UiAction::ScrubFrostedGlassResolution(_))),
+            "Resolution slider must NOT appear when {style:?} is active"
+        );
+    }
+    assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+    Theme::set_light_mode(prev_light);
+    drop(ui);
+    drop(renderer);
+    destroy_offscreen_test_window(hwnd, com_init);
+}
+
+#[test]
 fn cover_flow_no_banner_sidebar_adaptation_and_full_window_stage_proof() {
     use super::settings_model::TOP_BAR_GUARD_H;
     use windows::core::w;
@@ -17648,6 +17789,506 @@ fn cover_flow_no_banner_sidebar_adaptation_and_full_window_stage_proof() {
 
     Theme::set_light_mode(false);
     drop(ui);
+    drop(renderer);
+    destroy_offscreen_test_window(hwnd, com_init);
+}
+
+#[test]
+fn frosted_glass_resolution_pixel_and_cache_invalidation_proof() {
+    let prev_light = Theme::is_light();
+    Theme::reset_custom_palettes();
+    let (hwnd, com_init, mut renderer) =
+        create_offscreen_test_renderer(windows::core::w!("AMLightFrostedResPixelProof"));
+    renderer.resize(1280, 820, 1.0);
+    renderer.set_light_mode(false);
+    Theme::set_light_mode(false);
+    renderer.set_surface_style(UiSurfaceStyle::FrostedGlass);
+    renderer.set_frosted_glass_opacity(0.42);
+    renderer.set_glass_refraction_blend(1.0);
+
+    let draw_pattern = |r: &mut D2DRenderer, area: RectF| {
+        let palette = [
+            Color::rgb(245, 58, 72),
+            Color::rgb(248, 198, 36),
+            Color::rgb(32, 206, 152),
+            Color::rgb(40, 124, 248),
+            Color::rgb(176, 82, 242),
+            Color::rgb(248, 248, 252),
+        ];
+        let tile = 22.0f32;
+        let cols = (area.w / tile).ceil() as usize;
+        let rows = (area.h / tile).ceil() as usize;
+        for row in 0..rows {
+            for col in 0..cols {
+                let c = palette[(row + col * 2) % palette.len()];
+                r.fill_rect(
+                    RectF::new(area.x + col as f32 * tile, area.y + row as f32 * tile, tile, tile),
+                    c,
+                );
+            }
+        }
+    };
+
+    let render_at_res = |r: &mut D2DRenderer, res: f32, dirty_mask: u32| -> (Vec<u8>, crate::d2d_renderer::RenderFrameStats) {
+        r.set_frosted_glass_resolution(res);
+        r.step_glass_animations(1.0);
+        r.begin_draw(Color::rgb(18, 20, 26));
+        draw_pattern(r, RectF::new(0.0, 0.0, 1280.0, 820.0));
+        // Bold macro color blocks behind sidebar so even heavy frosted diffusion differs between 25% & 100%
+        for row in 0..8usize {
+            for col in 0..3usize {
+                let c = if (row + col) % 2 == 0 {
+                    Color::rgb(245, 58, 72)
+                } else {
+                    Color::rgb(32, 132, 248)
+                };
+                r.fill_rect(
+                    RectF::new(col as f32 * 88.0, row as f32 * 104.0, 88.0, 104.0),
+                    c,
+                );
+            }
+        }
+        r.draw_frosted_custom_bg_sidebar(
+            RectF::new(0.0, 0.0, 264.0, 820.0),
+            false,
+            Theme::sidebar_glass(),
+            false,
+            VisualRenderTier::Balanced,
+            false,
+            true,
+        );
+        r.begin_glass_backdrop_snapshot_strips_ex(false, 220.0, 220.0, None, dirty_mask);
+        r.draw_liquid_glass(
+            RectF::new(340.0, 60.0, 560.0, 120.0),
+            26.0,
+            18.0,
+            Theme::glass_regular_fill(),
+            Theme::glass_rim_light(),
+            false,
+        );
+        // Local popover outside top/bottom strips
+        r.draw_liquid_glass(
+            RectF::new(340.0, 320.0, 560.0, 160.0),
+            24.0,
+            18.0,
+            Theme::glass_regular_fill(),
+            Theme::glass_rim_light(),
+            false,
+        );
+        r.end_glass_backdrop_snapshot();
+        r.end_window_draw_and_present(0.0, true, 0);
+        let (_, _, px) = r.readback_backbuffer_bgra().expect("readback");
+        (px, r.frame_stats())
+    };
+
+    let (px_25, _) = render_at_res(&mut renderer, 0.25, BACKDROP_DIRTY_ALL);
+    // Changing resolution must invalidate cached strips even when dirty_mask == 0!
+    let (px_100, st_100) = render_at_res(&mut renderer, 1.00, 0);
+    assert!(
+        st_100.glass_snapshot_blurs >= 1,
+        "set_frosted_glass_resolution must invalidate cached frosted strips and re-blur even when dirty_mask == 0"
+    );
+
+    let region_diff_and_contrast = |a: &[u8], b: &[u8], rc: RectF| -> (u64, f64, f64) {
+        let mut diff = 0u64;
+        let mut grad_a = 0f64;
+        let mut grad_b = 0f64;
+        for y in (rc.y as usize)..((rc.bottom() as usize).saturating_sub(1)) {
+            for x in (rc.x as usize)..((rc.right() as usize).saturating_sub(1)) {
+                let i = (y * 1280 + x) * 4;
+                let ir = (y * 1280 + x + 1) * 4;
+                for c in 0..3 {
+                    diff += (a[i + c] as i32 - b[i + c] as i32).unsigned_abs() as u64;
+                    grad_a += (a[i + c] as f64 - a[ir + c] as f64).abs();
+                    grad_b += (b[i + c] as f64 - b[ir + c] as f64).abs();
+                }
+            }
+        }
+        (diff, grad_a, grad_b)
+    };
+
+    let (cap_diff, cap_g25, cap_g100) =
+        region_diff_and_contrast(&px_25, &px_100, RectF::new(360.0, 80.0, 520.0, 80.0));
+    assert!(
+        cap_diff > 500_000,
+        "FrostedGlass capsule at 25% vs 100% must visibly differ (diff={cap_diff})"
+    );
+    assert!(
+        cap_g100 > cap_g25 * 1.35,
+        "100% frosted resolution must preserve sharper fine-grain detail than 25% (grad25={cap_g25:.0}, grad100={cap_g100:.0})"
+    );
+
+    let (pop_diff, pop_g25, pop_g100) =
+        region_diff_and_contrast(&px_25, &px_100, RectF::new(360.0, 340.0, 520.0, 120.0));
+    assert!(
+        pop_diff > 500_000 && pop_g100 > pop_g25 * 1.35,
+        "Local FrostedGlass popover at 25% vs 100% must differ and sharpen (diff={pop_diff}, g25={pop_g25:.0}, g100={pop_g100:.0})"
+    );
+
+    let (sb_diff, sb_g25, sb_g100) =
+        region_diff_and_contrast(&px_25, &px_100, RectF::new(24.0, 80.0, 210.0, 660.0));
+    assert!(
+        sb_diff > 10_000 && sb_g100 > sb_g25,
+        "Custom-bg frosted sidebar at 25% vs 100% must differ and sharpen (diff={sb_diff}, g25={sb_g25:.0}, g100={sb_g100:.0})"
+    );
+
+    if let Ok(dir) = std::env::var("AM_LIGHT_SAVE_W3_GLASS_PROOF_DIR") {
+        let p = std::path::PathBuf::from(&dir);
+        let _ = std::fs::create_dir_all(&p);
+        renderer.begin_draw(Color::rgb(20, 22, 28));
+        for (half_idx, is_light) in [(0usize, false), (1usize, true)] {
+            let y0 = half_idx as f32 * 410.0;
+            Theme::set_light_mode(is_light);
+            renderer.set_light_mode(is_light);
+            renderer.fill_rect(
+                RectF::new(0.0, y0, 1280.0, 410.0),
+                if is_light {
+                    Color::rgb(242, 245, 250)
+                } else {
+                    Color::rgb(20, 22, 28)
+                },
+            );
+            renderer.draw_text(
+                if is_light {
+                    "Light Mode · FrostedGlass Resolution Comparison (25% / 50% Default / 100%)"
+                } else {
+                    "Dark Mode · FrostedGlass Resolution Comparison (25% / 50% Default / 100%)"
+                },
+                RectF::new(36.0, y0 + 16.0, 1208.0, 26.0),
+                15.5,
+                600,
+                Theme::text_primary(),
+                TextAlign::Left,
+                true,
+                false,
+            );
+            for (ci, (lbl, res)) in [
+                ("25% (Low / Coarse)", 0.25f32),
+                ("50% (Default)", 0.50),
+                ("100% (Full / Fine)", 1.00),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let bx = 36.0 + ci as f32 * 412.0;
+                let bg_rc = RectF::new(bx, y0 + 54.0, 384.0, 326.0);
+                renderer.push_clip(bg_rc);
+                draw_pattern(&mut renderer, bg_rc);
+                renderer.pop_clip();
+                renderer.set_frosted_glass_resolution(res);
+                renderer.set_frosted_glass_opacity(0.42);
+                renderer.draw_liquid_glass(
+                    RectF::new(bx + 24.0, y0 + 88.0, 336.0, 108.0),
+                    24.0,
+                    18.0,
+                    Theme::glass_regular_fill(),
+                    Theme::glass_rim_light(),
+                    false,
+                );
+                renderer.draw_text(
+                    lbl,
+                    RectF::new(bx + 24.0, y0 + 88.0, 336.0, 108.0),
+                    15.0,
+                    700,
+                    Theme::text_primary(),
+                    TextAlign::Center,
+                    true,
+                    false,
+                );
+                renderer.draw_liquid_glass_floating_button(
+                    RectF::new(bx + 24.0, y0 + 228.0, 336.0, 64.0),
+                    22.0,
+                    GlassBtnVariant::Regular,
+                    false,
+                    false,
+                    (0.0, 0.0),
+                    false,
+                );
+                renderer.draw_text(
+                    "Floating Control · Button",
+                    RectF::new(bx + 24.0, y0 + 228.0, 336.0, 64.0),
+                    13.5,
+                    600,
+                    Theme::text_primary(),
+                    TextAlign::Center,
+                    true,
+                    false,
+                );
+            }
+        }
+        renderer.end_window_draw_and_present(0.0, true, 0);
+        renderer
+            .save_backbuffer_to_png(&p.join("w3_frosted_resolution_compare_1280x820.png"))
+            .expect("save w3_frosted_resolution_compare_1280x820.png");
+    }
+
+    assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+    Theme::set_light_mode(prev_light);
+    drop(renderer);
+    destroy_offscreen_test_window(hwnd, com_init);
+}
+
+#[test]
+fn sidebar_reflection_continuous_during_album_open_settled_and_close() {
+    let prev_light = Theme::is_light();
+    Theme::reset_custom_palettes();
+    let (hwnd, com_init, mut renderer) =
+        create_offscreen_test_renderer(windows::core::w!("AMLightSidebarReflectAlbumTrans"));
+    renderer.resize(1280, 820, 1.0);
+
+    let make_art = |c0: (u8, u8, u8), c1: (u8, u8, u8)| -> crate::d2d_renderer::DecodedArtworkCpu {
+        let mut pixels = vec![0u8; 64 * 64 * 4];
+        for y in 0..64usize {
+            let fy = y as f32 / 63.0;
+            for x in 0..64usize {
+                let fx = x as f32 / 63.0;
+                let t = (fx * 0.5 + fy * 0.5).clamp(0.0, 1.0);
+                let i = (y * 64 + x) * 4;
+                pixels[i] = (c0.2 as f32 * (1.0 - t) + c1.2 as f32 * t).round() as u8;
+                pixels[i + 1] = (c0.1 as f32 * (1.0 - t) + c1.1 as f32 * t).round() as u8;
+                pixels[i + 2] = (c0.0 as f32 * (1.0 - t) + c1.0 as f32 * t).round() as u8;
+                pixels[i + 3] = 255;
+            }
+        }
+        let col0 = Color::rgb(c0.0, c0.1, c0.2);
+        let col1 = Color::rgb(c1.0, c1.1, c1.2);
+        crate::d2d_renderer::DecodedArtworkCpu {
+            pixels,
+            width: 64,
+            height: 64,
+            palette: [col0, col1, col0.lerp(col1, 0.5), col1],
+        }
+    };
+
+    let gold_url = "https://example.test/w3_gold.jpg".to_string();
+    let emerald_url = "https://example.test/w3_emerald.jpg".to_string();
+    let coral_url = "https://example.test/w3_coral.jpg".to_string();
+    for (url, c0, c1) in [
+        (&gold_url, (250, 206, 34), (242, 146, 18)),
+        (&emerald_url, (18, 214, 136), (12, 132, 88)),
+        (&coral_url, (244, 62, 78), (186, 26, 62)),
+    ] {
+        assert!(renderer.upload_decoded_artwork(url.clone(), make_art(c0, c1), false));
+        assert!(renderer.upload_decoded_artwork(url.clone(), make_art(c0, c1), true));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(210));
+
+    let make_card = |id: &str, title: &str, url: &str| PlatformCard {
+        id: id.to_string(),
+        kind: "albums".to_string(),
+        title: title.to_string(),
+        subtitle: "Studio Album".to_string(),
+        artwork_url: Some(url.to_string()),
+        description: String::new(),
+        badge: None,
+        track_input: None,
+        play_count: None,
+        item_count: Some(8),
+        motion_video_url: None,
+        motion_tall_video_url: None,
+    };
+
+    let proof_dir = std::env::var("AM_LIGHT_SAVE_W3_GLASS_PROOF_DIR")
+        .ok()
+        .map(std::path::PathBuf::from);
+    if let Some(ref d) = proof_dir {
+        let _ = std::fs::create_dir_all(d);
+    }
+
+    for style in [UiSurfaceStyle::LiquidGlass, UiSurfaceStyle::FrostedGlass, UiSurfaceStyle::Solid] {
+        let mut ui = AppUi::new(0);
+        ui.settings.theme_mode = AppThemeMode::Dark;
+        ui.settings.reduce_motion = false;
+        ui.settings.motion_artwork_enabled = false;
+        ui.settings.visual_render_tier = VisualRenderTier::Balanced;
+        ui.settings.set_surface_style(style);
+        ui.settings.frosted_glass_opacity = 0.60;
+        ui.settings.frosted_glass_resolution = 0.75;
+        ui.route = PageRoute::Home;
+        ui.route_trans = 1.0;
+        ui.sidebar_open_spring.snap(1.0);
+        ui.home_sections = vec![HomeSection {
+            id: "recent".to_string(),
+            title: "最近播放".to_string(),
+            subtitle: String::new(),
+            layout: HomeSectionLayout::SquareShelf,
+            items: vec![
+                make_card("alb-gold", "Golden Horizon", &gold_url),
+                make_card("alb-emerald", "Emerald Drift", &emerald_url),
+                make_card("alb-coral", "Crimson Tide", &coral_url),
+            ],
+            tracks: Vec::new(),
+            more: ShelfMoreTarget::None,
+        }];
+
+        // Home baseline
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+        let st_home = renderer.frame_stats();
+        let (_, _, home_px) = renderer.readback_backbuffer_bgra().expect("readback home");
+        if style.uses_live_backdrop() {
+            assert!(
+                st_home.sidebar_reflect_captures >= 1,
+                "{style:?}: Home must capture sidebar reflection"
+            );
+        } else {
+            assert_eq!(st_home.sidebar_reflect_captures, 0);
+        }
+
+        // Open album mid-transition (`expand_t = 0.45`)
+        ui.execute_action(UiAction::OpenContainerFromCard {
+            kind: "albums".to_string(),
+            id: "alb-emerald".to_string(),
+            title_hint: "Emerald Drift".to_string(),
+            artwork_url: Some(emerald_url.clone()),
+            motion_video_url: None,
+            card_rect: RectF::new(520.0, 210.0, 200.0, 200.0),
+            card_radius: 14.0,
+        });
+        ui.detail_loading = false;
+        ui.detail_data = Some(ContainerDetailData {
+            id: "alb-emerald".to_string(),
+            kind: "albums".to_string(),
+            title: "Emerald Drift".to_string(),
+            subtitle: "Studio Ensemble · 2026".to_string(),
+            description: "Vibrant lossless album artwork reflection check.".to_string(),
+            artwork_url: Some(emerald_url.clone()),
+            motion_video_url: None,
+            tracks: (1..=6)
+                .map(|i| test_track(&format!("tr-{i}"), &format!("Track {i}"), "Studio Ensemble"))
+                .collect(),
+            related_albums: Vec::new(),
+            release_sections: Vec::new(),
+        });
+        if let Some(ref mut ab) = ui.album_bg_expand {
+            ab.palette = [
+                Color::rgb(18, 214, 136),
+                Color::rgb(12, 132, 88),
+                Color::rgb(14, 174, 112),
+                Color::rgb(32, 224, 148),
+            ];
+            ab.palette_resolved = true;
+            ab.palette_transitioning = false;
+        }
+        ui.album_bg_expand_spring.snap(0.45);
+        ui.step_and_render_ex(&mut renderer, 0.001, false);
+        let st_open = renderer.frame_stats();
+        if style.uses_live_backdrop() {
+            assert!(
+                st_open.sidebar_reflect_captures >= 1,
+                "{style:?}: mid-open album transition (expand_t=0.45) must keep sidebar reflection active!"
+            );
+        } else {
+            assert_eq!(st_open.sidebar_reflect_captures, 0);
+        }
+        if style == UiSurfaceStyle::LiquidGlass {
+            if let Some(ref d) = proof_dir {
+                renderer
+                    .save_backbuffer_to_png(&d.join("w3_album_open_mid_reflect_1280x820.png"))
+                    .expect("save w3_album_open_mid_reflect_1280x820.png");
+            }
+        }
+
+        // Settled on album detail (`expand_t = 1.0`) -> first settled frame captures, next hits cache
+        if let Some(ref mut ab) = ui.album_bg_expand {
+            if let Some(pal) = renderer.get_artwork_palette(&emerald_url) {
+                ab.palette = pal;
+            }
+            ab.palette_resolved = true;
+            ab.palette_transitioning = false;
+            ab.underlay_palette = None;
+        }
+        ui.album_bg_expand_spring.snap(1.0);
+        ui.cover_launch_anim = None;
+        ui.route_trans = 1.0;
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+        let st_settled_1 = renderer.frame_stats();
+        let (_, _, settled_px) = renderer.readback_backbuffer_bgra().expect("readback settled");
+        if style.uses_live_backdrop() {
+            assert!(
+                st_settled_1.sidebar_reflect_captures >= 1,
+                "{style:?}: settled album detail first frame must capture sidebar reflection"
+            );
+            // Verify sidebar retains emerald album backdrop wave & hero reflection (not flat neutral opaque grey)
+            let si = (220usize * 1280 + 236usize) * 4;
+            let (sb, sg, sr) = (settled_px[si], settled_px[si + 1], settled_px[si + 2]);
+            assert!(
+                sg > sr.saturating_add(16),
+                "{style:?}: settled album sidebar (236,220) must preserve emerald album tint & reflection, got RGB=({sr},{sg},{sb})"
+            );
+            if style == UiSurfaceStyle::LiquidGlass {
+                if let Some(ref d) = proof_dir {
+                    renderer
+                        .save_backbuffer_to_png(&d.join("w3_album_settled_reflect_1280x820.png"))
+                        .expect("save w3_album_settled_reflect_1280x820.png");
+                }
+            }
+            ui.step_and_render_ex(&mut renderer, 0.016, false);
+            let st_settled_2 = renderer.frame_stats();
+            assert_eq!(
+                st_settled_2.sidebar_reflect_captures, 0,
+                "{style:?}: idle settled album detail must hit sidebar reflection cache"
+            );
+            assert_eq!(st_settled_2.sidebar_reflect_cache_hits, 1);
+        } else {
+            assert_eq!(st_settled_1.sidebar_reflect_captures, 0);
+        }
+
+        // Closing album mid-transition (`is_closing = true, expand_t = 0.45`)
+        ui.navigate_to(PageRoute::Home);
+        if let Some(ref mut ab) = ui.album_bg_expand {
+            ab.is_closing = true;
+            ab.origin_rect = RectF::new(520.0, 210.0, 200.0, 200.0);
+            ab.palette = [
+                Color::rgb(236, 48, 72),
+                Color::rgb(176, 22, 62),
+                Color::rgb(142, 18, 48),
+                Color::rgb(246, 78, 92),
+            ];
+        }
+        ui.album_bg_expand_spring.snap(0.45);
+        ui.step_and_render_ex(&mut renderer, 0.001, false);
+        let st_close = renderer.frame_stats();
+        if style.uses_live_backdrop() {
+            assert!(
+                st_close.sidebar_reflect_captures >= 1,
+                "{style:?}: mid-close album transition (is_closing=true, expand_t=0.45) must keep sidebar reflection active!"
+            );
+        } else {
+            assert_eq!(st_close.sidebar_reflect_captures, 0);
+        }
+        if style == UiSurfaceStyle::FrostedGlass {
+            if let Some(ref d) = proof_dir {
+                renderer
+                    .save_backbuffer_to_png(&d.join("w3_album_close_mid_reflect_frosted_1280x820.png"))
+                    .expect("save w3_album_close_mid_reflect_frosted_1280x820.png");
+            }
+        }
+
+        // Near-zero retract (`expand_t = 0.010`) must blend seamlessly into Home baseline (`Standard`)
+        // without an abrupt pop in sidebar reflection luminance/hue (diff <= 4 per channel at edge).
+        if style.uses_live_backdrop() {
+            ui.route_trans = 1.0;
+            ui.cover_return_anim = None;
+            ui.album_bg_expand_spring.snap(0.012);
+            ui.step_and_render_ex(&mut renderer, 0.001, false);
+            let (_, _, near_end_px) = renderer.readback_backbuffer_bgra().expect("readback near end");
+            let mut max_ch_diff = 0u8;
+            for y in 260..340usize {
+                let i = (y * 1280 + 244usize) * 4;
+                for c in 0..3 {
+                    max_ch_diff = max_ch_diff.max(home_px[i + c].abs_diff(near_end_px[i + c]));
+                }
+            }
+            assert!(
+                max_ch_diff <= 6,
+                "{style:?}: sidebar right-edge reflection must stay continuous at end of album close (max_ch_diff={max_ch_diff})"
+            );
+        }
+        drop(ui);
+    }
+
+    assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+    Theme::set_light_mode(prev_light);
     drop(renderer);
     destroy_offscreen_test_window(hwnd, com_init);
 }

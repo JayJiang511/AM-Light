@@ -62,6 +62,25 @@ impl D2DRenderer {
         (base * role_scale + hover_lift).clamp(0.10, 0.97)
     }
 
+    /// Computes D2D Gaussian blur standard deviation in the resolution-scaled frosted target:
+    /// `0.25` keeps a broad, coarse low-res frost (~10.4 DIP world sigma in 1/4-res buffer),
+    /// `0.50` delivers balanced frost (~8.2 DIP in 1/2-res buffer), and `1.00` renders crisp
+    /// fine-grain full-resolution frosted glass (~3.8 DIP in 1:1 buffer).
+    #[inline]
+    pub(in crate::d2d_renderer) fn frosted_d2d_sigma_scaled(&self, dpi_scale: f32) -> f32 {
+        let s = if dpi_scale.is_finite() {
+            dpi_scale.clamp(1.0, 4.0)
+        } else {
+            1.0
+        };
+        let res = self.frosted_glass_resolution_clamped();
+        let t_res = ((res - MIN_FROSTED_GLASS_RESOLUTION)
+            / (MAX_FROSTED_GLASS_RESOLUTION - MIN_FROSTED_GLASS_RESOLUTION))
+            .clamp(0.0, 1.0);
+        let world_sigma = (10.4 - 6.6 * t_res) * s;
+        (world_sigma * res).clamp(1.6, 12.0)
+    }
+
     /// Draws the hover border highlight for a floating `FrostedGlass` or `Solid` container
     /// surface (e.g. MiniPlayer capsule). No-op in `LiquidGlass`.
     /// `FrostedGlass` uses a strictly non-directional, cursor-independent uniform highlight;
@@ -1157,12 +1176,22 @@ impl D2DRenderer {
         // pyramid downsample + zero-refraction Gaussian frosted shader!
         let fast_frosted = style == UiSurfaceStyle::FrostedGlass;
         let use_gpu_glass = self.liquid_glass_gpu.is_some() && !self.in_lyrics_transition_sheet;
-        let half_w = (self.width_px / 2).max(32);
-        let half_h = (self.height_px / 2).max(32);
+        let d2d_scale = if fast_frosted {
+            self.frosted_glass_resolution_clamped()
+        } else {
+            0.5
+        };
+        let frosted_res_q = (self.frosted_glass_resolution_clamped() * 100.0).round() as u32;
+        let half_w = ((self.width_px as f32) * d2d_scale)
+            .round()
+            .clamp(16.0, self.width_px.max(16) as f32) as u32;
+        let half_h = ((self.height_px as f32) * d2d_scale)
+            .round()
+            .clamp(16.0, self.height_px.max(16) as f32) as u32;
         let s = self.dpi_scale.max(1.0);
         let dpi_q = (s * 100.0).round() as u32;
         let pad_px = ((if use_gpu_glass { 28.0 } else { 24.0 }) * s).ceil() as u32;
-        let blur_margin_half = (6.0 * s).ceil();
+        let blur_margin_half = (12.0 * s * d2d_scale).ceil().max(4.0);
         let raw_top_px = ((top_dip.max(0.0) * s).ceil() as u32).min(self.height_px);
         let raw_bot_h = ((bottom_dip.max(0.0) * s).ceil() as u32).min(self.height_px);
         let raw_bot_px = self.height_px.saturating_sub(raw_bot_h);
@@ -1199,14 +1228,19 @@ impl D2DRenderer {
             || self.glass_cache_h_px != self.height_px
             || self.glass_cache_dpi_q != dpi_q
             || self.glass_cache_lyrics_sheet != self.in_lyrics_transition_sheet
-            || self.glass_cache_surface_style != style;
+            || self.glass_cache_surface_style != style
+            || (fast_frosted && self.glass_cache_frosted_res_q != frosted_res_q);
         if global_mismatch {
             self.glass_cache_valid_top = false;
             self.glass_cache_valid_bot = false;
         }
 
-        let top_half_h = ((copy_top_px + 1) / 2).max(16);
-        let bot_half_h = ((bot_copy_h + 1) / 2).max(16);
+        let top_half_h = ((copy_top_px as f32) * d2d_scale)
+            .round()
+            .clamp(8.0, copy_top_px.max(8) as f32) as u32;
+        let bot_half_h = ((bot_copy_h as f32) * d2d_scale)
+            .round()
+            .clamp(8.0, bot_copy_h.max(8) as f32) as u32;
 
         // Honor glass X-spans: capture only the padded horizontal union that glass surfaces
         // in each strip can sample (16 px snapped so mip texel phase matches full width).
@@ -1400,6 +1434,7 @@ impl D2DRenderer {
                 self.glass_cache_dpi_q = dpi_q;
                 self.glass_cache_lyrics_sheet = self.in_lyrics_transition_sheet;
                 self.glass_cache_surface_style = style;
+                self.glass_cache_frosted_res_q = frosted_res_q;
                 if use_strips {
                     if draw_top {
                         self.glass_cache_valid_top = true;
@@ -1638,7 +1673,7 @@ impl D2DRenderer {
             self.dc.GetTransform(&mut saved_xf);
             let sx_to_half = (half_w as f32) / (self.width_px as f32);
             let sigma_half = if style == UiSurfaceStyle::FrostedGlass {
-                (6.4 * self.dpi_scale * 0.5).clamp(2.6, 8.5)
+                self.frosted_d2d_sigma_scaled(self.dpi_scale)
             } else {
                 (3.8 * self.dpi_scale * 0.5).clamp(1.6, 5.5)
             };
@@ -1902,6 +1937,7 @@ impl D2DRenderer {
                     self.glass_cache_dpi_q = dpi_q;
                     self.glass_cache_lyrics_sheet = self.in_lyrics_transition_sheet;
                     self.glass_cache_surface_style = style;
+                    self.glass_cache_frosted_res_q = frosted_res_q;
                     if draw_top {
                         self.glass_cache_valid_top = true;
                         self.glass_cache_top_px = raw_top_px;
@@ -2461,7 +2497,7 @@ impl D2DRenderer {
                 };
                 (bounded, rx_px, ry_px, true)
             } else {
-                // Tight local 0.5x half-res Gaussian blur for floating popovers/menus outside strip snapshot
+                // Tight local resolution-scaled Gaussian blur for floating popovers/menus outside strip snapshot
                 let pad_px = (18.0 * s).ceil();
                 let px_l = ((rx_px - pad_px).floor() as i32)
                     .clamp(0, self.width_px as i32 - 1) as u32;
@@ -2476,8 +2512,13 @@ impl D2DRenderer {
                 }
                 let cap_w = px_r - px_l;
                 let cap_h = px_b - px_t;
-                let loc_half_w = (cap_w / 2).max(16);
-                let loc_half_h = (cap_h / 2).max(16);
+                let frost_scale = self.frosted_glass_resolution_clamped();
+                let loc_half_w = ((cap_w as f32) * frost_scale)
+                    .round()
+                    .clamp(12.0, cap_w.max(12) as f32) as u32;
+                let loc_half_h = ((cap_h as f32) * frost_scale)
+                    .round()
+                    .clamp(12.0, cap_h.max(12) as f32) as u32;
 
                 let Some(active_tgt) = self.active_draw_target().cloned() else {
                     return false;
@@ -2613,7 +2654,7 @@ impl D2DRenderer {
                 self.dc.SetTarget(hblur);
                 self.dc.SetDpi(96.0, 96.0);
                 self.dc.SetTransform(&Matrix3x2::identity());
-                let sigma_half = (6.8 * s * 0.5).clamp(2.8, 9.0);
+                let sigma_half = self.frosted_d2d_sigma_scaled(s);
                 let opt = D2D1_GAUSSIANBLUR_OPTIMIZATION_SPEED.0 as u32;
                 let border_mode = D2D1_BORDER_MODE_HARD.0 as u32;
                 if let Ok(down_out) = loc_down.GetOutput() {
@@ -3474,13 +3515,14 @@ impl D2DRenderer {
             self.glass_local_fallback_pending_flush.set(false);
             self.bump_stat(|st| st.glass_snapshot_flushes += 1);
             let ok = if let Some(ref mut gpu) = self.liquid_glass_gpu {
-                gpu.capture_and_build_pyramid(
+                gpu.capture_and_build_pyramid_ex(
                     GlassBackdropSlot::LocalRegion,
                     &active_tgt,
                     px_l,
                     px_t,
                     cap_w,
                     cap_h,
+                    params.frosted_only,
                 )
             } else {
                 false
@@ -4190,6 +4232,123 @@ impl D2DRenderer {
         }
     }
 
+    /// Resolves effective sidebar blur `(down_div, sigma_down, blur_opt)`, scaling by
+    /// `self.frosted_glass_resolution` (`0.25..=1.00`, default `0.50`) when `FrostedGlass` is active.
+    #[inline]
+    pub(in crate::d2d_renderer) fn sidebar_blur_params(
+        &self,
+        render_tier: VisualRenderTier,
+        dpi_scale: f32,
+    ) -> (f32, f32, u32) {
+        let (base_div, base_sigma, base_opt) =
+            Self::sidebar_reflect_tier_params(render_tier, dpi_scale);
+        if self.surface_style != UiSurfaceStyle::FrostedGlass {
+            return (base_div, base_sigma, base_opt);
+        }
+        let s = if dpi_scale.is_finite() {
+            dpi_scale.clamp(1.0, 4.0)
+        } else {
+            1.0
+        };
+        let res = self.frosted_glass_resolution_clamped();
+        let rel = res / DEFAULT_FROSTED_GLASS_RESOLUTION;
+        let down_div = (base_div / rel).clamp(1.5, 16.0);
+        let t_res = ((res - MIN_FROSTED_GLASS_RESOLUTION)
+            / (MAX_FROSTED_GLASS_RESOLUTION - MIN_FROSTED_GLASS_RESOLUTION))
+            .clamp(0.0, 1.0);
+        let world_sigma = (64.0 - 28.0 * t_res) * s;
+        let sigma_down = (world_sigma / down_div).clamp(3.0, 22.0);
+        let opt = if res >= 0.75 {
+            D2D1_GAUSSIANBLUR_OPTIMIZATION_BALANCED.0 as u32
+        } else {
+            base_opt
+        };
+        (down_div, sigma_down, opt)
+    }
+
+    /// Computes `(base_top, base_bot, top_sheen_alpha, base_alpha)` for the docked frosted sidebar
+    /// base gradient so Z=0 pre-fills during `album_bg_expand` match `Standard` mode 1:1.
+    #[inline]
+    pub(in crate::d2d_renderer) fn frosted_sidebar_base_colors(
+        &self,
+        is_light: bool,
+        frosted_tint: Color,
+        reduce_transparency: bool,
+    ) -> (Color, Color, f32, f32) {
+        let (base_top, base_bot, top_sheen_a) = if is_light {
+            (
+                frosted_tint.lerp(Color::rgb(255, 255, 255), 0.30).with_alpha(1.0),
+                frosted_tint.lerp(Color::rgb(230, 232, 240), 0.22).with_alpha(1.0),
+                0.085f32,
+            )
+        } else {
+            (
+                frosted_tint.lerp(Color::rgb(42, 41, 48), 0.18).with_alpha(1.0),
+                frosted_tint.lerp(Color::rgb(16, 15, 20), 0.20).with_alpha(1.0),
+                0.034f32,
+            )
+        };
+        let sb_base_alpha =
+            if !reduce_transparency && self.surface_style == UiSurfaceStyle::FrostedGlass {
+                self.frosted_fill_alpha(1.0, 0.0)
+            } else {
+                1.0
+            };
+        (base_top, base_bot, top_sheen_a, sb_base_alpha)
+    }
+
+    /// Draws ONLY the docked frosted sidebar base gradient (no reflection, no hairline) so it can
+    /// sit at Z=0 beneath a full-window expanding/retracting album color wave while matching
+    /// [`Self::draw_frosted_sidebar_with_right_reflection_cached`] seamlessly at `expand_t == 0.0`.
+    pub fn draw_frosted_sidebar_base_only(
+        &mut self,
+        sb_rect: RectF,
+        is_light: bool,
+        frosted_tint: Color,
+    ) {
+        if !sb_rect.w.is_finite()
+            || !sb_rect.h.is_finite()
+            || sb_rect.w <= 1.0
+            || sb_rect.h <= 1.0
+            || sb_rect.right() <= 0.5
+        {
+            return;
+        }
+        let s = self.dpi_scale.max(1.0);
+        let (base_top, base_bot, top_sheen_a, sb_base_alpha) =
+            self.frosted_sidebar_base_colors(is_light, frosted_tint, false);
+        let w_px = (sb_rect.w * s).ceil().clamp(2.0, 4096.0) as u32;
+        let h_px = (sb_rect.h * s).ceil().clamp(2.0, 4096.0) as u32;
+        let params = DitherAmbientParams {
+            width_px: w_px,
+            height_px: h_px,
+            mode: 0,
+            dpr: s,
+            base_top,
+            base_bot,
+            orb_pos_rad: [[0.0; 4]; 4],
+            orb_col: [Color::rgba(0, 0, 0, 0.0); 4],
+            top_sheen_h_px: 96.0 * s,
+            top_sheen_alpha: top_sheen_a,
+            dither_amp_lsb: 1.25,
+            global_alpha: sb_base_alpha,
+            origin_geom_px: [0.0; 4],
+            expand_params: [0.0; 4],
+        };
+        if !self.draw_dithered_surface_to_rect(DitherSurfaceSlot::Sidebar, sb_rect, params) {
+            self.fill_linear_gradient_rect(
+                sb_rect,
+                0.0,
+                sb_rect.x,
+                sb_rect.y,
+                sb_rect.x,
+                sb_rect.bottom(),
+                base_top.with_alpha(sb_base_alpha),
+                base_bot.with_alpha(sb_base_alpha),
+            );
+        }
+    }
+
     /// Renders an authentic iPadOS 26 frosted-glass (`毛玻璃`) sidebar that smoothly reflects
     /// ambient color and light from the already-rendered right-hand content immediately adjacent
     /// to `sb_rect` — 100% GPU-only (zero CPU readback, zero per-frame allocations after warm-up).
@@ -4235,6 +4394,39 @@ impl D2DRenderer {
         is_floating_card: bool,
         corner_radius: f32,
         right_content_fp: Option<u64>,
+    ) {
+        self.draw_frosted_sidebar_with_right_reflection_ex(
+            sb_rect,
+            sample_strip_w,
+            is_light,
+            frosted_tint,
+            reduce_transparency,
+            render_tier,
+            is_floating_card,
+            corner_radius,
+            right_content_fp,
+            false,
+        );
+    }
+
+    /// Extended variant of [`Self::draw_frosted_sidebar_with_right_reflection_cached`].
+    /// When `preserve_underlay` is `true` (used during `album_bg_expand` open/settled/close),
+    /// skips painting the Step-2 base gradient so the full-window expanding/retracting album color
+    /// wave drawn at Z=0 sweeps cleanly across `sb_rect`, while keeping live right-content
+    /// reflection, translucent diffusion glaze, and right-edge hairline continuously intact.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_frosted_sidebar_with_right_reflection_ex(
+        &mut self,
+        sb_rect: RectF,
+        sample_strip_w: f32,
+        is_light: bool,
+        frosted_tint: Color,
+        reduce_transparency: bool,
+        render_tier: VisualRenderTier,
+        is_floating_card: bool,
+        corner_radius: f32,
+        right_content_fp: Option<u64>,
+        preserve_underlay: bool,
     ) {
         if !sb_rect.w.is_finite()
             || !sb_rect.h.is_finite()
@@ -4315,9 +4507,14 @@ impl D2DRenderer {
         let cap_w = src_r_px.saturating_sub(src_x_px);
         let cap_h = src_b_px.saturating_sub(src_y_px);
 
-        let (down_div, sigma_down, blur_opt) = Self::sidebar_reflect_tier_params(render_tier, s);
-        let down_w = ((cap_w as f32) / down_div).ceil().clamp(8.0, 256.0) as u32;
-        let down_h = ((cap_h as f32) / down_div).ceil().clamp(16.0, 512.0) as u32;
+        let (down_div, sigma_down, blur_opt) = self.sidebar_blur_params(render_tier, s);
+        let (max_down_w, max_down_h) = if self.surface_style == UiSurfaceStyle::FrostedGlass {
+            (512.0, 1024.0)
+        } else {
+            (256.0, 512.0)
+        };
+        let down_w = ((cap_w as f32) / down_div).ceil().clamp(8.0, max_down_w) as u32;
+        let down_h = ((cap_h as f32) / down_div).ceil().clamp(16.0, max_down_h) as u32;
 
         let desired_cache_key = right_content_fp.map(|fp| {
             (
@@ -4689,61 +4886,48 @@ impl D2DRenderer {
         }
 
         // 2. Render smooth frosted-glass base inside `sb_rect` (zero-banding HLSL dither when
-        //    docked; continuous squircle clip when `is_floating_card`).
-        let (base_top, base_bot, top_sheen_a) = if is_light {
-            (
-                frosted_tint.lerp(Color::rgb(255, 255, 255), 0.30).with_alpha(1.0),
-                frosted_tint.lerp(Color::rgb(230, 232, 240), 0.22).with_alpha(1.0),
-                0.085f32,
-            )
-        } else {
-            (
-                frosted_tint.lerp(Color::rgb(42, 41, 48), 0.18).with_alpha(1.0),
-                frosted_tint.lerp(Color::rgb(16, 15, 20), 0.20).with_alpha(1.0),
-                0.034f32,
-            )
-        };
+        //    docked; continuous squircle clip when `is_floating_card`). Skipped when
+        //    `preserve_underlay` is true because Z=0 already drew the matching base + album wave.
+        let (base_top, base_bot, top_sheen_a, sb_base_alpha) =
+            self.frosted_sidebar_base_colors(is_light, frosted_tint, reduce_transparency);
         let frosted_sb_active =
             !reduce_transparency && self.surface_style == UiSurfaceStyle::FrostedGlass;
-        let sb_base_alpha = if frosted_sb_active {
-            self.frosted_fill_alpha(1.0, 0.0)
-        } else {
-            1.0
-        };
-        let drew_dithered_base = if !is_floating_card && rad <= 0.25 {
-            let w_px = (sb_rect.w * s).ceil().clamp(2.0, 4096.0) as u32;
-            let h_px = (sb_rect.h * s).ceil().clamp(2.0, 4096.0) as u32;
-            let params = DitherAmbientParams {
-                width_px: w_px,
-                height_px: h_px,
-                mode: 0,
-                dpr: s,
-                base_top,
-                base_bot,
-                orb_pos_rad: [[0.0; 4]; 4],
-                orb_col: [Color::rgba(0, 0, 0, 0.0); 4],
-                top_sheen_h_px: 96.0 * s,
-                top_sheen_alpha: top_sheen_a,
-                dither_amp_lsb: 1.25,
-                global_alpha: sb_base_alpha,
-                origin_geom_px: [0.0; 4],
-                expand_params: [0.0; 4],
+        if !preserve_underlay {
+            let drew_dithered_base = if !is_floating_card && rad <= 0.25 {
+                let w_px = (sb_rect.w * s).ceil().clamp(2.0, 4096.0) as u32;
+                let h_px = (sb_rect.h * s).ceil().clamp(2.0, 4096.0) as u32;
+                let params = DitherAmbientParams {
+                    width_px: w_px,
+                    height_px: h_px,
+                    mode: 0,
+                    dpr: s,
+                    base_top,
+                    base_bot,
+                    orb_pos_rad: [[0.0; 4]; 4],
+                    orb_col: [Color::rgba(0, 0, 0, 0.0); 4],
+                    top_sheen_h_px: 96.0 * s,
+                    top_sheen_alpha: top_sheen_a,
+                    dither_amp_lsb: 1.25,
+                    global_alpha: sb_base_alpha,
+                    origin_geom_px: [0.0; 4],
+                    expand_params: [0.0; 4],
+                };
+                self.draw_dithered_surface_to_rect(DitherSurfaceSlot::Sidebar, sb_rect, params)
+            } else {
+                false
             };
-            self.draw_dithered_surface_to_rect(DitherSurfaceSlot::Sidebar, sb_rect, params)
-        } else {
-            false
-        };
-        if !drew_dithered_base {
-            self.fill_linear_gradient_rect(
-                sb_rect,
-                rad,
-                sb_rect.x,
-                sb_rect.y,
-                sb_rect.x,
-                sb_rect.bottom(),
-                base_top.with_alpha(sb_base_alpha),
-                base_bot.with_alpha(sb_base_alpha),
-            );
+            if !drew_dithered_base {
+                self.fill_linear_gradient_rect(
+                    sb_rect,
+                    rad,
+                    sb_rect.x,
+                    sb_rect.y,
+                    sb_rect.x,
+                    sb_rect.bottom(),
+                    base_top.with_alpha(sb_base_alpha),
+                    base_bot.with_alpha(sb_base_alpha),
+                );
+            }
         }
 
         // 3. Composite pre-baked mirrored+masked reflection onto `sb_rect` (0 full-res PushLayer
@@ -4945,9 +5129,15 @@ impl D2DRenderer {
             if cap_w >= 4 && cap_h >= 4 {
                 if let Some(active_tgt) = self.active_draw_target().cloned() {
                     let (down_div, sigma_down, blur_opt) =
-                        Self::sidebar_reflect_tier_params(render_tier, s);
-                    let down_w = ((cap_w as f32) / down_div).ceil().clamp(8.0, 256.0) as u32;
-                    let down_h = ((cap_h as f32) / down_div).ceil().clamp(16.0, 512.0) as u32;
+                        self.sidebar_blur_params(render_tier, s);
+                    let (max_down_w, max_down_h) =
+                        if self.surface_style == UiSurfaceStyle::FrostedGlass {
+                            (512.0, 1024.0)
+                        } else {
+                            (256.0, 512.0)
+                        };
+                    let down_w = ((cap_w as f32) / down_div).ceil().clamp(8.0, max_down_w) as u32;
+                    let down_h = ((cap_h as f32) / down_div).ceil().clamp(16.0, max_down_h) as u32;
                     unsafe {
                         let want_premul =
                             self.premultiplied_swapchain || self.in_lyrics_transition_sheet;
@@ -5114,7 +5304,7 @@ impl D2DRenderer {
                                     self.flush_dc();
 
                                     blur.SetInput(0, &down_bmp, true);
-                                    let frost_sigma = (sigma_down * 0.72).clamp(3.0, 14.0);
+                                    let frost_sigma = (sigma_down * 0.72).clamp(2.5, 18.0);
                                     let border_mode = D2D1_BORDER_MODE_HARD.0 as u32;
                                     let _ = blur.SetValue(
                                         D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32,

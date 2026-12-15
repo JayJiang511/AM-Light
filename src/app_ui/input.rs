@@ -994,6 +994,11 @@ impl AppUi {
                     self.apply_drag_at(x, false);
                     return true;
                 }
+                UiAction::ScrubFrostedGlassResolution(bar_r) => {
+                    self.active_drag = Some(ActiveDrag::FrostedGlassResolution(bar_r));
+                    self.apply_drag_at(x, false);
+                    return true;
+                }
                 UiAction::ScrubCustomBgRed(bar_r) => {
                     self.active_drag = Some(ActiveDrag::CustomBgRed(bar_r));
                     self.apply_drag_at(x, false);
@@ -1473,6 +1478,17 @@ impl AppUi {
                 let raw = d2d_renderer::MIN_FROSTED_GLASS_OPACITY + t * span;
                 let snapped = (raw * 100.0).round() / 100.0;
                 self.settings.frosted_glass_opacity = clamp_frosted_glass_opacity(snapped);
+                if commit && self.wake_hwnd != 0 {
+                    self.save_settings();
+                }
+            }
+            ActiveDrag::FrostedGlassResolution(bar) => {
+                let t = ((x - bar.x) / bar.w.max(1.0)).clamp(0.0, 1.0);
+                let span = d2d_renderer::MAX_FROSTED_GLASS_RESOLUTION
+                    - d2d_renderer::MIN_FROSTED_GLASS_RESOLUTION;
+                let raw = d2d_renderer::MIN_FROSTED_GLASS_RESOLUTION + t * span;
+                let snapped = (raw * 20.0).round() / 20.0;
+                self.settings.frosted_glass_resolution = clamp_frosted_glass_resolution(snapped);
                 if commit && self.wake_hwnd != 0 {
                     self.save_settings();
                 }

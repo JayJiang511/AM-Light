@@ -1315,6 +1315,7 @@ impl D2DRenderer {
                 glass_cache_dpi_q: 0,
                 glass_cache_lyrics_sheet: false,
                 glass_cache_surface_style: UiSurfaceStyle::default(),
+                glass_cache_frosted_res_q: (DEFAULT_FROSTED_GLASS_RESOLUTION * 100.0).round() as u32,
                 glass_cache_top_px: 0,
                 glass_cache_bot_px: 0,
                 glass_cache_top_x_spans_px: [(0, 0); 2],
@@ -1342,6 +1343,7 @@ impl D2DRenderer {
                 glass_shadow_scale: 1.0,
                 surface_style: UiSurfaceStyle::default(),
                 frosted_glass_opacity: DEFAULT_FROSTED_GLASS_OPACITY,
+                frosted_glass_resolution: DEFAULT_FROSTED_GLASS_RESOLUTION,
                 light_mode: false,
                 #[cfg(feature = "full-app")]
                 custom_bg_engine: CustomBgEngine::default(),
@@ -1626,6 +1628,7 @@ impl D2DRenderer {
         if self.surface_style != style {
             self.surface_style = style;
             self.invalidate_glass_snapshot_cache();
+            self.sidebar_reflect_baked_key = None;
         }
     }
 
@@ -1650,6 +1653,40 @@ impl D2DRenderer {
     #[inline]
     pub fn frosted_glass_opacity(&self) -> f32 {
         self.frosted_glass_opacity
+    }
+
+    /// Sets user-adjustable frosted glass backdrop resolution scale (`0.25..=1.00`, default `0.50`).
+    /// Invalidates cached frosted backdrop strips and sidebar reflection buffers when changed.
+    #[inline]
+    pub fn set_frosted_glass_resolution(&mut self, resolution: f32) {
+        let clamped = if resolution.is_finite() {
+            resolution.clamp(MIN_FROSTED_GLASS_RESOLUTION, MAX_FROSTED_GLASS_RESOLUTION)
+        } else {
+            DEFAULT_FROSTED_GLASS_RESOLUTION
+        };
+        if (self.frosted_glass_resolution - clamped).abs() > 1e-4 {
+            self.frosted_glass_resolution = clamped;
+            if let Some(ref mut gpu) = self.liquid_glass_gpu {
+                gpu.set_frosted_glass_resolution(clamped);
+            }
+            self.invalidate_glass_snapshot_cache();
+            self.sidebar_reflect_baked_key = None;
+        }
+    }
+
+    #[inline]
+    pub fn frosted_glass_resolution(&self) -> f32 {
+        self.frosted_glass_resolution
+    }
+
+    #[inline]
+    pub(in crate::d2d_renderer) fn frosted_glass_resolution_clamped(&self) -> f32 {
+        if self.frosted_glass_resolution.is_finite() {
+            self.frosted_glass_resolution
+                .clamp(MIN_FROSTED_GLASS_RESOLUTION, MAX_FROSTED_GLASS_RESOLUTION)
+        } else {
+            DEFAULT_FROSTED_GLASS_RESOLUTION
+        }
     }
 
     /// Returns the active 3-tier visual rendering optimization profile.
@@ -2111,6 +2148,7 @@ impl D2DRenderer {
         self.glass_cache_w_px = 0;
         self.glass_cache_h_px = 0;
         self.glass_cache_dpi_q = 0;
+        self.glass_cache_frosted_res_q = 0;
         self.glass_cache_top_px = 0;
         self.glass_cache_bot_px = 0;
         self.glass_cache_top_x_span_count = 0;
