@@ -28,6 +28,11 @@ impl AppUi {
         r.set_surface_style(surface_style);
         r.set_frosted_glass_opacity(self.settings.frosted_glass_opacity);
         r.set_frosted_glass_resolution(self.settings.frosted_glass_resolution);
+        r.set_frosted_glass_border_light(if frame_is_light {
+            self.settings.frosted_glass_border_light_in_light
+        } else {
+            self.settings.frosted_glass_border_light_in_dark
+        });
         self.comments_modal.light = frame_is_light;
         let _ = r.set_lyrics_font_style(&self.settings.lyrics_font_style);
         let raw_dt = if dt_sec.is_finite() {
@@ -326,9 +331,11 @@ impl AppUi {
         };
         let want_lib = if self.sec_library_open { 1.0f32 } else { 0.0f32 };
         let want_pls = if self.sec_playlists_open { 1.0f32 } else { 0.0f32 };
+        let want_bili_seasons = if self.sec_bili_seasons_open { 1.0f32 } else { 0.0f32 };
         let want_min_disc = if self.minimal_sec_discover_open { 1.0f32 } else { 0.0f32 };
         let want_min_lib = if self.minimal_sec_library_open { 1.0f32 } else { 0.0f32 };
         let want_min_pls = if self.minimal_sec_playlists_open { 1.0f32 } else { 0.0f32 };
+        let want_min_bili_seasons = if self.minimal_sec_bili_seasons_open { 1.0f32 } else { 0.0f32 };
         let want_edit = if self.sidebar_edit_mode { 1.0f32 } else { 0.0f32 };
         let cur_sb_w = if is_narrow {
             0.0
@@ -359,9 +366,11 @@ impl AppUi {
             self.sidebar_open_spring.snap(want_sb);
             self.sec_library_spring.snap(want_lib);
             self.sec_playlists_spring.snap(want_pls);
+            self.sec_bili_seasons_spring.snap(want_bili_seasons);
             self.minimal_sec_discover_spring.snap(want_min_disc);
             self.minimal_sec_library_spring.snap(want_min_lib);
             self.minimal_sec_playlists_spring.snap(want_min_pls);
+            self.minimal_sec_bili_seasons_spring.snap(want_min_bili_seasons);
             self.sidebar_edit_spring.snap(want_edit);
             self.top_bar_guard_spring.snap(want_tb_guard);
             self.sidebar_sel_y_spring.snap(self.sidebar_sel_y_spring.target);
@@ -395,6 +404,12 @@ impl AppUi {
             if self.sec_playlists_spring.is_settled_norm() {
                 self.sec_playlists_spring.snap(self.sec_playlists_spring.target);
             }
+            self.sec_bili_seasons_spring.target = want_bili_seasons;
+            self.sec_bili_seasons_spring.step(dt);
+            if self.sec_bili_seasons_spring.is_settled_norm() {
+                self.sec_bili_seasons_spring
+                    .snap(self.sec_bili_seasons_spring.target);
+            }
             self.minimal_sec_discover_spring.target = want_min_disc;
             self.minimal_sec_discover_spring.step(dt);
             if self.minimal_sec_discover_spring.is_settled_norm() {
@@ -412,6 +427,12 @@ impl AppUi {
             if self.minimal_sec_playlists_spring.is_settled_norm() {
                 self.minimal_sec_playlists_spring
                     .snap(self.minimal_sec_playlists_spring.target);
+            }
+            self.minimal_sec_bili_seasons_spring.target = want_min_bili_seasons;
+            self.minimal_sec_bili_seasons_spring.step(dt);
+            if self.minimal_sec_bili_seasons_spring.is_settled_norm() {
+                self.minimal_sec_bili_seasons_spring
+                    .snap(self.minimal_sec_bili_seasons_spring.target);
             }
             self.sidebar_edit_spring.target = want_edit;
             self.sidebar_edit_spring.step(dt);

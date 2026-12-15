@@ -83,7 +83,10 @@ impl AppUi {
             {
                 let is_playlist_detail = is_sidebar_playlist_kind_for_backend(&kind, backend)
                     && (kind.contains("playlist")
-                        || matches!(kind.as_str(), "bili-fav" | "bili-toview" | "bili-history"))
+                        || matches!(
+                            kind.as_str(),
+                            "bili-fav" | "bili-toview" | "bili-history" | "bili-season" | "bili-series"
+                        ))
                     && kind != "am-virtual-playlist"
                     && !am_import::is_virtual_playlist_id(&id);
                 if is_playlist_detail {
@@ -1498,8 +1501,7 @@ impl AppUi {
                                 .cloned()
                                 .collect();
                             let bili_has_builtins = backend != PlaybackBackend::Bilibili
-                                || (sidebar_cards.iter().any(|c| c.kind == "bili-toview")
-                                    && sidebar_cards.iter().any(|c| c.kind == "bili-history"));
+                                || sidebar_cards.iter().any(|c| c.kind == "bili-toview");
                             if !sidebar_cards.is_empty() && bili_has_builtins {
                                 self.playlist_cache.upsert_sidebar_for(
                                     backend,

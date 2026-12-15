@@ -766,6 +766,12 @@ pub struct AppSettings {
     /// User-configurable frosted glass backdrop resolution scale (`0.25..=1.00`, default `0.50`).
     #[serde(default = "default_frosted_glass_resolution")]
     pub frosted_glass_resolution: f32,
+    /// Single-layer frosted glass border tone in Dark Mode (`false` = black, `true` = light/white).
+    #[serde(default)]
+    pub frosted_glass_border_light_in_dark: bool,
+    /// Single-layer frosted glass border tone in Light Mode (`false` = dark slate, `true` = light/white).
+    #[serde(default)]
+    pub frosted_glass_border_light_in_light: bool,
     #[serde(default)]
     pub liquid_glass_v2_migrated: bool,
     #[serde(default)]
@@ -1108,6 +1114,8 @@ impl Default for AppSettings {
             ui_surface_style: UiSurfaceStyle::LiquidGlass,
             frosted_glass_opacity: default_frosted_glass_opacity(),
             frosted_glass_resolution: default_frosted_glass_resolution(),
+            frosted_glass_border_light_in_dark: false,
+            frosted_glass_border_light_in_light: false,
             liquid_glass_v2_migrated: true,
             liquid_glass_style: LiquidGlassStyle::Auto,
             liquid_glass_refraction: default_liquid_glass_refraction(),

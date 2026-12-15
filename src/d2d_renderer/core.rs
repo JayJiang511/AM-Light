@@ -1344,6 +1344,7 @@ impl D2DRenderer {
                 surface_style: UiSurfaceStyle::default(),
                 frosted_glass_opacity: DEFAULT_FROSTED_GLASS_OPACITY,
                 frosted_glass_resolution: DEFAULT_FROSTED_GLASS_RESOLUTION,
+                frosted_glass_border_light: false,
                 light_mode: false,
                 #[cfg(feature = "full-app")]
                 custom_bg_engine: CustomBgEngine::default(),
@@ -1677,6 +1678,24 @@ impl D2DRenderer {
     #[inline]
     pub fn frosted_glass_resolution(&self) -> f32 {
         self.frosted_glass_resolution
+    }
+
+    /// Selects single-layer `FrostedGlass` perimeter border tone (`false` = black/dark slate,
+    /// `true` = luminous light/white) for the active light/dark appearance without invalidating
+    /// cached frosted backdrop blur strips.
+    #[inline]
+    pub fn set_frosted_glass_border_light(&mut self, light: bool) {
+        if self.frosted_glass_border_light != light {
+            self.frosted_glass_border_light = light;
+            if let Some(ref mut gpu) = self.liquid_glass_gpu {
+                gpu.set_frosted_glass_border_light(light);
+            }
+        }
+    }
+
+    #[inline]
+    pub fn frosted_glass_border_light(&self) -> bool {
+        self.frosted_glass_border_light
     }
 
     #[inline]
@@ -4868,7 +4887,13 @@ impl D2DRenderer {
         }
         let br = r.inset(0.5, 0.5);
         if br.w > 2.0 && br.h > 2.0 {
-            let rim_col = if self.light_mode {
+            let rim_col = if self.frosted_glass_border_light {
+                if self.light_mode {
+                    Color::rgba(255, 255, 255, 0.36 * strength)
+                } else {
+                    Color::rgba(255, 255, 255, 0.30 * strength)
+                }
+            } else if self.light_mode {
                 Color::rgba(30, 41, 59, 0.30 * strength)
             } else {
                 Color::rgba(255, 255, 255, 0.44 * strength)

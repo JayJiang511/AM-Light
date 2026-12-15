@@ -1741,6 +1741,8 @@ impl AppUi {
         let accent = be.accent_color();
         let heading = if be.is_apple_music() {
             "最近添加与听歌记录"
+        } else if be == PlaybackBackend::Bilibili {
+            "历史记录"
         } else {
             "听歌记录"
         };

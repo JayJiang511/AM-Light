@@ -99,6 +99,14 @@ impl AppUi {
                     self.minimal_sec_playlists_spring.snap(t);
                 }
             }
+            UiAction::ToggleMinimalSectionBiliSeasons => {
+                self.minimal_sec_bili_seasons_open = !self.minimal_sec_bili_seasons_open;
+                let t = if self.minimal_sec_bili_seasons_open { 1.0 } else { 0.0 };
+                self.minimal_sec_bili_seasons_spring.target = t;
+                if self.settings.reduce_motion {
+                    self.minimal_sec_bili_seasons_spring.snap(t);
+                }
+            }
             UiAction::MinimalOpenRoute(target_route) => {
                 self.minimal_open_route(target_route);
             }
@@ -281,6 +289,14 @@ impl AppUi {
             UiAction::ToggleSectionPlaylists => {
                 self.sec_playlists_open = !self.sec_playlists_open;
                 self.sec_playlists_spring.target = if self.sec_playlists_open { 1.0 } else { 0.0 };
+            }
+            UiAction::ToggleSectionBiliSeasons => {
+                self.sec_bili_seasons_open = !self.sec_bili_seasons_open;
+                let t = if self.sec_bili_seasons_open { 1.0 } else { 0.0 };
+                self.sec_bili_seasons_spring.target = t;
+                if self.settings.reduce_motion {
+                    self.sec_bili_seasons_spring.snap(t);
+                }
             }
             UiAction::FocusSearch => {
                 self.search_focused = true;
@@ -2704,6 +2720,24 @@ impl AppUi {
                 self.settings.frosted_glass_resolution = clamp_frosted_glass_resolution(resolution);
                 if self.wake_hwnd != 0 {
                     self.save_settings();
+                }
+            }
+            UiAction::SetFrostedGlassBorderLightInDark(light) => {
+                if self.settings.frosted_glass_border_light_in_dark != light {
+                    self.settings.frosted_glass_border_light_in_dark = light;
+                    self.backdrop_fp.valid = false;
+                    if self.wake_hwnd != 0 {
+                        self.save_settings();
+                    }
+                }
+            }
+            UiAction::SetFrostedGlassBorderLightInLight(light) => {
+                if self.settings.frosted_glass_border_light_in_light != light {
+                    self.settings.frosted_glass_border_light_in_light = light;
+                    self.backdrop_fp.valid = false;
+                    if self.wake_hwnd != 0 {
+                        self.save_settings();
+                    }
                 }
             }
             UiAction::ScrubFrostedGlassResolution(bar) => {

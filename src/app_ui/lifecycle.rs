@@ -186,9 +186,11 @@ impl AppUi {
             sidebar_edit_mode: false,
             sec_library_open: true,
             sec_playlists_open: true,
+            sec_bili_seasons_open: true,
             sidebar_open_spring: lyrics::Spring1D::new(init_sb, 1.0, 380.0, 39.0),
             sec_library_spring: lyrics::Spring1D::new(1.0, 1.0, 380.0, 39.0),
             sec_playlists_spring: lyrics::Spring1D::new(1.0, 1.0, 380.0, 39.0),
+            sec_bili_seasons_spring: lyrics::Spring1D::new(1.0, 1.0, 380.0, 39.0),
             sidebar_edit_spring: lyrics::Spring1D::new(0.0, 1.0, 380.0, 39.0),
             sidebar_sel_y_spring: lyrics::Spring1D::new(0.0, 1.0, 420.0, 41.0),
             sidebar_sel_alpha_spring: lyrics::Spring1D::new(1.0, 1.0, 380.0, 39.0),
@@ -199,9 +201,11 @@ impl AppUi {
             minimal_sec_discover_open: false,
             minimal_sec_library_open: false,
             minimal_sec_playlists_open: true,
+            minimal_sec_bili_seasons_open: true,
             minimal_sec_discover_spring: lyrics::Spring1D::new(0.0, 1.0, 380.0, 39.0),
             minimal_sec_library_spring: lyrics::Spring1D::new(0.0, 1.0, 380.0, 39.0),
             minimal_sec_playlists_spring: lyrics::Spring1D::new(1.0, 1.0, 380.0, 39.0),
+            minimal_sec_bili_seasons_spring: lyrics::Spring1D::new(1.0, 1.0, 380.0, 39.0),
             minimal_scroll_y: 0.0,
             minimal_scroll_target_y: 0.0,
             minimal_scroll_vel_y: 0.0,
@@ -2731,12 +2735,16 @@ impl AppUi {
         self.sidebar_edit_mode.hash(&mut h);
         self.sec_library_open.hash(&mut h);
         self.sec_playlists_open.hash(&mut h);
+        self.sec_bili_seasons_open.hash(&mut h);
+        self.minimal_sec_bili_seasons_open.hash(&mut h);
         self.sidebar_playlists.len().hash(&mut h);
         self.settings.hidden_sidebar_keys.hash(&mut h);
         self.settings.liquid_glass_enabled.hash(&mut h);
         self.surface_style().as_u8().hash(&mut h);
         (self.settings.frosted_glass_opacity * 100.0).round().to_bits().hash(&mut h);
         (self.settings.frosted_glass_resolution * 100.0).round().to_bits().hash(&mut h);
+        self.settings.frosted_glass_border_light_in_dark.hash(&mut h);
+        self.settings.frosted_glass_border_light_in_light.hash(&mut h);
         self.settings.liquid_glass_style.as_u8().hash(&mut h);
         (self.settings.liquid_glass_refraction * 100.0).round().to_bits().hash(&mut h);
         (self.settings.liquid_glass_dispersion * 100.0).round().to_bits().hash(&mut h);
@@ -3138,6 +3146,8 @@ impl AppUi {
                 self.surface_style().as_u8().hash(&mut ch);
                 (self.settings.frosted_glass_opacity * 100.0).round().to_bits().hash(&mut ch);
                 (self.settings.frosted_glass_resolution * 100.0).round().to_bits().hash(&mut ch);
+                self.settings.frosted_glass_border_light_in_dark.hash(&mut ch);
+                self.settings.frosted_glass_border_light_in_light.hash(&mut ch);
                 self.settings.liquid_glass_style.as_u8().hash(&mut ch);
                 (self.settings.liquid_glass_refraction * 100.0).round().to_bits().hash(&mut ch);
                 (self.settings.liquid_glass_dispersion * 100.0).round().to_bits().hash(&mut ch);
@@ -3288,6 +3298,8 @@ impl AppUi {
             .round()
             .to_bits()
             .hash(&mut ch);
+        self.settings.frosted_glass_border_light_in_dark.hash(&mut ch);
+        self.settings.frosted_glass_border_light_in_light.hash(&mut ch);
         self.settings.reduce_motion.hash(&mut ch);
         self.playback_loading.hash(&mut ch);
         self.playback_loading_track_id.hash(&mut ch);
@@ -4584,12 +4596,14 @@ impl AppUi {
         if !self.sidebar_open_spring.is_settled_norm()
             || !self.sec_library_spring.is_settled_norm()
             || !self.sec_playlists_spring.is_settled_norm()
+            || !self.sec_bili_seasons_spring.is_settled_norm()
             || !self.sidebar_edit_spring.is_settled_norm()
             || !self.sidebar_sel_y_spring.is_settled()
             || !self.sidebar_sel_alpha_spring.is_settled_norm()
             || !self.minimal_sec_discover_spring.is_settled_norm()
             || !self.minimal_sec_library_spring.is_settled_norm()
             || !self.minimal_sec_playlists_spring.is_settled_norm()
+            || !self.minimal_sec_bili_seasons_spring.is_settled_norm()
         {
             return true;
         }
@@ -4836,12 +4850,14 @@ impl AppUi {
         if !self.sidebar_open_spring.is_settled_norm()
             || !self.sec_library_spring.is_settled_norm()
             || !self.sec_playlists_spring.is_settled_norm()
+            || !self.sec_bili_seasons_spring.is_settled_norm()
             || !self.sidebar_edit_spring.is_settled_norm()
             || !self.sidebar_sel_y_spring.is_settled()
             || !self.sidebar_sel_alpha_spring.is_settled_norm()
             || !self.minimal_sec_discover_spring.is_settled_norm()
             || !self.minimal_sec_library_spring.is_settled_norm()
             || !self.minimal_sec_playlists_spring.is_settled_norm()
+            || !self.minimal_sec_bili_seasons_spring.is_settled_norm()
         {
             return true;
         }

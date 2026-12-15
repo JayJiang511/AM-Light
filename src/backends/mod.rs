@@ -336,7 +336,7 @@ impl PlaybackBackend {
             Self::NetEase => "新碟与热歌广场",
             Self::QQMusic => "新碟首发与广场",
             Self::Local => "目录与网络源",
-            Self::Bilibili => "ASMR · 白噪音 · 故事电台",
+            Self::Bilibili => "新发现",
             Self::Spotify => "Spotify · 发现与新发行",
             Self::CustomSource => "自定义音源管理",
             Self::ExternalSmtc => "新发现",

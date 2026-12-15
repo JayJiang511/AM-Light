@@ -272,11 +272,23 @@ impl AppUi {
 
     #[inline]
     pub(in crate::app_ui) fn playlist_cover_flow_count(&self) -> usize {
+        let is_bili = self.settings.playback_backend == PlaybackBackend::Bilibili;
         let base: &[MediaCardItem] = match self.lib_cards.get("playlists") {
             Some(v) if !v.is_empty() => v.as_slice(),
             _ => self.sidebar_playlists.as_slice(),
         };
-        base.len() + self.sidebar_virtual_playlist_extras(base).len()
+        let base_count = if is_bili {
+            base.iter()
+                .filter(|c| {
+                    !bilibili_api::is_bili_collection_kind(&c.kind)
+                        && c.kind != "bili-history"
+                        && c.kind != "bili-dynamic"
+                })
+                .count()
+        } else {
+            base.len()
+        };
+        base_count + self.sidebar_virtual_playlist_extras(base).len()
     }
 
     #[inline]
@@ -406,7 +418,10 @@ impl AppUi {
         }
 
         let pad_x = 32.0;
-        let extra_right_pad = if route_supports_alpha_index(&self.route, self.albums_cover_flow) {
+        let extra_right_pad = if route_supports_alpha_index(&self.route, self.albums_cover_flow)
+            && !(self.settings.playback_backend == PlaybackBackend::Bilibili
+                && self.route == PageRoute::LibAlbums)
+        {
             ALPHA_CONTENT_EXTRA_RIGHT_PAD_DIP
         } else {
             0.0
@@ -573,8 +588,11 @@ impl AppUi {
             }
             PageRoute::LibRecent => self.draw_recent_history_page(r, x0, start_y, inner_w),
             PageRoute::LibAlbums => {
+                let is_bili = self.settings.playback_backend == PlaybackBackend::Bilibili;
                 let c = self.lib_cards.remove("albums").unwrap_or_default();
-                let out_y = if self.albums_cover_flow && !c.is_empty() {
+                let out_y = if is_bili {
+                    self.draw_cards_page(r, x0, start_y, inner_w, "动态", &c, true)
+                } else if self.albums_cover_flow && !c.is_empty() {
                     self.draw_albums_cover_flow_page(r, area, win_rect, drew_custom_bg, &c)
                 } else {
                     self.draw_alpha_grouped_cards_page(r, x0, start_y, inner_w, "专辑", &c, 2)
@@ -585,19 +603,35 @@ impl AppUi {
                 out_y
             }
             PageRoute::LibArtists => {
+                let is_bili = self.settings.playback_backend == PlaybackBackend::Bilibili;
                 let c = self.lib_cards.remove("artists").unwrap_or_default();
+                let heading = if is_bili { "我的关注" } else { "艺人" };
                 let out_y =
-                    self.draw_alpha_grouped_cards_page(r, x0, start_y, inner_w, "艺人", &c, 1);
+                    self.draw_alpha_grouped_cards_page(r, x0, start_y, inner_w, heading, &c, 1);
                 if !c.is_empty() {
                     self.lib_cards.insert("artists".to_string(), c);
                 }
                 out_y
             }
             PageRoute::LibPlaylists => {
+                let is_bili = self.settings.playback_backend == PlaybackBackend::Bilibili;
+                let all_lbl = if is_bili { "所有收藏夹" } else { "所有播放列表" };
                 let mut c = self.lib_cards.remove("playlists").unwrap_or_default();
                 let had_lib_playlists = !c.is_empty();
+                let raw_backup = if had_lib_playlists && is_bili {
+                    Some(c.clone())
+                } else {
+                    None
+                };
                 if !had_lib_playlists && self.playlists_cover_flow && !self.sidebar_playlists.is_empty() {
                     c = self.sidebar_playlists.clone();
+                }
+                if is_bili {
+                    c.retain(|item| {
+                        !bilibili_api::is_bili_collection_kind(&item.kind)
+                            && item.kind != "bili-history"
+                            && item.kind != "bili-dynamic"
+                    });
                 }
                 // Zero-copy: temporarily append local AM virtual playlists to the owned list and
                 // truncate afterwards instead of deep-cloning every playlist card each frame.
@@ -610,27 +644,36 @@ impl AppUi {
                         area,
                         win_rect,
                         drew_custom_bg,
-                        "所有播放列表",
+                        all_lbl,
                         &c,
                         true,
                     )
                 } else {
                     let heading = if c.is_empty() {
-                        "所有播放列表".to_string()
+                        all_lbl.to_string()
                     } else {
-                        format!("所有播放列表 · {}", c.len())
+                        format!("{all_lbl} · {}", c.len())
                     };
                     self.draw_cards_page(r, x0, start_y, inner_w, &heading, &c, true)
                 };
                 if had_lib_playlists {
-                    c.truncate(base_len);
-                    self.lib_cards.insert("playlists".to_string(), std::mem::take(&mut c));
+                    if let Some(orig) = raw_backup {
+                        self.lib_cards.insert("playlists".to_string(), orig);
+                    } else {
+                        c.truncate(base_len);
+                        self.lib_cards.insert("playlists".to_string(), std::mem::take(&mut c));
+                    }
                 }
                 out_y
             }
             PageRoute::LibForYou => {
+                let heading = if self.settings.playback_backend == PlaybackBackend::Bilibili {
+                    "助眠精选"
+                } else {
+                    "专属推荐"
+                };
                 let c = self.lib_cards.remove("foryou").unwrap_or_default();
-                let out_y = self.draw_cards_page(r, x0, start_y, inner_w, "专属推荐", &c, true);
+                let out_y = self.draw_cards_page(r, x0, start_y, inner_w, heading, &c, true);
                 if !c.is_empty() {
                     self.lib_cards.insert("foryou".to_string(), c);
                 }

@@ -739,6 +739,10 @@ impl MusicBackend for BilibiliBackend {
         "助眠精选"
     }
 
+    fn sidebar_recent_label(&self) -> &'static str {
+        "历史记录"
+    }
+
     fn is_detail_kind_compatible(&self, kind: &str) -> bool {
         is_universal_local_kind(kind)
             || kind.starts_with("bili-")

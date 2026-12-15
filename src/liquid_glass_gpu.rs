@@ -869,8 +869,10 @@ float4 main(PSIn i) : SV_Target {
     float n1 = hash12(i.pos.yx + float2(83.0, 11.0));
     float dither = (n0 - n1) * (0.85 / 255.0);
 
-    float frostedFlag = step(1.5, uBackdropBounds.w);
-    float lightMode = step(0.5, uBackdropBounds.w - 2.0 * frostedFlag);
+    float frostedBorderLight = step(3.5, uBackdropBounds.w);
+    float remFlags = uBackdropBounds.w - 4.0 * frostedBorderLight;
+    float frostedFlag = step(1.5, remFlags);
+    float lightMode = step(0.5, remFlags - 2.0 * frostedFlag);
     float3 shadowCol = lerp(float3(0.0, 0.0, 0.0), float3(0.059, 0.090, 0.165), lightMode);
 
     // FrostedGlass suppresses ALL drop/exterior shadows strictly (zero darkening outside shape).
@@ -921,13 +923,23 @@ float4 main(PSIn i) : SV_Target {
         }
 
         // Single-layer inset perimeter border sharing `cov` outer silhouette (zero double-ring Moiré!)
+        // Supports all 4 combinations: Dark/Light theme × Dark(black/slate)/Light(white) border stroke.
         float strokeW = 1.0 * dpr;
         float borderEdge = smoothstep(-strokeW - 0.55, -strokeW + 0.55, d);
-        float3 baseBorderCol = lerp(float3(0.0, 0.0, 0.0), float3(0.059, 0.090, 0.165), lightMode);
-        float baseBorderA = lerp(0.40, 0.22, lightMode);
-        float3 hovBorderCol = lerp(float3(1.0, 1.0, 1.0), float3(0.118, 0.161, 0.231), lightMode);
+        float3 darkStrokeCol = lerp(float3(0.0, 0.0, 0.0), float3(0.059, 0.090, 0.165), lightMode);
+        float darkStrokeA = lerp(0.42, 0.22, lightMode);
+        float3 lightStrokeCol = float3(1.0, 1.0, 1.0);
+        float lightStrokeA = lerp(0.22, 0.68, lightMode);
+        float3 baseBorderCol = lerp(darkStrokeCol, lightStrokeCol, frostedBorderLight);
+        float baseBorderA = lerp(darkStrokeA, lightStrokeA, frostedBorderLight);
+        float3 hovDarkCol = lerp(float3(1.0, 1.0, 1.0), float3(0.118, 0.161, 0.231), lightMode);
+        float hovDarkA = lerp(0.48, 0.34, lightMode);
+        float3 hovLightCol = float3(1.0, 1.0, 1.0);
+        float hovLightA = lerp(0.44, 0.90, lightMode);
+        float3 hovBorderCol = lerp(hovDarkCol, hovLightCol, frostedBorderLight);
+        float hovBorderA = lerp(hovDarkA, hovLightA, frostedBorderLight);
         float3 borderCol = lerp(baseBorderCol, hovBorderCol, saturate(hStrength * 0.85));
-        float borderA = saturate(lerp(baseBorderA, lerp(0.52, 0.34, lightMode), hStrength));
+        float borderA = saturate(lerp(baseBorderA, hovBorderA, hStrength));
         col = lerp(col, borderCol, borderEdge * borderA);
 
         col = saturate(col + dither);
@@ -2334,6 +2346,7 @@ pub struct LiquidGlassGpu {
     cover_shadow_surface: Option<CachedDitherSurface>,
     visual_tier: u8,
     frosted_resolution: f32,
+    frosted_border_light: bool,
     dpi_scale: f32,
 }
 
@@ -2569,6 +2582,7 @@ impl LiquidGlassGpu {
                 cover_shadow_surface: None,
                 visual_tier: 2,
                 frosted_resolution: 0.50,
+                frosted_border_light: false,
                 dpi_scale: 1.0,
             })
         }
@@ -2596,6 +2610,11 @@ impl LiquidGlassGpu {
         } else {
             0.50
         };
+    }
+
+    #[inline]
+    pub fn set_frosted_glass_border_light(&mut self, light: bool) {
+        self.frosted_border_light = light;
     }
 
     #[inline]
@@ -3354,7 +3373,12 @@ impl LiquidGlassGpu {
                 bg_bounds[1],
                 quality_tier,
                 (if params.light_mode { 1.0 } else { 0.0 })
-                    + (if params.frosted_only { 2.0 } else { 0.0 }),
+                    + (if params.frosted_only { 2.0 } else { 0.0 })
+                    + (if params.frosted_only && self.frosted_border_light {
+                        4.0
+                    } else {
+                        0.0
+                    }),
             ],
         };
 

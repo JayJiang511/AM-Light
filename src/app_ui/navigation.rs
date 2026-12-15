@@ -480,47 +480,14 @@ impl AppUi {
                             });
                         }
                         PageRoute::LibPlaylists => {
-                            let mut cards = Vec::new();
-                            if !ck.trim().is_empty() {
-                                cards.push(MediaCardItem {
-                                    id: "toview".to_string(),
-                                    kind: "bili-toview".to_string(),
-                                    title: "稍后再看".to_string(),
-                                    subtitle: "B 站稍后再看列表".to_string(),
-                                    description: String::new(),
-                                    artwork_url: None,
-                                    badge: Some("稍后再看".to_string()),
-                                    track_input: None,
-                                });
-                                cards.push(MediaCardItem {
-                                    id: "history".to_string(),
-                                    kind: "bili-history".to_string(),
-                                    title: "观看历史".to_string(),
-                                    subtitle: "B 站云端历史记录".to_string(),
-                                    description: String::new(),
-                                    artwork_url: None,
-                                    badge: Some("历史".to_string()),
-                                    track_input: None,
-                                });
-                                cards.push(MediaCardItem {
-                                    id: "dynamic".to_string(),
-                                    kind: "bili-dynamic".to_string(),
-                                    title: "关注 UP 主动态".to_string(),
-                                    subtitle: "已关注 UP 主最新投稿".to_string(),
-                                    description: String::new(),
-                                    artwork_url: None,
-                                    badge: Some("动态".to_string()),
-                                    track_input: None,
-                                });
-                                if let Ok(favs) = bilibili_api::fetch_user_favorites(&ck).await {
-                                    cards.extend(favs.into_iter().map(bili_card_to_media_card));
-                                }
-                            }
-                            if cards.is_empty() {
-                                if let Ok(b) = bilibili_api::fetch_home_bundle(ck_opt.as_deref()).await {
-                                    cards = extract_cards_from_shelves(&b.shelves, 24);
-                                }
-                            }
+                            let cards = if !ck.trim().is_empty() {
+                                let favs = bilibili_api::fetch_user_favorites(&ck)
+                                    .await
+                                    .unwrap_or_default();
+                                build_bili_sidebar_playlists(favs)
+                            } else {
+                                Vec::new()
+                            };
                             let _ = tx.send(AsyncMsg::LibraryCardsLoaded {
                                 backend: PlaybackBackend::Bilibili,
                                 epoch: sidebar_epoch,
@@ -529,28 +496,29 @@ impl AppUi {
                             });
                         }
                         PageRoute::LibForYou => {
-                            if let Ok(b) = bilibili_api::fetch_home_bundle(ck_opt.as_deref()).await {
-                                let cards = extract_cards_from_shelves(&b.shelves, 24);
-                                let _ = tx.send(AsyncMsg::LibraryCardsLoaded {
-                                    backend: PlaybackBackend::Bilibili,
-                                    epoch: sidebar_epoch,
-                                    route_key: "foryou".to_string(),
-                                    cards,
-                                });
-                            }
+                            let cards = bilibili_api::fetch_sleep_picks(ck_opt.as_deref())
+                                .await
+                                .into_iter()
+                                .map(bili_card_to_media_card)
+                                .collect();
+                            let _ = tx.send(AsyncMsg::LibraryCardsLoaded {
+                                backend: PlaybackBackend::Bilibili,
+                                epoch: sidebar_epoch,
+                                route_key: "foryou".to_string(),
+                                cards,
+                            });
                         }
                         PageRoute::LibArtists => {
-                            let mut cards: Vec<MediaCardItem> = Vec::new();
-                            if !ck.trim().is_empty() {
-                                if let Ok(ups) = bilibili_api::fetch_followed_ups(&ck, 1).await {
-                                    cards = ups.into_iter().map(bili_card_to_media_card).collect();
-                                }
-                            }
-                            if cards.is_empty() {
-                                if let Ok(b) = bilibili_api::fetch_home_bundle(ck_opt.as_deref()).await {
-                                    cards = extract_cards_from_shelves(&b.browse_shelves, 24);
-                                }
-                            }
+                            let cards = if !ck.trim().is_empty() {
+                                bilibili_api::fetch_followed_ups(&ck, 1)
+                                    .await
+                                    .unwrap_or_default()
+                                    .into_iter()
+                                    .map(bili_card_to_media_card)
+                                    .collect()
+                            } else {
+                                Vec::new()
+                            };
                             let _ = tx.send(AsyncMsg::LibraryCardsLoaded {
                                 backend: PlaybackBackend::Bilibili,
                                 epoch: sidebar_epoch,
@@ -559,15 +527,22 @@ impl AppUi {
                             });
                         }
                         PageRoute::LibAlbums => {
-                            if let Ok(b) = bilibili_api::fetch_home_bundle(ck_opt.as_deref()).await {
-                                let cards = extract_cards_from_shelves(&b.shelves, 24);
-                                let _ = tx.send(AsyncMsg::LibraryCardsLoaded {
-                                    backend: PlaybackBackend::Bilibili,
-                                    epoch: sidebar_epoch,
-                                    route_key: "albums".to_string(),
-                                    cards,
-                                });
-                            }
+                            let cards = if !ck.trim().is_empty() {
+                                bilibili_api::fetch_dynamic_cards(&ck)
+                                    .await
+                                    .unwrap_or_default()
+                                    .into_iter()
+                                    .map(bili_card_to_media_card)
+                                    .collect()
+                            } else {
+                                Vec::new()
+                            };
+                            let _ = tx.send(AsyncMsg::LibraryCardsLoaded {
+                                backend: PlaybackBackend::Bilibili,
+                                epoch: sidebar_epoch,
+                                route_key: "albums".to_string(),
+                                cards,
+                            });
                         }
                         _ => {}
                     }
@@ -2347,7 +2322,12 @@ impl AppUi {
                 return;
             }
             // Clicking sidebar `专辑` again while already on Albums toggles Cover Flow.
-            if record_history && !self.minimal_mode && next == PageRoute::LibAlbums {
+            // (On Bilibili, `LibAlbums` displays the chronological `动态` feed, not albums.)
+            if record_history
+                && !self.minimal_mode
+                && next == PageRoute::LibAlbums
+                && self.settings.playback_backend != PlaybackBackend::Bilibili
+            {
                 self.albums_cover_flow = !self.albums_cover_flow;
                 if self.albums_cover_flow {
                     let count = self.lib_cards.get("albums").map(|v| v.len()).unwrap_or(0);

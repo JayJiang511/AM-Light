@@ -719,6 +719,83 @@ impl AppUi {
         py + Self::FROSTED_GLASS_RESOLUTION_ROW_H
     }
 
+    pub(in crate::app_ui) const FROSTED_GLASS_BORDER_ROW_H: f32 = 52.0;
+
+    /// Draws the 2×2 single-layer `FrostedGlass` perimeter border tone switches inside `外观 -> 表面材质`:
+    /// - `深色模式描边`: `黑色` / `浅色`
+    /// - `浅色模式描边`: `深色` / `浅色`
+    pub(in crate::app_ui) fn draw_frosted_glass_border_tone_rows(
+        &mut self,
+        r: &mut D2DRenderer,
+        cx: f32,
+        mut py: f32,
+        cw: f32,
+    ) -> f32 {
+        let seg_w = 156.0f32.min((cw - 196.0).max(116.0));
+        let seg_x = cx + cw - 18.0 - seg_w;
+
+        r.draw_text(
+            "深色模式描边",
+            RectF::new(cx + 18.0, py, (seg_x - cx - 28.0).max(80.0), Self::FROSTED_GLASS_BORDER_ROW_H),
+            14.2,
+            400,
+            Theme::text_primary(),
+            TextAlign::Left,
+            true,
+            false,
+        );
+        self.draw_ipad_segmented(
+            r,
+            RectF::new(seg_x, py + 10.0, seg_w, 32.0),
+            [
+                (
+                    "黑色",
+                    !self.settings.frosted_glass_border_light_in_dark,
+                    UiAction::SetFrostedGlassBorderLightInDark(false),
+                ),
+                (
+                    "浅色",
+                    self.settings.frosted_glass_border_light_in_dark,
+                    UiAction::SetFrostedGlassBorderLightInDark(true),
+                ),
+            ],
+            12.8,
+            false,
+        );
+        py += Self::FROSTED_GLASS_BORDER_ROW_H;
+        Self::draw_ipad_divider(r, cx, cw, py);
+
+        r.draw_text(
+            "浅色模式描边",
+            RectF::new(cx + 18.0, py, (seg_x - cx - 28.0).max(80.0), Self::FROSTED_GLASS_BORDER_ROW_H),
+            14.2,
+            400,
+            Theme::text_primary(),
+            TextAlign::Left,
+            true,
+            false,
+        );
+        self.draw_ipad_segmented(
+            r,
+            RectF::new(seg_x, py + 10.0, seg_w, 32.0),
+            [
+                (
+                    "深色",
+                    !self.settings.frosted_glass_border_light_in_light,
+                    UiAction::SetFrostedGlassBorderLightInLight(false),
+                ),
+                (
+                    "浅色",
+                    self.settings.frosted_glass_border_light_in_light,
+                    UiAction::SetFrostedGlassBorderLightInLight(true),
+                ),
+            ],
+            12.8,
+            false,
+        );
+        py + Self::FROSTED_GLASS_BORDER_ROW_H
+    }
+
     pub(in crate::app_ui) fn draw_ipad_toggle_row(
         &mut self,
         r: &mut D2DRenderer,

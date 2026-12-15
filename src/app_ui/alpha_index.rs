@@ -1176,6 +1176,8 @@ impl AppUi {
             || self.minimal_mode
             || !self.alpha_index.visible
             || !route_supports_alpha_index(&self.route, self.albums_cover_flow)
+            || (self.settings.playback_backend == PlaybackBackend::Bilibili
+                && self.route == PageRoute::LibAlbums)
         {
             self.alpha_index.strip_rect = RectF::default();
             self.alpha_index.hit_rect = RectF::default();

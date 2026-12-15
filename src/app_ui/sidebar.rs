@@ -519,6 +519,8 @@ impl AppUi {
                 ((self.settings_nav.subpage_trans_spring.value * 64.0).round() as i32).hash(&mut h);
                 self.settings.liquid_glass_enabled.hash(&mut h);
                 self.surface_style().as_u8().hash(&mut h);
+                self.settings.frosted_glass_border_light_in_dark.hash(&mut h);
+                self.settings.frosted_glass_border_light_in_light.hash(&mut h);
                 self.settings.custom_theme_dark.hash(&mut h);
                 self.settings.custom_theme_light.hash(&mut h);
                 self.settings.global_hotkeys_enabled.hash(&mut h);
@@ -931,18 +933,7 @@ impl AppUi {
         y += 30.0;
 
         if lib_t > 0.004 {
-            let active_backend = backends::backend_for(self.settings.playback_backend);
-            let foryou_lbl = active_backend.sidebar_for_you_label();
-            let recent_lbl = active_backend.sidebar_recent_label();
-            let lib_items = [
-                ("lib_recent", recent_lbl, SfIcon::Clock, PageRoute::LibRecent),
-                ("lib_artists", "艺人", SfIcon::Mic, PageRoute::LibArtists),
-                ("lib_albums", "专辑", SfIcon::Albums, PageRoute::LibAlbums),
-                ("lib_songs", "歌曲", SfIcon::MusicNote, PageRoute::LibSongs),
-                ("lib_foryou", foryou_lbl, SfIcon::PersonSquare, PageRoute::LibForYou),
-                ("lib_local", "本地音乐", SfIcon::Folder, PageRoute::LocalMusic),
-                ("lib_dl", "已下载", SfIcon::DownloadCircle, PageRoute::LibDownloads),
-            ];
+            let lib_items = self.sidebar_library_items_for();
             let mut full_lib_h = 0.0f32;
             for (key, _, _, _) in &lib_items {
                 let hidden = self.settings.hidden_sidebar_keys.iter().any(|k| k == key);
@@ -1000,7 +991,8 @@ impl AppUi {
 
         y += 12.0;
 
-        // Collapsible Section: `播放列表` (smooth accordion height + continuous chevron rotation!)
+        // Collapsible Section: `播放列表` (`收藏夹` on Bilibili)
+        let is_bili = self.settings.playback_backend == PlaybackBackend::Bilibili;
         let pl_t = self.sec_playlists_spring.value.clamp(0.0, 1.0);
         let pl_hdr = RectF::new(x0 + pad_x, y, sb.w - pad_x * 2.0, 28.0);
         if pl_hdr.bottom() >= nav_clip.y && pl_hdr.y <= nav_clip.bottom() {
@@ -1029,7 +1021,7 @@ impl AppUi {
                 120.0
             };
             r.draw_text(
-                "播放列表",
+                if is_bili { "收藏夹" } else { "播放列表" },
                 RectF::new(pl_hdr.x + 4.0, pl_hdr.y, title_max_w, 28.0),
                 12.5,
                 600,
@@ -1086,7 +1078,11 @@ impl AppUi {
             // instead of deep-cloning every playlist card each frame.
             let pls_own = std::mem::take(&mut self.sidebar_playlists);
             let pls_extra = self.sidebar_virtual_playlist_extras(&pls_own);
-            let pls_count = pls_own.len() + pls_extra.len();
+            let primary_count = pls_own
+                .iter()
+                .filter(|pl| !is_bili || Self::is_bili_sidebar_favorite_card(pl))
+                .count();
+            let pls_count = primary_count + pls_extra.len();
             let mut full_pl_h = (pls_count as f32) * 37.0;
             if !hidden_all {
                 full_pl_h += 37.0;
@@ -1121,7 +1117,7 @@ impl AppUi {
                         inner_y,
                         active_clip,
                         "pl_all",
-                        "所有播放列表",
+                        if is_bili { "所有收藏夹" } else { "所有播放列表" },
                         SfIcon::PlaylistGrid,
                         PageRoute::LibPlaylists,
                         hidden_all,
@@ -1130,145 +1126,23 @@ impl AppUi {
                     );
                 }
 
-                for pl in pls_own.iter().chain(pls_extra.iter()) {
-                    let row = RectF::new(x0 + 10.0, inner_y, sb.w - 20.0, 36.0);
-                    let is_sel = !self.sidebar_edit_mode
-                        && matches!(
-                            &self.route,
-                            PageRoute::ContainerDetail { id, .. } if id == &pl.id
-                        );
-                    if is_sel && pl_t > 0.45 {
-                        found_sel_rel_y = Some(inner_y - nav_origin_y + self.sidebar_scroll_y);
-                    }
-                    if row.bottom() >= active_clip.y && row.y <= active_clip.bottom() {
-                        let is_hov = active_clip.h > 1.0
-                            && active_clip.contains(self.mouse_pos.0, self.mouse_pos.1)
-                            && row.contains(self.mouse_pos.0, self.mouse_pos.1);
-                        let hov_t = self.eval_hover_alpha(fnv1a_hover_key("sb_pl", &pl.id), is_hov);
-                        if !is_sel && hov_t > 0.005 {
-                            let rh = Theme::row_hover();
-                            r.fill_rounded_rect(
-                                row,
-                                9.0,
-                                rh.with_alpha(rh.a * hov_t * row_alpha),
-                            );
-                        }
-
-                        let thumb = RectF::new(row.x + 8.0, row.y + 6.0, 24.0, 24.0);
-                        let mut drew_t = false;
-                        if let Some(ref u) = pl.artwork_url {
-                            self.request_artwork_sized(r, u, false, 160);
-                            drew_t = r.draw_rounded_artwork(u, false, thumb, 5.0, row_alpha);
-                        }
-                        if !drew_t {
-                            let ph_bg = if Theme::is_light() {
-                                Color::rgb(232, 232, 238)
-                            } else {
-                                Color::rgb(245, 245, 247)
-                            };
-                            r.fill_rounded_rect(thumb, 5.0, ph_bg.with_alpha(row_alpha));
-                            r.draw_icon(
-                                if pl.kind == "am-virtual-playlist" {
-                                    SfIcon::UploadCloud
-                                } else {
-                                    SfIcon::Star
-                                },
-                                thumb.inset(4.5, 4.5),
-                                Theme::accent().with_alpha(row_alpha),
-                            );
-                        }
-
-                        let pl_pending = self.settings.playback_backend.is_apple_music()
-                            && self.pending_sync_count_for_playlist(&pl.id) > 0;
-                        let show_sb_dots = pl_t > 0.55 && hov_t > 0.005;
-                        let right_reserve = if show_sb_dots && pl_pending {
-                            76.0
-                        } else if show_sb_dots || pl_pending {
-                            64.0
-                        } else {
-                            46.0
-                        };
-                        r.draw_text(
-                            &pl.title,
-                            RectF::new(
-                                row.x + 40.0,
-                                row.y,
-                                (row.w - right_reserve).max(40.0),
-                                row.h,
-                            ),
-                            13.8,
-                            if is_sel { 600 } else { 400 },
-                            Theme::text_primary().with_alpha(row_alpha),
-                            TextAlign::Left,
-                            true,
-                            false,
-                        );
-                        if pl_pending {
-                            let dot_x = if show_sb_dots {
-                                row.right() - 34.0
-                            } else {
-                                row.right() - 12.0
-                            };
-                            let dot_y = row.center_y();
-                            r.fill_circle(
-                                dot_x,
-                                dot_y,
-                                5.5,
-                                Theme::accent().with_alpha(0.24 * row_alpha),
-                            );
-                            r.fill_circle(
-                                dot_x,
-                                dot_y,
-                                3.4,
-                                Theme::accent().with_alpha(row_alpha),
-                            );
-                        }
-                        let sb_dots_r = RectF::new(row.right() - 26.0, row.y + 6.0, 24.0, 24.0);
-                        self.maybe_record_live_playlist_ctx_anchor(&pl.id, sb_dots_r);
-                        let d_hov = show_sb_dots
-                            && sb_dots_r.contains(self.mouse_pos.0, self.mouse_pos.1);
-                        let d_hov_t =
-                            self.eval_hover_alpha(fnv1a_hover_key("sb_pl_dots", &pl.id), d_hov);
-                        if show_sb_dots {
-                            if d_hov_t > 0.005 {
-                                r.fill_rounded_rect(
-                                    sb_dots_r,
-                                    12.0,
-                                    Theme::ink(0.12 * d_hov_t * hov_t * row_alpha),
-                                );
-                            }
-                            let dots_col = Theme::text_secondary()
-                                .lerp(Theme::text_primary(), d_hov_t)
-                                .with_alpha(hov_t * row_alpha);
-                            r.draw_icon(
-                                SfIcon::MoreDots,
-                                sb_dots_r.inset(4.5, 4.5),
-                                dots_col,
-                            );
-                        }
-                        if pl_t > 0.55 {
-                            if let Some(clipped) = intersect_rect(row, active_clip) {
-                                self.hit_regions.push(HitRegion {
-                                    rect: clipped,
-                                    action: UiAction::Navigate(PageRoute::ContainerDetail {
-                                        kind: pl.kind.clone(),
-                                        id: pl.id.clone(),
-                                        title_hint: pl.title.clone(),
-                                    }),
-                                });
-                            }
-                            if show_sb_dots {
-                                if let Some(d_clip) = intersect_rect(sb_dots_r, active_clip) {
-                                    self.hit_regions.push(HitRegion {
-                                        rect: d_clip,
-                                        action: UiAction::OpenPlaylistCardContextMenu {
-                                            card: pl.clone(),
-                                            anchor: sb_dots_r,
-                                        },
-                                    });
-                                }
-                            }
-                        }
+                for pl in pls_own
+                    .iter()
+                    .filter(|pl| !is_bili || Self::is_bili_sidebar_favorite_card(pl))
+                    .chain(pls_extra.iter())
+                {
+                    if let Some(sel_y) = self.draw_sidebar_playlist_entry_row(
+                        r,
+                        x0,
+                        sb.w,
+                        inner_y,
+                        nav_origin_y,
+                        active_clip,
+                        pl,
+                        pl_t,
+                        row_alpha,
+                    ) {
+                        found_sel_rel_y = Some(sel_y);
                     }
                     inner_y += 37.0;
                 }
@@ -1278,6 +1152,114 @@ impl AppUi {
                 r.pop_clip();
             }
             y += vis_pl_h;
+        }
+
+        // Bilibili-only separate collapsible section: `订阅的合集` (multi-episode `>= 2` only)
+        if is_bili {
+            y += 12.0;
+            let bs_t = self.sec_bili_seasons_spring.value.clamp(0.0, 1.0);
+            let bs_hdr = RectF::new(x0 + pad_x, y, sb.w - pad_x * 2.0, 28.0);
+            if bs_hdr.bottom() >= nav_clip.y && bs_hdr.y <= nav_clip.bottom() {
+                let bh_hov = nav_clip.contains(self.mouse_pos.0, self.mouse_pos.1)
+                    && bs_hdr.contains(self.mouse_pos.0, self.mouse_pos.1);
+                let bh_t = self.eval_hover_alpha(fnv1a_hover_key("sb_hdr", "bili_seasons"), bh_hov);
+                if bh_t > 0.01 {
+                    let rh = Theme::row_hover();
+                    r.fill_rounded_rect(
+                        RectF::new(x0 + 10.0, bs_hdr.y, sb.w - 20.0, bs_hdr.h),
+                        7.0,
+                        rh.with_alpha(rh.a * 0.65 * bh_t),
+                    );
+                }
+                let hdr_col = Theme::text_muted().lerp(Theme::text_primary(), bh_t * 0.65);
+                r.draw_text(
+                    "订阅的合集",
+                    RectF::new(bs_hdr.x + 4.0, bs_hdr.y, 136.0, 28.0),
+                    12.5,
+                    600,
+                    hdr_col,
+                    TextAlign::Left,
+                    true,
+                    false,
+                );
+                r.draw_chevron_morph(
+                    RectF::new(bs_hdr.right() - 18.0, bs_hdr.y + 7.5, 13.0, 13.0),
+                    bs_t,
+                    hdr_col,
+                );
+                if let Some(clipped) = intersect_rect(bs_hdr, nav_clip) {
+                    self.hit_regions.push(HitRegion {
+                        rect: clipped,
+                        action: UiAction::ToggleSectionBiliSeasons,
+                    });
+                }
+            }
+            y += 30.0;
+
+            if bs_t > 0.004 {
+                let pls_own = std::mem::take(&mut self.sidebar_playlists);
+                let season_count = pls_own
+                    .iter()
+                    .filter(|pl| Self::is_valid_bili_sidebar_season_card(pl))
+                    .count();
+                let full_bs_h = if season_count == 0 {
+                    32.0
+                } else {
+                    (season_count as f32) * 37.0
+                };
+                let vis_bs_h = full_bs_h * bs_t;
+                let sec_box = RectF::new(x0, y, sb.w - 1.0, vis_bs_h);
+                let sec_clip = intersect_rect(sec_box, nav_clip).unwrap_or_default();
+                let pushed_sec = bs_t < 0.996;
+                if pushed_sec && sec_clip.h > 0.5 {
+                    r.push_clip(sec_clip);
+                }
+                let active_clip = if pushed_sec { sec_clip } else { nav_clip };
+                let mut inner_y = y - (1.0 - bs_t) * 8.0;
+                let row_alpha = bs_t.powf(0.65);
+                if !pushed_sec || sec_clip.h > 0.5 {
+                    if season_count == 0 {
+                        let empty_r = RectF::new(x0 + 18.0, inner_y, sb.w - 36.0, 30.0);
+                        if empty_r.bottom() >= active_clip.y && empty_r.y <= active_clip.bottom() {
+                            r.draw_text(
+                                "暂无订阅的合集",
+                                empty_r,
+                                12.2,
+                                400,
+                                Theme::text_muted().with_alpha(0.85 * row_alpha),
+                                TextAlign::Left,
+                                true,
+                                false,
+                            );
+                        }
+                    } else {
+                        for pl in pls_own
+                            .iter()
+                            .filter(|pl| Self::is_valid_bili_sidebar_season_card(pl))
+                        {
+                            if let Some(sel_y) = self.draw_sidebar_playlist_entry_row(
+                                r,
+                                x0,
+                                sb.w,
+                                inner_y,
+                                nav_origin_y,
+                                active_clip,
+                                pl,
+                                bs_t,
+                                row_alpha,
+                            ) {
+                                found_sel_rel_y = Some(sel_y);
+                            }
+                            inner_y += 37.0;
+                        }
+                    }
+                }
+                self.sidebar_playlists = pls_own;
+                if pushed_sec && sec_clip.h > 0.5 {
+                    r.pop_clip();
+                }
+                y += vis_bs_h;
+            }
         }
 
         // Update sliding selection pill spring target!
@@ -1634,9 +1616,11 @@ impl AppUi {
             self.minimal_sec_discover_open = false;
             self.minimal_sec_library_open = false;
             self.minimal_sec_playlists_open = true;
+            self.minimal_sec_bili_seasons_open = true;
             self.minimal_sec_discover_spring.snap(0.0);
             self.minimal_sec_library_spring.snap(0.0);
             self.minimal_sec_playlists_spring.snap(1.0);
+            self.minimal_sec_bili_seasons_spring.snap(1.0);
             self.minimal_scroll_y = 0.0;
             self.minimal_scroll_target_y = 0.0;
             self.minimal_scroll_vel_y = 0.0;
@@ -1783,22 +1767,23 @@ impl AppUi {
     }
 
     pub(in crate::app_ui) fn minimal_route_title(&self, route: &PageRoute) -> String {
+        let is_bili = self.settings.playback_backend == PlaybackBackend::Bilibili;
         match route {
             PageRoute::Home => "主页".to_string(),
             PageRoute::Browse => "新发现".to_string(),
             PageRoute::Radio => backends::backend_for(self.settings.playback_backend)
                 .sidebar_radio_label()
                 .to_string(),
-            PageRoute::LibRecent => "最近添加".to_string(),
-            PageRoute::LibArtists => "艺人".to_string(),
-            PageRoute::LibAlbums => "专辑".to_string(),
+            PageRoute::LibRecent => if is_bili { "历史记录" } else { "最近添加" }.to_string(),
+            PageRoute::LibArtists => if is_bili { "我的关注" } else { "艺人" }.to_string(),
+            PageRoute::LibAlbums => if is_bili { "动态" } else { "专辑" }.to_string(),
             PageRoute::LibSongs => "歌曲".to_string(),
             PageRoute::LibForYou => backends::backend_for(self.settings.playback_backend)
                 .sidebar_for_you_label()
                 .to_string(),
             PageRoute::LibDownloads => "已下载".to_string(),
             PageRoute::LocalMusic => "本地音乐".to_string(),
-            PageRoute::LibPlaylists => "播放列表".to_string(),
+            PageRoute::LibPlaylists => if is_bili { "收藏夹" } else { "播放列表" }.to_string(),
             PageRoute::ContainerDetail { id, title_hint, .. } => {
                 if let Some(ref d) = self.detail_data {
                     if d.id == *id && !d.title.is_empty() {
@@ -1808,7 +1793,7 @@ impl AppUi {
                 if !title_hint.is_empty() {
                     title_hint.clone()
                 } else {
-                    "播放列表".to_string()
+                    if is_bili { "收藏夹" } else { "播放列表" }.to_string()
                 }
             }
             _ => "AM Light".to_string(),
@@ -2171,18 +2156,7 @@ impl AppUi {
             UiAction::ToggleMinimalSectionLibrary,
         );
         if lib_t > 0.004 {
-            let active_backend = backends::backend_for(self.settings.playback_backend);
-            let foryou_lbl = active_backend.sidebar_for_you_label();
-            let recent_lbl = active_backend.sidebar_recent_label();
-            let lib_items = [
-                ("lib_recent", recent_lbl, SfIcon::Clock, PageRoute::LibRecent),
-                ("lib_artists", "艺人", SfIcon::Mic, PageRoute::LibArtists),
-                ("lib_albums", "专辑", SfIcon::Albums, PageRoute::LibAlbums),
-                ("lib_songs", "歌曲", SfIcon::MusicNote, PageRoute::LibSongs),
-                ("lib_foryou", foryou_lbl, SfIcon::PersonSquare, PageRoute::LibForYou),
-                ("lib_local", "本地音乐", SfIcon::Folder, PageRoute::LocalMusic),
-                ("lib_dl", "已下载", SfIcon::DownloadCircle, PageRoute::LibDownloads),
-            ];
+            let lib_items = self.sidebar_library_items_for();
             let full_h = (lib_items.len() as f32) * 33.0;
             let vis_h = full_h * lib_t;
             let sec_clip = intersect_rect(RectF::new(0.0, y, clip.w, vis_h), clip).unwrap_or_default();
@@ -2214,21 +2188,26 @@ impl AppUi {
         }
         y += 4.0;
 
-        // 3. Collapsible Section: `播放列表` (default EXPANDED!)
+        // 3. Collapsible Section: `播放列表` (`收藏夹` on Bilibili, default EXPANDED!)
+        let is_bili = self.settings.playback_backend == PlaybackBackend::Bilibili;
         let pl_t = self.minimal_sec_playlists_spring.value.clamp(0.0, 1.0);
         y = self.draw_minimal_section_header(
             r,
             clip,
             y,
             "playlists",
-            "播放列表",
+            if is_bili { "收藏夹" } else { "播放列表" },
             pl_t,
             UiAction::ToggleMinimalSectionPlaylists,
         );
         if pl_t > 0.004 {
             let pls_own = std::mem::take(&mut self.sidebar_playlists);
             let pls_extra = self.sidebar_virtual_playlist_extras(&pls_own);
-            let pls_count = pls_own.len() + pls_extra.len();
+            let primary_count = pls_own
+                .iter()
+                .filter(|pl| !is_bili || Self::is_bili_sidebar_favorite_card(pl))
+                .count();
+            let pls_count = primary_count + pls_extra.len();
             let full_h = if pls_count == 0 {
                 34.0
             } else {
@@ -2246,7 +2225,7 @@ impl AppUi {
             if !pushed || sec_clip.h > 0.5 {
                 if pls_count == 0 {
                     r.draw_text(
-                        "暂无播放列表",
+                        if is_bili { "暂无收藏夹" } else { "暂无播放列表" },
                         RectF::new(16.0, iy, clip.w - 32.0, 30.0),
                         12.0,
                         400,
@@ -2256,91 +2235,12 @@ impl AppUi {
                         false,
                     );
                 } else {
-                    for pl in pls_own.iter().chain(pls_extra.iter()) {
-                        let row = RectF::new(10.0, iy, clip.w - 20.0, 32.0);
-                        if row.bottom() >= active_clip.y && row.y <= active_clip.bottom() {
-                            let over_pill = self
-                                .minimal_pill_rect
-                                .contains(self.mouse_pos.0, self.mouse_pos.1);
-                            let hov = !over_pill
-                                && active_clip.h > 1.0
-                                && active_clip.contains(self.mouse_pos.0, self.mouse_pos.1)
-                                && row.contains(self.mouse_pos.0, self.mouse_pos.1);
-                            let ht = self.eval_hover_alpha(fnv1a_hover_key("min_pl", &pl.id), hov);
-                            if ht > 0.006 {
-                                let rh = Theme::row_hover();
-                                r.fill_rounded_rect(
-                                    row,
-                                    8.0,
-                                    rh.with_alpha(rh.a * ht * a),
-                                );
-                            }
-                            let thumb = RectF::new(row.x + 6.0, row.y + 5.0, 22.0, 22.0);
-                            let mut drew = false;
-                            if let Some(ref u) = pl.artwork_url {
-                                self.request_artwork_sized(r, u, false, 160);
-                                drew = r.draw_rounded_artwork(u, false, thumb, 5.0, a);
-                            }
-                            if !drew {
-                                let ph_bg = if Theme::is_light() {
-                                    Color::rgb(232, 232, 238)
-                                } else {
-                                    Color::rgb(245, 245, 247)
-                                };
-                                r.fill_rounded_rect(thumb, 5.0, ph_bg.with_alpha(a));
-                                r.draw_icon(
-                                    if pl.kind == "am-virtual-playlist" {
-                                        SfIcon::UploadCloud
-                                    } else {
-                                        SfIcon::Star
-                                    },
-                                    thumb.inset(4.0, 4.0),
-                                    Theme::accent().with_alpha(a),
-                                );
-                            }
-                            let pl_pending = self.settings.playback_backend.is_apple_music()
-                                && self.pending_sync_count_for_playlist(&pl.id) > 0;
-                            r.draw_text(
-                                &pl.title,
-                                RectF::new(
-                                    row.x + 34.0,
-                                    row.y,
-                                    row.w - if pl_pending { 60.0 } else { 48.0 },
-                                    row.h,
-                                ),
-                                12.6,
-                                400,
-                                Theme::text_primary().with_alpha(a),
-                                TextAlign::Left,
-                                true,
-                                false,
-                            );
-                            if pl_pending {
-                                let dot_x = row.right() - 24.0;
-                                let dot_y = row.center_y();
-                                r.fill_circle(dot_x, dot_y, 5.2, Theme::accent().with_alpha(0.24 * a));
-                                r.fill_circle(dot_x, dot_y, 3.2, Theme::accent().with_alpha(a));
-                            }
-                            r.draw_icon(
-                                SfIcon::ChevronRight,
-                                RectF::new(row.right() - 16.0, row.y + 10.0, 11.0, 11.0),
-                                Theme::text_muted().with_alpha(0.55 * a),
-                            );
-                            if pl_t > 0.55 {
-                                if let Some(clipped) = intersect_rect(row, active_clip) {
-                                    self.hit_regions.push(HitRegion {
-                                        rect: clipped,
-                                        action: UiAction::MinimalOpenRoute(
-                                            PageRoute::ContainerDetail {
-                                                kind: pl.kind.clone(),
-                                                id: pl.id.clone(),
-                                                title_hint: pl.title.clone(),
-                                            },
-                                        ),
-                                    });
-                                }
-                            }
-                        }
+                    for pl in pls_own
+                        .iter()
+                        .filter(|pl| !is_bili || Self::is_bili_sidebar_favorite_card(pl))
+                        .chain(pls_extra.iter())
+                    {
+                        self.draw_minimal_playlist_entry_row(r, clip, active_clip, iy, pl, pl_t, a);
                         iy += 33.0;
                     }
                 }
@@ -2352,7 +2252,357 @@ impl AppUi {
             y += vis_h;
         }
 
+        if is_bili {
+            y += 4.0;
+            let bs_t = self.minimal_sec_bili_seasons_spring.value.clamp(0.0, 1.0);
+            y = self.draw_minimal_section_header(
+                r,
+                clip,
+                y,
+                "bili_seasons",
+                "订阅的合集",
+                bs_t,
+                UiAction::ToggleMinimalSectionBiliSeasons,
+            );
+            if bs_t > 0.004 {
+                let pls_own = std::mem::take(&mut self.sidebar_playlists);
+                let season_count = pls_own
+                    .iter()
+                    .filter(|pl| Self::is_valid_bili_sidebar_season_card(pl))
+                    .count();
+                let full_h = if season_count == 0 {
+                    34.0
+                } else {
+                    (season_count as f32) * 33.0
+                };
+                let vis_h = full_h * bs_t;
+                let sec_clip =
+                    intersect_rect(RectF::new(0.0, y, clip.w, vis_h), clip).unwrap_or_default();
+                let pushed = bs_t < 0.996;
+                if pushed && sec_clip.h > 0.5 {
+                    r.push_clip(sec_clip);
+                }
+                let active_clip = if pushed { sec_clip } else { clip };
+                let mut iy = y - (1.0 - bs_t) * 6.0;
+                let a = bs_t.powf(0.65);
+                if !pushed || sec_clip.h > 0.5 {
+                    if season_count == 0 {
+                        r.draw_text(
+                            "暂无订阅的合集",
+                            RectF::new(16.0, iy, clip.w - 32.0, 30.0),
+                            12.0,
+                            400,
+                            Theme::text_muted().with_alpha(a),
+                            TextAlign::Left,
+                            true,
+                            false,
+                        );
+                    } else {
+                        for pl in pls_own
+                            .iter()
+                            .filter(|pl| Self::is_valid_bili_sidebar_season_card(pl))
+                        {
+                            self.draw_minimal_playlist_entry_row(
+                                r,
+                                clip,
+                                active_clip,
+                                iy,
+                                pl,
+                                bs_t,
+                                a,
+                            );
+                            iy += 33.0;
+                        }
+                    }
+                }
+                self.sidebar_playlists = pls_own;
+                if pushed && sec_clip.h > 0.5 {
+                    r.pop_clip();
+                }
+                y += vis_h;
+            }
+        }
+
         (y + self.minimal_scroll_y) - origin_y + 12.0
+    }
+
+    /// Returns the active backend's sidebar `资料库` navigation items.
+    /// Bilibili strictly shows: `历史记录`, `我的关注`, `动态`, `助眠精选`.
+    pub(in crate::app_ui) fn sidebar_library_items_for(
+        &self,
+    ) -> Vec<(&'static str, &'static str, SfIcon, PageRoute)> {
+        if self.settings.playback_backend == PlaybackBackend::Bilibili {
+            return vec![
+                ("bili_lib_history", "历史记录", SfIcon::Clock, PageRoute::LibRecent),
+                ("bili_lib_following", "我的关注", SfIcon::PersonSquare, PageRoute::LibArtists),
+                ("bili_lib_dynamic", "动态", SfIcon::Sparkles, PageRoute::LibAlbums),
+                ("bili_lib_sleep", "助眠精选", SfIcon::Moon, PageRoute::LibForYou),
+            ];
+        }
+        let active_backend = backends::backend_for(self.settings.playback_backend);
+        let foryou_lbl = active_backend.sidebar_for_you_label();
+        let recent_lbl = active_backend.sidebar_recent_label();
+        vec![
+            ("lib_recent", recent_lbl, SfIcon::Clock, PageRoute::LibRecent),
+            ("lib_artists", "艺人", SfIcon::Mic, PageRoute::LibArtists),
+            ("lib_albums", "专辑", SfIcon::Albums, PageRoute::LibAlbums),
+            ("lib_songs", "歌曲", SfIcon::MusicNote, PageRoute::LibSongs),
+            ("lib_foryou", foryou_lbl, SfIcon::PersonSquare, PageRoute::LibForYou),
+            ("lib_local", "本地音乐", SfIcon::Folder, PageRoute::LocalMusic),
+            ("lib_dl", "已下载", SfIcon::DownloadCircle, PageRoute::LibDownloads),
+        ]
+    }
+
+    #[inline]
+    pub(in crate::app_ui) fn is_bili_sidebar_favorite_card(pl: &MediaCardItem) -> bool {
+        !bilibili_api::is_bili_collection_kind(&pl.kind)
+            && pl.kind != "bili-history"
+            && pl.kind != "bili-dynamic"
+    }
+
+    /// Returns `true` for a Bilibili subscribed collection (`bili-season` / `bili-series`),
+    /// guarding against stale pre-update disk-cached single-video (`0` or `1` episode) entries.
+    #[inline]
+    pub(in crate::app_ui) fn is_valid_bili_sidebar_season_card(pl: &MediaCardItem) -> bool {
+        if !bilibili_api::is_bili_collection_kind(&pl.kind) {
+            return false;
+        }
+        let sub = pl.subtitle.trim();
+        !(sub.ends_with("· 0 集")
+            || sub.ends_with("· 1 集")
+            || sub.contains("共 0 集")
+            || sub.contains("共 1 集"))
+    }
+
+    #[inline]
+    fn sidebar_playlist_placeholder_icon(kind: &str) -> SfIcon {
+        match kind {
+            "am-virtual-playlist" => SfIcon::UploadCloud,
+            "bili-toview" => SfIcon::Clock,
+            "bili-season" | "bili-series" => SfIcon::Albums,
+            _ => SfIcon::Star,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_sidebar_playlist_entry_row(
+        &mut self,
+        r: &mut D2DRenderer,
+        x0: f32,
+        sb_w: f32,
+        inner_y: f32,
+        nav_origin_y: f32,
+        active_clip: RectF,
+        pl: &MediaCardItem,
+        sec_t: f32,
+        row_alpha: f32,
+    ) -> Option<f32> {
+        let row = RectF::new(x0 + 10.0, inner_y, sb_w - 20.0, 36.0);
+        let is_sel = !self.sidebar_edit_mode
+            && matches!(
+                &self.route,
+                PageRoute::ContainerDetail { id, .. } if id == &pl.id
+            );
+        let sel_rel_y = if is_sel && sec_t > 0.45 {
+            Some(inner_y - nav_origin_y + self.sidebar_scroll_y)
+        } else {
+            None
+        };
+        if row.bottom() >= active_clip.y && row.y <= active_clip.bottom() {
+            let is_hov = active_clip.h > 1.0
+                && active_clip.contains(self.mouse_pos.0, self.mouse_pos.1)
+                && row.contains(self.mouse_pos.0, self.mouse_pos.1);
+            let hov_t = self.eval_hover_alpha(fnv1a_hover_key("sb_pl", &pl.id), is_hov);
+            if !is_sel && hov_t > 0.005 {
+                let rh = Theme::row_hover();
+                r.fill_rounded_rect(row, 9.0, rh.with_alpha(rh.a * hov_t * row_alpha));
+            }
+
+            let thumb = RectF::new(row.x + 8.0, row.y + 6.0, 24.0, 24.0);
+            let mut drew_t = false;
+            if let Some(ref u) = pl.artwork_url {
+                self.request_artwork_sized(r, u, false, 160);
+                drew_t = r.draw_rounded_artwork(u, false, thumb, 5.0, row_alpha);
+            }
+            if !drew_t {
+                let ph_bg = if Theme::is_light() {
+                    Color::rgb(232, 232, 238)
+                } else {
+                    Color::rgb(245, 245, 247)
+                };
+                r.fill_rounded_rect(thumb, 5.0, ph_bg.with_alpha(row_alpha));
+                r.draw_icon(
+                    Self::sidebar_playlist_placeholder_icon(&pl.kind),
+                    thumb.inset(4.5, 4.5),
+                    Theme::accent().with_alpha(row_alpha),
+                );
+            }
+
+            let pl_pending = self.settings.playback_backend.is_apple_music()
+                && self.pending_sync_count_for_playlist(&pl.id) > 0;
+            let show_sb_dots = sec_t > 0.55 && hov_t > 0.005;
+            let right_reserve = if show_sb_dots && pl_pending {
+                76.0
+            } else if show_sb_dots || pl_pending {
+                64.0
+            } else {
+                46.0
+            };
+            r.draw_text(
+                &pl.title,
+                RectF::new(
+                    row.x + 40.0,
+                    row.y,
+                    (row.w - right_reserve).max(40.0),
+                    row.h,
+                ),
+                13.8,
+                if is_sel { 600 } else { 400 },
+                Theme::text_primary().with_alpha(row_alpha),
+                TextAlign::Left,
+                true,
+                false,
+            );
+            if pl_pending {
+                let dot_x = if show_sb_dots {
+                    row.right() - 34.0
+                } else {
+                    row.right() - 12.0
+                };
+                let dot_y = row.center_y();
+                r.fill_circle(dot_x, dot_y, 5.5, Theme::accent().with_alpha(0.24 * row_alpha));
+                r.fill_circle(dot_x, dot_y, 3.4, Theme::accent().with_alpha(row_alpha));
+            }
+            let sb_dots_r = RectF::new(row.right() - 26.0, row.y + 6.0, 24.0, 24.0);
+            self.maybe_record_live_playlist_ctx_anchor(&pl.id, sb_dots_r);
+            let d_hov = show_sb_dots && sb_dots_r.contains(self.mouse_pos.0, self.mouse_pos.1);
+            let d_hov_t = self.eval_hover_alpha(fnv1a_hover_key("sb_pl_dots", &pl.id), d_hov);
+            if show_sb_dots {
+                if d_hov_t > 0.005 {
+                    r.fill_rounded_rect(
+                        sb_dots_r,
+                        12.0,
+                        Theme::ink(0.12 * d_hov_t * hov_t * row_alpha),
+                    );
+                }
+                let dots_col = Theme::text_secondary()
+                    .lerp(Theme::text_primary(), d_hov_t)
+                    .with_alpha(hov_t * row_alpha);
+                r.draw_icon(SfIcon::MoreDots, sb_dots_r.inset(4.5, 4.5), dots_col);
+            }
+            if sec_t > 0.55 {
+                if let Some(clipped) = intersect_rect(row, active_clip) {
+                    self.hit_regions.push(HitRegion {
+                        rect: clipped,
+                        action: UiAction::Navigate(PageRoute::ContainerDetail {
+                            kind: pl.kind.clone(),
+                            id: pl.id.clone(),
+                            title_hint: pl.title.clone(),
+                        }),
+                    });
+                }
+                if show_sb_dots {
+                    if let Some(d_clip) = intersect_rect(sb_dots_r, active_clip) {
+                        self.hit_regions.push(HitRegion {
+                            rect: d_clip,
+                            action: UiAction::OpenPlaylistCardContextMenu {
+                                card: pl.clone(),
+                                anchor: sb_dots_r,
+                            },
+                        });
+                    }
+                }
+            }
+        }
+        sel_rel_y
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_minimal_playlist_entry_row(
+        &mut self,
+        r: &mut D2DRenderer,
+        clip: RectF,
+        active_clip: RectF,
+        iy: f32,
+        pl: &MediaCardItem,
+        sec_t: f32,
+        a: f32,
+    ) {
+        let row = RectF::new(10.0, iy, clip.w - 20.0, 32.0);
+        if row.bottom() < active_clip.y || row.y > active_clip.bottom() {
+            return;
+        }
+        let over_pill = self
+            .minimal_pill_rect
+            .contains(self.mouse_pos.0, self.mouse_pos.1);
+        let hov = !over_pill
+            && active_clip.h > 1.0
+            && active_clip.contains(self.mouse_pos.0, self.mouse_pos.1)
+            && row.contains(self.mouse_pos.0, self.mouse_pos.1);
+        let ht = self.eval_hover_alpha(fnv1a_hover_key("min_pl", &pl.id), hov);
+        if ht > 0.006 {
+            let rh = Theme::row_hover();
+            r.fill_rounded_rect(row, 8.0, rh.with_alpha(rh.a * ht * a));
+        }
+        let thumb = RectF::new(row.x + 6.0, row.y + 5.0, 22.0, 22.0);
+        let mut drew = false;
+        if let Some(ref u) = pl.artwork_url {
+            self.request_artwork_sized(r, u, false, 160);
+            drew = r.draw_rounded_artwork(u, false, thumb, 5.0, a);
+        }
+        if !drew {
+            let ph_bg = if Theme::is_light() {
+                Color::rgb(232, 232, 238)
+            } else {
+                Color::rgb(245, 245, 247)
+            };
+            r.fill_rounded_rect(thumb, 5.0, ph_bg.with_alpha(a));
+            r.draw_icon(
+                Self::sidebar_playlist_placeholder_icon(&pl.kind),
+                thumb.inset(4.0, 4.0),
+                Theme::accent().with_alpha(a),
+            );
+        }
+        let pl_pending = self.settings.playback_backend.is_apple_music()
+            && self.pending_sync_count_for_playlist(&pl.id) > 0;
+        r.draw_text(
+            &pl.title,
+            RectF::new(
+                row.x + 34.0,
+                row.y,
+                row.w - if pl_pending { 60.0 } else { 48.0 },
+                row.h,
+            ),
+            12.6,
+            400,
+            Theme::text_primary().with_alpha(a),
+            TextAlign::Left,
+            true,
+            false,
+        );
+        if pl_pending {
+            let dot_x = row.right() - 24.0;
+            let dot_y = row.center_y();
+            r.fill_circle(dot_x, dot_y, 5.2, Theme::accent().with_alpha(0.24 * a));
+            r.fill_circle(dot_x, dot_y, 3.2, Theme::accent().with_alpha(a));
+        }
+        r.draw_icon(
+            SfIcon::ChevronRight,
+            RectF::new(row.right() - 16.0, row.y + 10.0, 11.0, 11.0),
+            Theme::text_muted().with_alpha(0.55 * a),
+        );
+        if sec_t > 0.55 {
+            if let Some(clipped) = intersect_rect(row, active_clip) {
+                self.hit_regions.push(HitRegion {
+                    rect: clipped,
+                    action: UiAction::MinimalOpenRoute(PageRoute::ContainerDetail {
+                        kind: pl.kind.clone(),
+                        id: pl.id.clone(),
+                        title_hint: pl.title.clone(),
+                    }),
+                });
+            }
+        }
     }
 
     #[allow(clippy::too_many_arguments)]

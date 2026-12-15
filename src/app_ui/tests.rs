@@ -2049,6 +2049,8 @@ fn edit_pill_hover_gating_glass_motion_detection_and_steady_queue_version_stabil
     ui.sec_library_spring.velocity = 0.0;
     ui.sec_playlists_spring.value = ui.sec_playlists_spring.target;
     ui.sec_playlists_spring.velocity = 0.0;
+    ui.sec_bili_seasons_spring.value = ui.sec_bili_seasons_spring.target;
+    ui.sec_bili_seasons_spring.velocity = 0.0;
     ui.sidebar_edit_spring.value = ui.sidebar_edit_spring.target;
     ui.sidebar_edit_spring.velocity = 0.0;
     ui.sidebar_sel_y_spring.value = ui.sidebar_sel_y_spring.target;
@@ -2061,6 +2063,8 @@ fn edit_pill_hover_gating_glass_motion_detection_and_steady_queue_version_stabil
     ui.minimal_sec_library_spring.velocity = 0.0;
     ui.minimal_sec_playlists_spring.value = ui.minimal_sec_playlists_spring.target;
     ui.minimal_sec_playlists_spring.velocity = 0.0;
+    ui.minimal_sec_bili_seasons_spring.value = ui.minimal_sec_bili_seasons_spring.target;
+    ui.minimal_sec_bili_seasons_spring.velocity = 0.0;
     assert!(!ui.has_active_ui_motion_excluding_motion_fade());
 
     ui.win_max_trans = 0.5;
@@ -18593,6 +18597,294 @@ fn round5_frosted_fineness_heartbeat_desc_scroll_no_black_flash_and_playlists_co
     assert_eq!(ui.playlists_cover_flow_target, 5);
     assert!(ui.handle_escape_key());
     assert!(!ui.playlists_cover_flow);
+
+    assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+    Theme::set_light_mode(prev_light);
+    drop(renderer);
+    destroy_offscreen_test_window(hwnd, com_init);
+}
+
+#[test]
+fn round6_frosted_4way_border_switch_and_bili_sidebar_overhaul() {
+    let prev_light = Theme::is_light();
+    Theme::reset_custom_palettes();
+    let proof_dir = std::env::var("AM_LIGHT_SAVE_ROUND6_PROOF_DIR")
+        .ok()
+        .map(std::path::PathBuf::from);
+    if let Some(ref d) = proof_dir {
+        let _ = std::fs::create_dir_all(d);
+    }
+
+    let (hwnd, com_init, mut renderer) =
+        create_offscreen_test_renderer(windows::core::w!("AMLightRound6Proof"));
+    renderer.resize(1280, 820, 1.0);
+    let mut ui = AppUi::new(0);
+    ui.settings.set_surface_style(UiSurfaceStyle::FrostedGlass);
+    ui.settings.frosted_glass_opacity = 0.60;
+    ui.settings.frosted_glass_resolution = 0.75;
+    ui.settings.theme_mode = AppThemeMode::Dark;
+    ui.settings.reduce_motion = true;
+
+    // 1. Settings defaults, actions & JSON round-trip for 4-way frosted single-layer borders
+    assert!(!ui.settings.frosted_glass_border_light_in_dark);
+    assert!(!ui.settings.frosted_glass_border_light_in_light);
+    ui.execute_action(UiAction::SetFrostedGlassBorderLightInDark(true));
+    ui.execute_action(UiAction::SetFrostedGlassBorderLightInLight(true));
+    assert!(ui.settings.frosted_glass_border_light_in_dark);
+    assert!(ui.settings.frosted_glass_border_light_in_light);
+    let rt: AppSettings =
+        serde_json::from_str(&serde_json::to_string(&ui.settings).unwrap()).unwrap();
+    assert!(rt.frosted_glass_border_light_in_dark);
+    assert!(rt.frosted_glass_border_light_in_light);
+
+    // 2. Settings -> Appearance subpage exposes all 4 border tone segmented hit regions
+    ui.route = PageRoute::Settings;
+    ui.settings_nav.active_subpage = Some(settings_nav::SettingsSectionId::Appearance);
+    ui.settings_nav.subpage_trans_spring.snap(1.0);
+    ui.scroll_y = 220.0;
+    ui.scroll_target_y = 220.0;
+    ui.step_and_render_ex(&mut renderer, 0.016, false);
+    assert!(ui
+        .hit_regions
+        .iter()
+        .any(|h| matches!(h.action, UiAction::SetFrostedGlassBorderLightInDark(false))));
+    assert!(ui
+        .hit_regions
+        .iter()
+        .any(|h| matches!(h.action, UiAction::SetFrostedGlassBorderLightInDark(true))));
+    assert!(ui
+        .hit_regions
+        .iter()
+        .any(|h| matches!(h.action, UiAction::SetFrostedGlassBorderLightInLight(false))));
+    assert!(ui
+        .hit_regions
+        .iter()
+        .any(|h| matches!(h.action, UiAction::SetFrostedGlassBorderLightInLight(true))));
+    if let Some(ref d) = proof_dir {
+        renderer
+            .save_backbuffer_to_png(&d.join("round6_04_settings_frosted_border_switches_1280x820.png"))
+            .expect("save round6_04");
+    }
+
+    // 3. Real offscreen D2D/GPU pixel proof for all 4 border combinations (Dark/Light × Dark/Light stroke)
+    renderer.set_surface_style(UiSurfaceStyle::FrostedGlass);
+    renderer.set_frosted_glass_opacity(0.60);
+    renderer.set_frosted_glass_resolution(0.75);
+    renderer.set_glass_refraction_blend(1.0);
+    renderer.begin_draw(Color::rgb(12, 13, 18));
+    let quads = [
+        (RectF::new(28.0, 28.0, 600.0, 368.0), false, false, "Dark + Black Border"),
+        (RectF::new(652.0, 28.0, 600.0, 368.0), false, true, "Dark + Light Border"),
+        (RectF::new(28.0, 424.0, 600.0, 368.0), true, false, "Light + Dark Border"),
+        (RectF::new(652.0, 424.0, 600.0, 368.0), true, true, "Light + Light Border"),
+    ];
+    for (q, is_light, _, _) in quads {
+        renderer.fill_rounded_rect(
+            q,
+            18.0,
+            if is_light {
+                Color::rgb(212, 218, 230)
+            } else {
+                Color::rgb(34, 38, 52)
+            },
+        );
+        renderer.fill_circle(q.x + 170.0, q.y + 210.0, 110.0, Color::rgba(244, 63, 94, 0.55));
+        renderer.fill_circle(q.x + 420.0, q.y + 170.0, 120.0, Color::rgba(56, 189, 248, 0.50));
+    }
+    renderer.begin_glass_backdrop_snapshot_strips_ex(false, 410.0, 410.0, None, BACKDROP_DIRTY_ALL);
+    for (q, is_light, border_light, label) in quads {
+        Theme::set_light_mode(is_light);
+        renderer.set_light_mode(is_light);
+        renderer.set_frosted_glass_border_light(border_light);
+        let card = RectF::new(q.x + 68.0, q.y + 116.0, q.w - 136.0, 150.0);
+        renderer.draw_liquid_glass(
+            card,
+            22.0,
+            16.0,
+            Theme::glass_regular_fill(),
+            Theme::glass_rim_light(),
+            false,
+        );
+        renderer.draw_text(
+            label,
+            card,
+            20.0,
+            600,
+            if is_light { Color::rgb(20, 22, 30) } else { Color::rgb(245, 246, 250) },
+            TextAlign::Center,
+            true,
+            false,
+        );
+    }
+    renderer.end_glass_backdrop_snapshot();
+    renderer.end_window_draw_and_present(0.0, true, 0);
+    let (_, _, bgra) = renderer.readback_backbuffer_bgra().expect("readback 4way");
+    let sample_luma = |x: usize, y: usize| -> f32 {
+        let idx = (y * 1280 + x) * 4;
+        0.114 * (bgra[idx] as f32) + 0.587 * (bgra[idx + 1] as f32) + 0.299 * (bgra[idx + 2] as f32)
+    };
+    let dark_black_edge = sample_luma(328, 144).min(sample_luma(328, 145));
+    let dark_light_edge = sample_luma(952, 144).max(sample_luma(952, 145));
+    assert!(
+        dark_light_edge > dark_black_edge + 10.0,
+        "Dark+Light border ({dark_light_edge:.1}) must be visibly brighter than Dark+Black ({dark_black_edge:.1})"
+    );
+    let light_dark_edge = sample_luma(328, 540).min(sample_luma(328, 541));
+    let light_light_edge = sample_luma(952, 540).max(sample_luma(952, 541));
+    assert!(
+        light_light_edge > light_dark_edge + 10.0,
+        "Light+Light border ({light_light_edge:.1}) must be visibly brighter than Light+Dark ({light_dark_edge:.1})"
+    );
+    if let Some(ref d) = proof_dir {
+        renderer
+            .save_backbuffer_to_png(&d.join("round6_01_frosted_4way_borders_1280x820.png"))
+            .expect("save round6_01");
+    }
+
+    // 4. Bilibili sidebar: 4-item Library, Favorites vs collapsible Subscribed Collections (>=2 eps)
+    Theme::set_light_mode(false);
+    renderer.set_light_mode(false);
+    ui.settings.frosted_glass_border_light_in_dark = true;
+    ui.settings.bili_cookie = "SESSDATA=ok; DedeUserID=999".to_string();
+    ui.execute_action(UiAction::SetPlaybackBackend(PlaybackBackend::Bilibili));
+    let lib_labels: Vec<&str> = ui
+        .sidebar_library_items_for()
+        .into_iter()
+        .map(|(_, lbl, _, _)| lbl)
+        .collect();
+    assert_eq!(lib_labels, vec!["历史记录", "我的关注", "动态", "助眠精选"]);
+
+    let bili_ep = ui.sidebar_epoch;
+    let _ = ui.tx.send(AsyncMsg::SidebarPlaylistsLoaded {
+        backend: PlaybackBackend::Bilibili,
+        epoch: bili_ep,
+        playlists: vec![
+            MediaCardItem {
+                id: "toview".to_string(),
+                kind: "bili-toview".to_string(),
+                title: "稍后再看".to_string(),
+                subtitle: "B 站稍后再看列表".to_string(),
+                description: String::new(),
+                artwork_url: None,
+                badge: Some("稍后再看".to_string()),
+                track_input: None,
+            },
+            MediaCardItem {
+                id: "history".to_string(),
+                kind: "bili-history".to_string(),
+                title: "旧观看历史".to_string(),
+                subtitle: "B 站".to_string(),
+                description: String::new(),
+                artwork_url: None,
+                badge: None,
+                track_input: None,
+            },
+            MediaCardItem {
+                id: "fav_1".to_string(),
+                kind: "bili-fav".to_string(),
+                title: "我的无损收藏".to_string(),
+                subtitle: "创建的收藏夹 · 28 个内容".to_string(),
+                description: String::new(),
+                artwork_url: None,
+                badge: Some("收藏夹".to_string()),
+                track_input: None,
+            },
+            MediaCardItem {
+                id: "10:1".to_string(),
+                kind: "bili-season".to_string(),
+                title: "单集不应出现".to_string(),
+                subtitle: "订阅合集 · UP · 1 集".to_string(),
+                description: String::new(),
+                artwork_url: None,
+                badge: Some("合集".to_string()),
+                track_input: None,
+            },
+            MediaCardItem {
+                id: "20:2".to_string(),
+                kind: "bili-season".to_string(),
+                title: "百万录音棚精选".to_string(),
+                subtitle: "订阅合集 · JLRS-jayfm · 12 集".to_string(),
+                description: String::new(),
+                artwork_url: None,
+                badge: Some("合集".to_string()),
+                track_input: None,
+            },
+        ],
+    });
+    ui.drain_messages(&mut renderer);
+    // Cover Flow count on All Favorites excludes subscribed seasons & stale bili-history
+    assert_eq!(ui.playlist_cover_flow_count(), 2);
+
+    // Populate 5-genre Discover shelves and render
+    ui.browse_sections = bilibili_api::BILI_DISCOVER_GENRES
+        .iter()
+        .map(|g| crate::backends::HomeSection {
+            id: g.section_id.to_string(),
+            title: g.title.to_string(),
+            subtitle: g.subtitle.to_string(),
+            layout: crate::backends::HomeSectionLayout::SquareShelf,
+            items: (0..4)
+                .map(|k| crate::backends::PlatformCard {
+                    id: format!("{}_{}", g.section_id, k),
+                    kind: "bili-video".to_string(),
+                    title: format!("{} 精选 #{}", g.title, k + 1),
+                    subtitle: "B 站音频 · 04:12".to_string(),
+                    description: String::new(),
+                    artwork_url: None,
+                    badge: Some(g.badge.to_string()),
+                    track_input: None,
+                    play_count: None,
+                    item_count: None,
+                    motion_video_url: None,
+                    motion_tall_video_url: None,
+                })
+                .collect(),
+            tracks: Vec::new(),
+            more: crate::backends::ShelfMoreTarget::None,
+        })
+        .collect();
+    ui.route = PageRoute::Browse;
+    ui.scroll_y = 0.0;
+    ui.scroll_target_y = 0.0;
+    ui.sec_library_open = true;
+    ui.sec_library_spring.snap(1.0);
+    ui.sec_playlists_open = true;
+    ui.sec_playlists_spring.snap(1.0);
+    ui.sec_bili_seasons_open = true;
+    ui.sec_bili_seasons_spring.snap(1.0);
+    ui.step_and_render_ex(&mut renderer, 0.016, false);
+
+    assert!(ui
+        .hit_regions
+        .iter()
+        .any(|h| matches!(h.action, UiAction::ToggleSectionBiliSeasons)));
+    let has_nav_id = |ui: &AppUi, needle: &str| {
+        ui.hit_regions.iter().any(|h| {
+            matches!(&h.action, UiAction::Navigate(PageRoute::ContainerDetail { id, .. }) if id == needle)
+        })
+    };
+    assert!(has_nav_id(&ui, "fav_1"));
+    assert!(has_nav_id(&ui, "20:2"));
+    assert!(!has_nav_id(&ui, "10:1"), "1-episode stale season must not be rendered");
+    assert!(!has_nav_id(&ui, "history"), "duplicate bili-history must not be rendered under Favorites");
+
+    if let Some(ref d) = proof_dir {
+        renderer
+            .save_backbuffer_to_png(&d.join("round6_02_bili_sidebar_and_discover_1280x820.png"))
+            .expect("save round6_02");
+    }
+
+    // Collapse `订阅的合集` and verify 20:2 hides while fav_1 stays visible
+    ui.execute_action(UiAction::ToggleSectionBiliSeasons);
+    assert!(!ui.sec_bili_seasons_open);
+    ui.step_and_render_ex(&mut renderer, 0.016, false);
+    assert!(has_nav_id(&ui, "fav_1"));
+    assert!(!has_nav_id(&ui, "20:2"));
+
+    // Double-clicking `动态` (LibAlbums) on Bilibili must NOT enter album Cover Flow
+    ui.route = PageRoute::LibAlbums;
+    ui.navigate_to(PageRoute::LibAlbums);
+    assert!(!ui.albums_cover_flow);
 
     assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
     Theme::set_light_mode(prev_light);

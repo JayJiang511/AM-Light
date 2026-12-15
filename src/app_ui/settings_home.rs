@@ -1850,13 +1850,15 @@ impl AppUi {
         surface_style: UiSurfaceStyle,
     ) -> f32 {
         if matches!(surface_style, UiSurfaceStyle::FrostedGlass) {
-            Self::FROSTED_GLASS_OPACITY_ROW_H + Self::FROSTED_GLASS_RESOLUTION_ROW_H
+            Self::FROSTED_GLASS_OPACITY_ROW_H
+                + Self::FROSTED_GLASS_RESOLUTION_ROW_H
+                + Self::FROSTED_GLASS_BORDER_ROW_H * 2.0
         } else {
             0.0
         }
     }
 
-    /// Dedicated merge anchor inside `Appearance` sub-page right beneath `表面材质` for FrostedGlass Opacity & Resolution.
+    /// Dedicated merge anchor inside `Appearance` sub-page right beneath `表面材质` for FrostedGlass Opacity, Resolution & Border Tone.
     #[inline]
     pub(in crate::app_ui) fn draw_settings_frosted_opacity_hook(
         &mut self,
@@ -1870,6 +1872,8 @@ impl AppUi {
             py = self.draw_frosted_glass_opacity_slider_row(r, cx, py, cw);
             Self::draw_ipad_divider(r, cx, cw, py);
             py = self.draw_frosted_glass_resolution_slider_row(r, cx, py, cw);
+            Self::draw_ipad_divider(r, cx, cw, py);
+            py = self.draw_frosted_glass_border_tone_rows(r, cx, py, cw);
             Self::draw_ipad_divider(r, cx, cw, py);
         }
         py

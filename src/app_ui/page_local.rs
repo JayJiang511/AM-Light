@@ -3716,7 +3716,14 @@ impl AppUi {
             ("歌曲", (!self.search_songs.is_empty()).then_some(self.search_songs.len())),
             ("艺人", (!self.search_artists.is_empty()).then_some(self.search_artists.len())),
             ("专辑", (!self.search_albums.is_empty()).then_some(self.search_albums.len())),
-            ("播放列表", (!self.search_playlists.is_empty()).then_some(self.search_playlists.len())),
+            (
+                if self.settings.playback_backend == PlaybackBackend::Bilibili {
+                    "收藏夹"
+                } else {
+                    "播放列表"
+                },
+                (!self.search_playlists.is_empty()).then_some(self.search_playlists.len()),
+            ),
         ];
         let mut fx = x0;
         for (i, (label, cnt_opt)) in filter_specs.iter().enumerate() {
@@ -4066,7 +4073,16 @@ impl AppUi {
         {
             let total_pl = self.search_playlists.len();
             let cur_f = self.search_filter;
-            draw_section_hdr(r, &mut self.hit_regions, "播放列表", total_pl, 6, 4, cur_f, y);
+            draw_section_hdr(
+                r,
+                &mut self.hit_regions,
+                if is_bili { "收藏夹与合集" } else { "播放列表" },
+                total_pl,
+                6,
+                4,
+                cur_f,
+                y,
+            );
             y += 32.0;
             let p = std::mem::take(&mut self.search_playlists);
             let lim = if self.search_filter == 0 {

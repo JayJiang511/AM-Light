@@ -40,15 +40,31 @@ impl D2DRenderer {
         }
     }
 
-    /// Crisp dark outer perimeter border color shared by rebuilt `FrostedGlass` and `Solid`:
-    /// `rgba(0, 0, 0, 0.42)` in Dark Mode / `rgba(15, 23, 42, 0.22)` in Light Mode.
+    /// Crisp dark outer perimeter border color for `Solid` surfaces (always dark/slate).
     #[inline]
-    pub(in crate::d2d_renderer) fn frosted_outer_rim_color(&self, opacity: f32) -> Color {
+    pub(in crate::d2d_renderer) fn solid_outer_rim_color(&self, opacity: f32) -> Color {
         let op = opacity.clamp(0.0, 1.0);
         if self.light_mode {
             Color::rgba(15, 23, 42, 0.22 * op)
         } else {
             Color::rgba(0, 0, 0, 0.42 * op)
+        }
+    }
+
+    /// Single-layer perimeter border color for `FrostedGlass` across all 4 theme × tone combos:
+    /// Dark+Black (`rgba(0,0,0,0.42)`), Dark+Light (`rgba(255,255,255,0.22)`),
+    /// Light+Dark (`rgba(15,23,42,0.22)`), Light+Light (`rgba(255,255,255,0.68)`).
+    #[inline]
+    pub(in crate::d2d_renderer) fn frosted_outer_rim_color(&self, opacity: f32) -> Color {
+        let op = opacity.clamp(0.0, 1.0);
+        if self.frosted_glass_border_light {
+            if self.light_mode {
+                Color::rgba(255, 255, 255, 0.68 * op)
+            } else {
+                Color::rgba(255, 255, 255, 0.22 * op)
+            }
+        } else {
+            self.solid_outer_rim_color(op)
         }
     }
 
@@ -379,7 +395,7 @@ impl D2DRenderer {
                     };
                     self.stroke_rounded_rect(ir, (rad - 1.0).max(0.0), inner_col, 1.0);
                 }
-                self.stroke_rounded_rect(r, rad, self.frosted_outer_rim_color(op), 1.1);
+                self.stroke_rounded_rect(r, rad, self.solid_outer_rim_color(op), 1.1);
                 self.draw_hover_border_gradient_highlight(r, rad, hover_t * op, press_t * op, caustic_pt);
             }
         } else {
@@ -3736,7 +3752,7 @@ impl D2DRenderer {
                         1.0,
                     );
                 }
-                self.stroke_rounded_rect(rect, rad, self.frosted_outer_rim_color(fade_op), 1.1);
+                self.stroke_rounded_rect(rect, rad, self.solid_outer_rim_color(fade_op), 1.1);
             } else {
                 if rad > 2.0 && sh_s > 0.01 {
                     self.draw_exterior_glass_shadow(
@@ -3758,7 +3774,7 @@ impl D2DRenderer {
                         1.0,
                     );
                 }
-                self.stroke_rounded_rect(rect, rad, self.frosted_outer_rim_color(fade_op), 1.1);
+                self.stroke_rounded_rect(rect, rad, self.solid_outer_rim_color(fade_op), 1.1);
             }
             return;
         }

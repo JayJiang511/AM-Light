@@ -85,6 +85,12 @@ const CHANNEL_COVER_CACHE_TTL: Duration = Duration::from_secs(60 * 60);
 static CHANNEL_COVER_CACHE: Lazy<RwLock<HashMap<String, (String, Instant)>>> =
     Lazy::new(|| RwLock::new(HashMap::new()));
 
+/// In-memory TTL cache for Bilibili Discover genre feeds & Sleep Picks (`15 min`) so
+/// switching between `主页`, `新发现`, and `助眠精选` never spams Bilibili search APIs.
+const DISCOVER_GENRE_CACHE_TTL: Duration = Duration::from_secs(15 * 60);
+static DISCOVER_GENRE_CACHE: Lazy<RwLock<HashMap<String, (Vec<ParsedVideoItem>, Instant)>>> =
+    Lazy::new(|| RwLock::new(HashMap::new()));
+
 static SHORT_LINK_RE: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r"(?i)https?://(?:b23\.tv|bili2233\.cn)/[0-9A-Za-z_-]+")
         .expect("valid b23 short link regex")
@@ -378,6 +384,49 @@ pub const BILI_MILLION_STUDIO_ID: &str = "million-studio";
 /// Featured UP host for the "百万录音棚" Hi-Fi studio series.
 pub const BILI_MILLION_STUDIO_UP_NAME: &str = "JLRS-jayfm";
 
+/// Minimum number of episodes/videos required for a Bilibili season or series to count as a
+/// collection (`合集`). A single video (`0` or `1`) is NOT a collection.
+pub const BILI_COLLECTION_MIN_EPISODES: u64 = 2;
+
+/// Returns `true` only when `count >= 2` (single videos are excluded from Bilibili collections).
+#[inline]
+pub const fn is_valid_bili_collection_count(count: u64) -> bool {
+    count >= BILI_COLLECTION_MIN_EPISODES
+}
+
+/// Returns `true` for Bilibili collection container kinds (`bili-season` / `bili-series`).
+#[inline]
+pub fn is_bili_collection_kind(kind: &str) -> bool {
+    matches!(kind.trim(), "bili-season" | "bili-series")
+}
+
+/// Computes the effective episode count of a Bilibili `ugc_season` JSON object, taking the max of
+/// the declared `ep_count` and the unique non-empty episode count inside `sections[*].episodes`.
+pub(crate) fn count_ugc_season_episodes(season: &Value) -> u64 {
+    let declared = season.get("ep_count").and_then(Value::as_u64).unwrap_or(0);
+    let mut seen: HashSet<String> = HashSet::new();
+    if let Some(sections) = season.get("sections").and_then(Value::as_array) {
+        for sec in sections {
+            if let Some(eps) = sec.get("episodes").and_then(Value::as_array) {
+                for ep in eps {
+                    if let Some(bv) = ep
+                        .get("bvid")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        seen.insert(bv.to_ascii_lowercase());
+                    } else if let Some(id) = ep.get("id").and_then(Value::as_u64).filter(|&x| x > 0)
+                    {
+                        seen.insert(format!("ep:{id}"));
+                    }
+                }
+            }
+        }
+    }
+    declared.max(seen.len() as u64)
+}
+
 /// Inferred lossless / Hi-Res audio tier for a Bilibili music archive.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum BiliHiResTier {
@@ -507,6 +556,9 @@ const BILI_HIRES_CATEGORIES: &[BiliHiResCategory] = &[
             "jlrs",
             "jayfm",
             "录音棚",
+            "hires-studio",
+            "hires录音室",
+            "hi-res录音室",
         ],
     },
 ];
@@ -660,6 +712,73 @@ const BILI_CHANNEL_PRESETS: &[BiliRadioStationSpec] = &[
 pub fn list_bili_radio_stations() -> &'static [BiliRadioStationSpec] {
     BILI_CHANNEL_PRESETS
 }
+
+/// Descriptor for the 5 fixed top-to-bottom genre recommendation shelves on Bilibili `新发现`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BiliDiscoverGenreSpec {
+    pub section_id: &'static str,
+    pub title: &'static str,
+    pub subtitle: &'static str,
+    pub more_kind: &'static str,
+    pub more_id: &'static str,
+    pub badge: &'static str,
+    pub keyword: &'static str,
+    pub fallback_preset_ids: &'static [&'static str],
+}
+
+/// Exact 5 top-to-bottom genre recommendation shelves for Bilibili `新发现` (`PageRoute::Browse`).
+pub const BILI_DISCOVER_GENRES: &[BiliDiscoverGenreSpec; 5] = &[
+    BiliDiscoverGenreSpec {
+        section_id: "bili_discover_hires_studio",
+        title: "HiRes录音室",
+        subtitle: "百万录音棚母带实录 · JLRS-jayfm 与 Hi-Res 无损现场",
+        more_kind: BILI_HIRES_KIND,
+        more_id: BILI_MILLION_STUDIO_ID,
+        badge: "Hi-Res 录音室",
+        keyword: "Hi-Res 录音室 百万录音棚",
+        fallback_preset_ids: &[BILI_MILLION_STUDIO_ID, "翻唱现场", "演奏与器乐"],
+    },
+    BiliDiscoverGenreSpec {
+        section_id: "bili_discover_focus_whitenoise",
+        title: "专注音频与白噪音",
+        subtitle: "Lo-Fi 专注学习 · 雨声、壁炉与自然环境白噪音",
+        more_kind: "bili-channel",
+        more_id: "专注音频与白噪音",
+        badge: "白噪音",
+        keyword: "白噪音 专注 学习 lofi 雨声 长音频",
+        fallback_preset_ids: &["Lo-Fi 专注学习", "雨声白噪音", "壁炉与自然声"],
+    },
+    BiliDiscoverGenreSpec {
+        section_id: "bili_discover_asmr_sleep",
+        title: "ASMR助眠",
+        subtitle: "轻柔耳语 · 沉浸触发音与睡前放松音声",
+        more_kind: "bili-channel",
+        more_id: "ASMR助眠",
+        badge: "ASMR",
+        keyword: "ASMR 助眠 无人声 触发音",
+        fallback_preset_ids: &["ASMR 助眠", "国风纯音乐", "雨声白噪音"],
+    },
+    BiliDiscoverGenreSpec {
+        section_id: "bili_discover_podcast_talk",
+        title: "博客杂谈",
+        subtitle: "深度对谈 · 深夜电台与趣味闲谈播客",
+        more_kind: "bili-channel",
+        more_id: "博客杂谈",
+        badge: "播客",
+        keyword: "播客 杂谈 深夜电台 对谈 闲谈",
+        fallback_preset_ids: &["深夜情感电台", "相声评书与播客"],
+    },
+    BiliDiscoverGenreSpec {
+        section_id: "bili_discover_audiobook",
+        title: "听书",
+        subtitle: "有声小说 · 睡前故事与经典评书朗读",
+        more_kind: "bili-channel",
+        more_id: "听书",
+        badge: "听书",
+        keyword: "听书 有声书 睡前故事 评书 完整版",
+        fallback_preset_ids: &["睡前有声故事", "相声评书与播客"],
+    },
+];
 
 // ============================================================================
 // Pure Helpers: Time, Cover URL, HTML Cleaning, Duration, Cookies, WBI, Input
@@ -3694,7 +3813,16 @@ pub async fn fetch_user_favorites(cookie: &str) -> Result<Vec<BiliCard>, String>
     };
 
     let (created_list, collected_list) = tokio::join!(created_fut, collected_fut);
+    Ok(parse_user_favorites_lists(&created_list, &collected_list))
+}
 
+/// Pure offline parser turning `/x/v3/fav/folder/created/list` + `collected/list` JSON arrays
+/// into `bili-fav` and `bili-season` cards. Subscribed collections (`bili-season`) require at
+/// least `BILI_COLLECTION_MIN_EPISODES` (`2`) videos; single-video entries are excluded.
+pub(crate) fn parse_user_favorites_lists(
+    created_list: &[Value],
+    collected_list: &[Value],
+) -> Vec<BiliCard> {
     let mut cards = Vec::new();
     let mut seen_ids = HashSet::new();
 
@@ -3745,6 +3873,10 @@ pub async fn fetch_user_favorites(cookie: &str) -> Result<Vec<BiliCard>, String>
             item.get("title").and_then(Value::as_str).unwrap_or("订阅收藏"),
         );
         let count = item.get("media_count").and_then(Value::as_u64).unwrap_or(0);
+        if is_season && !is_valid_bili_collection_count(count) {
+            // Single-video or empty season is NOT a collection (合集至少含有两集视频).
+            continue;
+        }
         let owner_name = strip_html_and_unescape(
             item.pointer("/upper/name")
                 .and_then(Value::as_str)
@@ -3797,7 +3929,7 @@ pub async fn fetch_user_favorites(cookie: &str) -> Result<Vec<BiliCard>, String>
         }
     }
 
-    Ok(cards)
+    cards
 }
 
 // ============================================================================
@@ -4059,6 +4191,7 @@ fn build_hires_category_cards(
         .collect()
 }
 
+#[cfg(test)]
 fn build_hires_home_section(hires_items: &[ParsedVideoItem], logged_in: bool) -> Option<HomeSection> {
     if hires_items.is_empty() {
         return None;
@@ -4112,26 +4245,6 @@ fn build_hires_category_cards_with_covers(
             track_input: None,
         })
         .collect()
-}
-
-fn build_hires_browse_section_with_covers(channel_covers: &HashMap<String, String>) -> HomeSection {
-    let cards: Vec<PlatformCard> = build_hires_category_cards_with_covers(channel_covers, None)
-        .into_iter()
-        .map(PlatformCard::from)
-        .collect();
-    HomeSection {
-        id: "bili_browse_hires_zone".to_string(),
-        title: "Hi-Res 无损专区".to_string(),
-        subtitle: "无损母带 · 百万录音棚 · 音乐现场 · 器乐古典 · 原创翻唱 · ACG 原声".to_string(),
-        layout: HomeSectionLayout::NewFeatureHero,
-        items: cards,
-        tracks: Vec::new(),
-        more: ShelfMoreTarget::OpenContainer {
-            kind: BILI_HIRES_KIND.to_string(),
-            id: BILI_HIRES_DEFAULT_ID.to_string(),
-            title: "Hi-Res 无损专区".to_string(),
-        },
-    }
 }
 
 /// Pure helper mapping curated channel presets to `PlatformCard`s strictly using each channel's
@@ -4461,6 +4574,7 @@ pub(crate) async fn fetch_million_studio_videos(
     Ok(merged)
 }
 
+#[cfg(test)]
 pub(crate) fn build_million_studio_home_section(
     studio_items: &[ParsedVideoItem],
 ) -> Option<HomeSection> {
@@ -4711,109 +4825,112 @@ pub async fn fetch_hires_detail(raw_id: &str, cookie: Option<&str>) -> Result<Bi
     Ok(build_hires_detail(category, clean, merged, &cover_pool, logged_in))
 }
 
-pub async fn fetch_home_bundle(cookie: Option<&str>) -> Result<BiliHomeBundle, String> {
-    // Pre-warm buvid + WBI keys once before parallel fetches to avoid thundering-herd nav calls
-    let _ = ensure_buvid().await;
-    let _ = ensure_wbi_mixin_key(cookie, false).await;
-
-    let norm_cookie = cookie.map(normalize_bili_cookie);
-    let logged_in_cookie = norm_cookie.as_deref().filter(|c| has_sessdata_cookie(c));
-
-    // Fetch official feeds, music ranking/region, Hi-Res music zone, 百万录音棚 series,
-    // per-channel real covers (bounded concurrent + cached), and logged-in user data concurrently.
-    let cover_specs: Vec<(&str, &str)> = BILI_CHANNEL_PRESETS
-        .iter()
-        .filter(|p| p.id != BILI_MILLION_STUDIO_ID)
-        .map(|p| (p.id, p.keyword))
-        .chain(
-            BILI_HIRES_CATEGORIES
-                .iter()
-                .filter(|c| c.id != BILI_HIRES_DEFAULT_ID && c.id != BILI_MILLION_STUDIO_ID)
-                .map(|c| (c.id, c.primary_keyword)),
-        )
-        .collect();
-
-    let (
-        rcmd_res,
-        music_rank_res,
-        music_dyn_res,
-        popular_res,
-        hires_res,
-        million_studio_res,
-        mut resolved_covers,
-        fav_res,
-        history_res,
-        toview_res,
-        dynamic_res,
-    ) = tokio::join!(
-        fetch_home_rcmd_feed(cookie),
-        fetch_music_ranking(cookie),
-        fetch_music_region_dynamic(3, 16, cookie),
-        fetch_popular_videos(1, 16, cookie),
-        fetch_hires_home_candidates(cookie),
-        fetch_million_studio_videos(cookie),
-        resolve_channel_covers(&cover_specs, cookie),
-        async {
-            if let Some(c) = logged_in_cookie {
-                fetch_user_favorites(c).await
-            } else {
-                Ok(Vec::new())
-            }
-        },
-        async {
-            if let Some(c) = logged_in_cookie {
-                fetch_watch_history(c, 12).await
-            } else {
-                Ok(PlayHistoryBundle::default())
-            }
-        },
-        async {
-            if let Some(c) = logged_in_cookie {
-                fetch_toview(c).await.ok()
-            } else {
-                None
-            }
-        },
-        async {
-            if let Some(c) = logged_in_cookie {
-                fetch_dynamic_video_feed(c).await
-            } else {
-                Ok(Vec::new())
+async fn fetch_discover_genre_items(
+    cache_key: &str,
+    keyword: &str,
+    cookie: Option<&str>,
+) -> Vec<ParsedVideoItem> {
+    if let Ok(guard) = DISCOVER_GENRE_CACHE.read() {
+        if let Some((items, ts)) = guard.get(cache_key) {
+            if ts.elapsed() < DISCOVER_GENRE_CACHE_TTL && !items.is_empty() {
+                return items.clone();
             }
         }
-    );
-
-    let rcmd = rcmd_res.unwrap_or_default();
-    let music_rank = music_rank_res.unwrap_or_default();
-    let music_dyn = music_dyn_res.unwrap_or_default();
-    let popular = popular_res.unwrap_or_default();
-    let hires_primary = hires_res.unwrap_or_default();
-    let million_studio_items = million_studio_res.unwrap_or_default();
-    let fav_folders = fav_res.unwrap_or_default();
-    let history_bundle = history_res.unwrap_or_default();
-    let toview_detail = toview_res;
-    let dynamic_feed = dynamic_res.unwrap_or_default();
-
-    let hires_items = merge_and_rank_hires_items(
-        &hires_primary,
-        &[&music_rank, &music_dyn, &rcmd, &popular],
-        None,
-        12,
-    );
-    if let Some(hires_art) = hires_items.iter().find_map(|v| v.artwork_url.clone()) {
-        store_cached_channel_cover(BILI_HIRES_DEFAULT_ID, &hires_art);
-        resolved_covers.insert(BILI_HIRES_DEFAULT_ID.to_string(), hires_art);
     }
-    if let Some(studio_art) = million_studio_items.iter().find_map(|v| v.artwork_url.clone()) {
-        store_cached_channel_cover(BILI_MILLION_STUDIO_ID, &studio_art);
-        resolved_covers.insert(BILI_MILLION_STUDIO_ID.to_string(), studio_art);
+    let items = search_videos_wbi(keyword, 1, 16, cookie)
+        .await
+        .unwrap_or_default();
+    if !items.is_empty() {
+        if let Ok(mut guard) = DISCOVER_GENRE_CACHE.write() {
+            if guard.len() > 32 {
+                guard.retain(|_, (_, ts)| ts.elapsed() < DISCOVER_GENRE_CACHE_TTL);
+            }
+            guard.insert(cache_key.to_string(), (items.clone(), Instant::now()));
+        }
     }
+    items
+}
 
+/// Fetches chronological video upload cards from followed UP hosts for Bilibili `资料库 -> 动态`.
+pub async fn fetch_dynamic_cards(cookie: &str) -> Result<Vec<BiliCard>, String> {
+    let norm = normalize_bili_cookie(cookie);
+    if !has_sessdata_cookie(&norm) {
+        return Ok(Vec::new());
+    }
+    let items = fetch_dynamic_video_feed(&norm).await?;
+    Ok(items.iter().map(|v| v.to_card(Some("动态"))).collect())
+}
+
+/// Fetches curated sleep / ASMR / white-noise cards for Bilibili `资料库 -> 助眠精选`.
+pub async fn fetch_sleep_picks(cookie: Option<&str>) -> Vec<BiliCard> {
+    let asmr_spec = &BILI_DISCOVER_GENRES[2];
+    let focus_spec = &BILI_DISCOVER_GENRES[1];
+    let (asmr, focus, bedtime) = tokio::join!(
+        fetch_discover_genre_items(asmr_spec.section_id, asmr_spec.keyword, cookie),
+        fetch_discover_genre_items(focus_spec.section_id, focus_spec.keyword, cookie),
+        fetch_discover_genre_items("bili_sleep_bedtime", "睡前故事 有声书 助眠", cookie),
+    );
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let pools: [(&[ParsedVideoItem], &str); 3] = [
+        (&asmr, "ASMR"),
+        (&focus, "白噪音"),
+        (&bedtime, "睡前故事"),
+    ];
+    let max_len = pools.iter().map(|(p, _)| p.len()).max().unwrap_or(0);
+    for idx in 0..max_len {
+        for (pool, badge) in &pools {
+            if let Some(item) = pool.get(idx) {
+                if seen.insert(item.bvid.clone()) {
+                    out.push(item.to_card(Some(badge)));
+                    if out.len() >= 24 {
+                        return out;
+                    }
+                }
+            }
+        }
+    }
+    if out.is_empty() {
+        let covers: HashMap<String, String> = HashMap::new();
+        for card in build_channel_cards_with_covers(false, &covers) {
+            out.push(BiliCard {
+                id: card.id,
+                kind: card.kind,
+                title: card.title,
+                subtitle: card.subtitle,
+                description: card.description,
+                artwork_url: card.artwork_url,
+                badge: card.badge,
+                track_input: card.track_input,
+            });
+        }
+    }
+    out
+}
+
+/// Pure offline builder for Bilibili's reorganized `主页` (`home_sections`):
+/// single Hero anchor (`为你推荐` / `精选推荐`), `继续收听`, `关注动态`, `Hi-Res 精选`,
+/// `音乐热门榜`, separate `我的收藏夹` & `订阅的合集`, and `音乐区新作`, with cross-shelf
+/// `bvid` deduplication and zero redundant `快捷入口` or non-music noise.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_bili_home_sections(
+    logged_in: bool,
+    rcmd: &[ParsedVideoItem],
+    hires_items: &[ParsedVideoItem],
+    million_studio_items: &[ParsedVideoItem],
+    music_rank: &[ParsedVideoItem],
+    music_dyn: &[ParsedVideoItem],
+    popular: &[ParsedVideoItem],
+    fav_folders: &[BiliCard],
+    history_bundle: &PlayHistoryBundle,
+    dynamic_feed: &[ParsedVideoItem],
+) -> (Vec<HomeSection>, Vec<AgentTrackInput>) {
     let mut home_sections: Vec<HomeSection> = Vec::new();
     let mut tracks: Vec<AgentTrackInput> = Vec::new();
-    let mut seen_bv = HashSet::new();
+    let mut seen_pool_bv: HashSet<String> = HashSet::new();
+    let mut shown_bv: HashSet<String> = HashSet::new();
 
-    fn collect_tracks(
+    fn push_tracks(
         items: &[ParsedVideoItem],
         limit: usize,
         seen_bv: &mut HashSet<String>,
@@ -4826,131 +4943,33 @@ pub async fn fetch_home_bundle(cookie: Option<&str>) -> Result<BiliHomeBundle, S
         }
     }
 
-    // 1. Logged-in Quick Actions (Watch Later, Cloud History, Followed UP Feed, Hi-Res Zone, Music Ranking)
-    if logged_in_cookie.is_some() {
-        let mut quick_items = Vec::new();
-        let toview_count = toview_detail
-            .as_ref()
-            .and_then(|d| d.total_track_count)
-            .unwrap_or(0);
-        let toview_art = toview_detail.as_ref().and_then(|d| d.artwork_url.clone());
-        quick_items.push(PlatformCard {
-            id: "toview".to_string(),
-            kind: "bili-toview".to_string(),
-            title: "稍后再看".to_string(),
-            subtitle: if toview_count > 0 {
-                format!("{toview_count} 个待听音频")
-            } else {
-                "B 站稍后再看队列".to_string()
-            },
-            description: String::new(),
-            artwork_url: toview_art,
-            badge: Some("队列".to_string()),
-            track_input: None,
-            play_count: None,
-            item_count: (toview_count > 0).then_some(toview_count as u32),
-            motion_video_url: None,
-            motion_tall_video_url: None,
-        });
-        quick_items.push(PlatformCard {
-            id: "history".to_string(),
-            kind: "bili-history".to_string(),
-            title: "B 站收听历史".to_string(),
-            subtitle: if !history_bundle.recent_tracks.is_empty() {
-                format!("最近 {} 条观看与收听记录", history_bundle.recent_tracks.len())
-            } else {
-                "云端观看与断点续听".to_string()
-            },
-            description: String::new(),
-            artwork_url: history_bundle
-                .recent_tracks
-                .first()
-                .and_then(|e| e.track.artwork_url.clone()),
-            badge: Some("历史".to_string()),
-            track_input: None,
-            play_count: None,
-            item_count: None,
-            motion_video_url: None,
-            motion_tall_video_url: None,
-        });
-        quick_items.push(PlatformCard {
-            id: BILI_HIRES_DEFAULT_ID.to_string(),
-            kind: BILI_HIRES_KIND.to_string(),
-            title: "Hi-Res 无损专区".to_string(),
-            subtitle: "无损音乐 · FLAC 30251".to_string(),
-            description: String::new(),
-            artwork_url: hires_items
-                .first()
-                .and_then(|v| v.artwork_url.clone())
-                .or_else(|| music_rank.first().and_then(|v| v.artwork_url.clone())),
-            badge: Some("Hi-Res".to_string()),
-            track_input: None,
-            play_count: None,
-            item_count: (!hires_items.is_empty()).then_some(hires_items.len() as u32),
-            motion_video_url: None,
-            motion_tall_video_url: None,
-        });
-        if !dynamic_feed.is_empty() {
-            quick_items.push(PlatformCard {
-                id: "all".to_string(),
-                kind: "bili-dynamic".to_string(),
-                title: "关注 UP 动态".to_string(),
-                subtitle: format!("{} 条最新投稿更新", dynamic_feed.len()),
-                description: String::new(),
-                artwork_url: dynamic_feed.first().and_then(|v| v.artwork_url.clone()),
-                badge: Some("动态".to_string()),
-                track_input: None,
-                play_count: None,
-                item_count: Some(dynamic_feed.len() as u32),
-                motion_video_url: None,
-                motion_tall_video_url: None,
-            });
-        }
-        quick_items.push(PlatformCard {
-            id: "3".to_string(),
-            kind: "bili-ranking".to_string(),
-            title: "音乐区热门榜".to_string(),
-            subtitle: "B 站音乐区全站排行榜".to_string(),
-            description: String::new(),
-            artwork_url: music_rank.first().and_then(|v| v.artwork_url.clone()),
-            badge: Some("榜单".to_string()),
-            track_input: None,
-            play_count: None,
-            item_count: None,
-            motion_video_url: None,
-            motion_tall_video_url: None,
-        });
-        home_sections.push(HomeSection {
-            id: "bili_quick_actions".to_string(),
-            title: "快捷入口".to_string(),
-            subtitle: "稍后再看 · 云端历史 · Hi-Res 专区 · 音乐榜单".to_string(),
-            layout: HomeSectionLayout::QuickActionGrid,
-            items: quick_items,
-            tracks: Vec::new(),
-            more: ShelfMoreTarget::None,
-        });
-    }
-
-    // 2. Personalized / Recommended Feed (Hero shelf)
-    if !rcmd.is_empty() {
-        collect_tracks(&rcmd, 10, &mut seen_bv, &mut tracks);
-        let cards: Vec<PlatformCard> = rcmd
+    // 1. Single Hero Anchor: Personalized / Featured Recommendations
+    let hero_source: Vec<ParsedVideoItem> = rcmd
+        .iter()
+        .chain(music_rank.iter())
+        .filter(|v| shown_bv.insert(v.bvid.clone()))
+        .take(12)
+        .cloned()
+        .collect();
+    if !hero_source.is_empty() {
+        push_tracks(&hero_source, 10, &mut seen_pool_bv, &mut tracks);
+        let cards: Vec<PlatformCard> = hero_source
             .iter()
-            .take(12)
             .map(|v| v.to_platform_card(Some("推荐")))
             .collect();
-        let sec_tracks: Vec<AgentTrackInput> = rcmd.iter().take(12).map(ParsedVideoItem::to_track).collect();
+        let sec_tracks: Vec<AgentTrackInput> =
+            hero_source.iter().map(ParsedVideoItem::to_track).collect();
         home_sections.push(HomeSection {
             id: "bili_rcmd".to_string(),
-            title: if logged_in_cookie.is_some() {
+            title: if logged_in {
                 "为你推荐".to_string()
             } else {
-                "B 站精选推荐".to_string()
+                "精选推荐".to_string()
             },
-            subtitle: if logged_in_cookie.is_some() {
-                "基于你的 B 站收听与观看偏好实时推荐".to_string()
+            subtitle: if logged_in {
+                "根据你的 B 站收听偏好推荐".to_string()
             } else {
-                "仅提取纯音频流 · 登录后解锁个性化推荐与云端同步".to_string()
+                "登录后获取个性化推荐与云端同步".to_string()
             },
             layout: HomeSectionLayout::NewFeatureHero,
             items: cards,
@@ -4959,48 +4978,18 @@ pub async fn fetch_home_bundle(cookie: Option<&str>) -> Result<BiliHomeBundle, S
         });
     }
 
-    // 3. Dedicated Bilibili Hi-Res Zone Shelf (visible to both logged-in and guest users)
-    if let Some(hires_sec) = build_hires_home_section(&hires_items, logged_in_cookie.is_some()) {
-        collect_tracks(&hires_items, 10, &mut seen_bv, &mut tracks);
-        home_sections.push(hires_sec);
-    }
-
-    // 3b. Dedicated "百万录音棚" Hi-Fi Studio Series (JLRS-jayfm & studio recordings)
-    if let Some(studio_sec) = build_million_studio_home_section(&million_studio_items) {
-        collect_tracks(&million_studio_items, 10, &mut seen_bv, &mut tracks);
-        home_sections.push(studio_sec);
-    }
-
-    // 3. User Favorites & Subscribed Seasons
-    if !fav_folders.is_empty() {
-        let fav_cards: Vec<PlatformCard> = fav_folders
-            .iter()
-            .take(16)
-            .map(BiliCard::to_platform_card)
-            .collect();
-        home_sections.push(HomeSection {
-            id: "bili_favorites".to_string(),
-            title: "我的收藏夹与合集".to_string(),
-            subtitle: "已同步你的 B 站收藏夹与订阅合集".to_string(),
-            layout: HomeSectionLayout::SquareShelf,
-            items: fav_cards,
-            tracks: Vec::new(),
-            more: ShelfMoreTarget::OpenRoute(LibraryTabKind::Playlists),
-        });
-    }
-
-    // 4. Recent Cloud Watch/Listen History Preview
-    if !history_bundle.recent_tracks.is_empty() {
+    // 2. Continue Listening (logged-in cloud history preview)
+    if logged_in && !history_bundle.recent_tracks.is_empty() {
         let hist_tracks: Vec<AgentTrackInput> = history_bundle
             .recent_tracks
             .iter()
-            .take(12)
+            .take(9)
             .map(|e| e.track.clone())
             .collect();
         let hist_cards: Vec<PlatformCard> = history_bundle
             .recent_tracks
             .iter()
-            .take(12)
+            .take(9)
             .map(|e| PlatformCard {
                 id: e.track.id.clone(),
                 kind: "bili-song".to_string(),
@@ -5021,15 +5010,15 @@ pub async fn fetch_home_bundle(cookie: Option<&str>) -> Result<BiliHomeBundle, S
             .collect();
         for tr in &hist_tracks {
             if let Some(bv) = tr.catalog_id.as_ref() {
-                if seen_bv.insert(bv.clone()) {
+                if seen_pool_bv.insert(bv.clone()) {
                     tracks.push(tr.clone());
                 }
             }
         }
         home_sections.push(HomeSection {
             id: "bili_recent_history".to_string(),
-            title: "最近收听 · B 站历史".to_string(),
-            subtitle: "同步你的 B 站云端观看与收听进度".to_string(),
+            title: "继续收听".to_string(),
+            subtitle: "最近观看与收听记录".to_string(),
             layout: HomeSectionLayout::TrackGrid,
             items: hist_cards,
             tracks: hist_tracks,
@@ -5037,11 +5026,83 @@ pub async fn fetch_home_bundle(cookie: Option<&str>) -> Result<BiliHomeBundle, S
         });
     }
 
+    // 3. Followed UP Dynamic Feed (logged-in)
+    if logged_in && !dynamic_feed.is_empty() {
+        let dyn_items: Vec<ParsedVideoItem> = dynamic_feed.iter().take(12).cloned().collect();
+        push_tracks(&dyn_items, 8, &mut seen_pool_bv, &mut tracks);
+        let feed_cards: Vec<PlatformCard> = dyn_items
+            .iter()
+            .map(|v| v.to_platform_card(Some("动态")))
+            .collect();
+        let feed_tracks: Vec<AgentTrackInput> =
+            dyn_items.iter().map(ParsedVideoItem::to_track).collect();
+        home_sections.push(HomeSection {
+            id: "bili_dynamic_feed".to_string(),
+            title: "关注动态".to_string(),
+            subtitle: "你关注的 UP 主最新投稿".to_string(),
+            layout: HomeSectionLayout::SquareShelf,
+            items: feed_cards,
+            tracks: feed_tracks,
+            more: ShelfMoreTarget::OpenRoute(LibraryTabKind::Albums),
+        });
+    }
+
+    // 4. Hi-Res Picks (merges Hi-Res + top million-studio recordings into one crisp shelf)
+    let mut hires_picks: Vec<ParsedVideoItem> = hires_items
+        .iter()
+        .chain(million_studio_items.iter())
+        .filter(|v| shown_bv.insert(v.bvid.clone()))
+        .take(12)
+        .cloned()
+        .collect();
+    if hires_picks.is_empty() {
+        let mut local_seen = HashSet::new();
+        hires_picks = hires_items
+            .iter()
+            .chain(million_studio_items.iter())
+            .filter(|v| local_seen.insert(v.bvid.clone()))
+            .take(12)
+            .cloned()
+            .collect();
+    }
+    if !hires_picks.is_empty() {
+        push_tracks(&hires_picks, 10, &mut seen_pool_bv, &mut tracks);
+        let cards: Vec<PlatformCard> = hires_picks
+            .iter()
+            .map(|v| {
+                let badge = if is_million_studio_up_author(&v.author) {
+                    "JLRS 录音棚"
+                } else {
+                    "Hi-Res"
+                };
+                v.to_hires_platform_card(badge)
+            })
+            .collect();
+        let sec_tracks: Vec<AgentTrackInput> =
+            hires_picks.iter().map(ParsedVideoItem::to_track).collect();
+        home_sections.push(HomeSection {
+            id: "bili_hires_zone".to_string(),
+            title: "Hi-Res 精选".to_string(),
+            subtitle: "高解析度音乐与录音室实录".to_string(),
+            layout: HomeSectionLayout::SquareShelf,
+            items: cards,
+            tracks: sec_tracks,
+            more: ShelfMoreTarget::OpenContainer {
+                kind: BILI_HIRES_KIND.to_string(),
+                id: BILI_HIRES_DEFAULT_ID.to_string(),
+                title: "Hi-Res 精选".to_string(),
+            },
+        });
+    }
+
     // 5. Music Zone Ranking (`rid=3`)
     if !music_rank.is_empty() {
-        collect_tracks(&music_rank, 12, &mut seen_bv, &mut tracks);
-        let rank_tracks: Vec<AgentTrackInput> =
-            music_rank.iter().take(12).map(ParsedVideoItem::to_track).collect();
+        push_tracks(music_rank, 12, &mut seen_pool_bv, &mut tracks);
+        let rank_tracks: Vec<AgentTrackInput> = music_rank
+            .iter()
+            .take(12)
+            .map(ParsedVideoItem::to_track)
+            .collect();
         let rank_cards: Vec<PlatformCard> = music_rank
             .iter()
             .take(12)
@@ -5055,33 +5116,88 @@ pub async fn fetch_home_bundle(cookie: Option<&str>) -> Result<BiliHomeBundle, S
             .collect();
         home_sections.push(HomeSection {
             id: "bili_music_ranking".to_string(),
-            title: "音乐区热门榜".to_string(),
-            subtitle: "B 站音乐区排行榜 · 点击直听纯音频或查看完整榜单".to_string(),
+            title: "音乐热门榜".to_string(),
+            subtitle: "B 站音乐区排行榜".to_string(),
             layout: HomeSectionLayout::RankedTracks,
             items: rank_cards,
             tracks: rank_tracks,
             more: ShelfMoreTarget::OpenContainer {
                 kind: "bili-ranking".to_string(),
                 id: "3".to_string(),
-                title: "B 站音乐区热门榜".to_string(),
+                title: "音乐热门榜".to_string(),
             },
         });
     }
 
-    // 6. Music Zone Fresh Dynamic (`dynamic/region?rid=3`)
-    if !music_dyn.is_empty() {
-        collect_tracks(&music_dyn, 10, &mut seen_bv, &mut tracks);
-        let dyn_cards: Vec<PlatformCard> = music_dyn
+    // 6. Separate User Favorites (`bili-fav`) & Subscribed Collections (`bili-season` >= 2 eps)
+    let only_favs: Vec<PlatformCard> = fav_folders
+        .iter()
+        .filter(|c| !is_bili_collection_kind(&c.kind) && c.kind != "bili-history")
+        .take(12)
+        .map(BiliCard::to_platform_card)
+        .collect();
+    if !only_favs.is_empty() {
+        home_sections.push(HomeSection {
+            id: "bili_favorites".to_string(),
+            title: "我的收藏夹".to_string(),
+            subtitle: "已同步的 B 站收藏夹".to_string(),
+            layout: HomeSectionLayout::SquareShelf,
+            items: only_favs,
+            tracks: Vec::new(),
+            more: ShelfMoreTarget::OpenRoute(LibraryTabKind::Playlists),
+        });
+    }
+
+    let only_seasons: Vec<PlatformCard> = fav_folders
+        .iter()
+        .filter(|c| is_bili_collection_kind(&c.kind))
+        .take(12)
+        .map(BiliCard::to_platform_card)
+        .collect();
+    if !only_seasons.is_empty() {
+        home_sections.push(HomeSection {
+            id: "bili_seasons".to_string(),
+            title: "订阅的合集".to_string(),
+            subtitle: "已订阅的多集视频合集".to_string(),
+            layout: HomeSectionLayout::SquareShelf,
+            items: only_seasons,
+            tracks: Vec::new(),
+            more: ShelfMoreTarget::ExpandInline,
+        });
+    }
+
+    // 7. Music Zone Fresh Releases (falls back to popular music items only when sparse)
+    let mut fresh_items: Vec<ParsedVideoItem> = music_dyn
+        .iter()
+        .filter(|v| shown_bv.insert(v.bvid.clone()))
+        .take(12)
+        .cloned()
+        .collect();
+    if fresh_items.len() < 6 {
+        for v in popular {
+            if is_music_typename(&v.typename) && shown_bv.insert(v.bvid.clone()) {
+                fresh_items.push(v.clone());
+                if fresh_items.len() >= 12 {
+                    break;
+                }
+            }
+        }
+    }
+    if fresh_items.is_empty() {
+        fresh_items = music_dyn.iter().take(12).cloned().collect();
+    }
+    if !fresh_items.is_empty() {
+        push_tracks(&fresh_items, 10, &mut seen_pool_bv, &mut tracks);
+        let dyn_cards: Vec<PlatformCard> = fresh_items
             .iter()
-            .take(12)
-            .map(|v| v.to_platform_card(Some("音乐区")))
+            .map(|v| v.to_platform_card(Some("音乐")))
             .collect();
         let dyn_tracks: Vec<AgentTrackInput> =
-            music_dyn.iter().take(12).map(ParsedVideoItem::to_track).collect();
+            fresh_items.iter().map(ParsedVideoItem::to_track).collect();
         home_sections.push(HomeSection {
             id: "bili_music_dynamic".to_string(),
-            title: "音乐区最新热门".to_string(),
-            subtitle: "音乐分区实时精选 · 点击展开分 P 与合集".to_string(),
+            title: "音乐区新作".to_string(),
+            subtitle: "音乐分区近期热门投稿".to_string(),
             layout: HomeSectionLayout::SquareShelf,
             items: dyn_cards,
             tracks: dyn_tracks,
@@ -5089,113 +5205,224 @@ pub async fn fetch_home_bundle(cookie: Option<&str>) -> Result<BiliHomeBundle, S
         });
     }
 
-    // 7. Followed UP Dynamic Feed (logged-in)
-    if !dynamic_feed.is_empty() {
-        collect_tracks(&dynamic_feed, 10, &mut seen_bv, &mut tracks);
-        let feed_cards: Vec<PlatformCard> = dynamic_feed
+    (home_sections, tracks)
+}
+
+/// Pure offline builder for Bilibili `新发现` (`browse_sections`): strictly the 5 genre
+/// recommendation shelves in exact top-to-bottom order:
+/// 1. `HiRes录音室`
+/// 2. `专注音频与白噪音`
+/// 3. `ASMR助眠`
+/// 4. `博客杂谈`
+/// 5. `听书`
+pub(crate) fn build_bili_discover_sections(
+    genre_items: [&[ParsedVideoItem]; 5],
+    resolved_covers: &HashMap<String, String>,
+) -> Vec<HomeSection> {
+    let mut sections = Vec::with_capacity(5);
+    for (idx, spec) in BILI_DISCOVER_GENRES.iter().enumerate() {
+        let mut seen = HashSet::new();
+        let raw_items: Vec<&ParsedVideoItem> = genre_items[idx]
             .iter()
+            .filter(|v| seen.insert(v.bvid.clone()))
             .take(12)
-            .map(|v| v.to_platform_card(Some("关注更新")))
             .collect();
-        let feed_tracks: Vec<AgentTrackInput> =
-            dynamic_feed.iter().take(12).map(ParsedVideoItem::to_track).collect();
-        home_sections.push(HomeSection {
-            id: "bili_dynamic_feed".to_string(),
-            title: "关注 UP 主新投稿".to_string(),
-            subtitle: "你关注的 UP 主最新发布的视频与音频".to_string(),
+        let (cards, tracks) = if !raw_items.is_empty() {
+            let cards = raw_items
+                .iter()
+                .map(|v| {
+                    if idx == 0 {
+                        let badge = if is_million_studio_up_author(&v.author) {
+                            "JLRS 录音棚"
+                        } else {
+                            spec.badge
+                        };
+                        v.to_hires_platform_card(badge)
+                    } else {
+                        v.to_platform_card(Some(spec.badge))
+                    }
+                })
+                .collect();
+            let tracks = raw_items.iter().map(|v| v.to_track()).collect();
+            (cards, tracks)
+        } else {
+            // Curated preset fallback when search returns empty so all 5 genre rows stay visible.
+            let mut fb: Vec<PlatformCard> = if idx == 0 {
+                build_hires_category_cards_with_covers(resolved_covers, None)
+                    .into_iter()
+                    .map(PlatformCard::from)
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            for preset_id in spec.fallback_preset_ids {
+                if fb.iter().any(|c| c.id == *preset_id) {
+                    continue;
+                }
+                if let Some(p) = BILI_CHANNEL_PRESETS.iter().find(|p| p.id == *preset_id) {
+                    fb.push(PlatformCard {
+                        id: p.id.to_string(),
+                        kind: if p.id == BILI_MILLION_STUDIO_ID {
+                            BILI_HIRES_KIND.to_string()
+                        } else {
+                            "bili-channel".to_string()
+                        },
+                        title: p.title.to_string(),
+                        subtitle: p.subtitle.to_string(),
+                        description: String::new(),
+                        artwork_url: resolved_covers
+                            .get(p.id)
+                            .and_then(|u| normalize_bili_cover_url(Some(u))),
+                        badge: Some(p.badge.to_string()),
+                        track_input: None,
+                        play_count: None,
+                        item_count: None,
+                        motion_video_url: None,
+                        motion_tall_video_url: None,
+                    });
+                }
+            }
+            (fb, Vec::new())
+        };
+        sections.push(HomeSection {
+            id: spec.section_id.to_string(),
+            title: spec.title.to_string(),
+            subtitle: spec.subtitle.to_string(),
             layout: HomeSectionLayout::SquareShelf,
-            items: feed_cards,
-            tracks: feed_tracks,
+            items: cards,
+            tracks,
             more: ShelfMoreTarget::OpenContainer {
-                kind: "bili-dynamic".to_string(),
-                id: "all".to_string(),
-                title: "关注 UP 主动态".to_string(),
+                kind: spec.more_kind.to_string(),
+                id: spec.more_id.to_string(),
+                title: spec.title.to_string(),
             },
         });
     }
+    sections
+}
 
-    // 8. All-Site Popular (`/x/web-interface/popular`)
-    if !popular.is_empty() {
-        collect_tracks(&popular, 10, &mut seen_bv, &mut tracks);
-        let pop_cards: Vec<PlatformCard> = popular
-            .iter()
-            .take(12)
-            .map(|v| v.to_platform_card(Some("热门")))
-            .collect();
-        let pop_tracks: Vec<AgentTrackInput> =
-            popular.iter().take(12).map(ParsedVideoItem::to_track).collect();
-        home_sections.push(HomeSection {
-            id: "bili_popular".to_string(),
-            title: "全站热门发现".to_string(),
-            subtitle: "B 站热门榜精选 · 仅拉取纯音频流省流量播放".to_string(),
-            layout: HomeSectionLayout::SquareShelf,
-            items: pop_cards,
-            tracks: pop_tracks,
-            more: ShelfMoreTarget::OpenContainer {
-                kind: "bili-popular".to_string(),
-                id: "1".to_string(),
-                title: "B 站全站热门".to_string(),
-            },
-        });
+pub async fn fetch_home_bundle(cookie: Option<&str>) -> Result<BiliHomeBundle, String> {
+    // Pre-warm buvid + WBI keys once before parallel fetches to avoid thundering-herd nav calls
+    let _ = ensure_buvid().await;
+    let _ = ensure_wbi_mixin_key(cookie, false).await;
+
+    let norm_cookie = cookie.map(normalize_bili_cookie);
+    let logged_in_cookie = norm_cookie.as_deref().filter(|c| has_sessdata_cookie(c));
+
+    let focus_spec = &BILI_DISCOVER_GENRES[1];
+    let asmr_spec = &BILI_DISCOVER_GENRES[2];
+    let podcast_spec = &BILI_DISCOVER_GENRES[3];
+    let audiobook_spec = &BILI_DISCOVER_GENRES[4];
+
+    let (
+        rcmd_res,
+        music_rank_res,
+        music_dyn_res,
+        popular_res,
+        hires_res,
+        million_studio_res,
+        focus_items,
+        asmr_items,
+        podcast_items,
+        audiobook_items,
+        fav_res,
+        history_res,
+        dynamic_res,
+    ) = tokio::join!(
+        fetch_home_rcmd_feed(cookie),
+        fetch_music_ranking(cookie),
+        fetch_music_region_dynamic(3, 16, cookie),
+        fetch_popular_videos(1, 16, cookie),
+        fetch_hires_home_candidates(cookie),
+        fetch_million_studio_videos(cookie),
+        fetch_discover_genre_items(focus_spec.section_id, focus_spec.keyword, cookie),
+        fetch_discover_genre_items(asmr_spec.section_id, asmr_spec.keyword, cookie),
+        fetch_discover_genre_items(podcast_spec.section_id, podcast_spec.keyword, cookie),
+        fetch_discover_genre_items(audiobook_spec.section_id, audiobook_spec.keyword, cookie),
+        async {
+            if let Some(c) = logged_in_cookie {
+                fetch_user_favorites(c).await
+            } else {
+                Ok(Vec::new())
+            }
+        },
+        async {
+            if let Some(c) = logged_in_cookie {
+                fetch_watch_history(c, 12).await
+            } else {
+                Ok(PlayHistoryBundle::default())
+            }
+        },
+        async {
+            if let Some(c) = logged_in_cookie {
+                fetch_dynamic_video_feed(c).await
+            } else {
+                Ok(Vec::new())
+            }
+        }
+    );
+
+    let rcmd = rcmd_res.unwrap_or_default();
+    let music_rank = music_rank_res.unwrap_or_default();
+    let music_dyn = music_dyn_res.unwrap_or_default();
+    let popular = popular_res.unwrap_or_default();
+    let hires_primary = hires_res.unwrap_or_default();
+    let million_studio_items = million_studio_res.unwrap_or_default();
+    let fav_folders = fav_res.unwrap_or_default();
+    let history_bundle = history_res.unwrap_or_default();
+    let dynamic_feed = dynamic_res.unwrap_or_default();
+
+    let hires_items = merge_and_rank_hires_items(
+        &hires_primary,
+        &[&music_rank, &music_dyn, &rcmd, &popular],
+        None,
+        12,
+    );
+    let mut resolved_covers: HashMap<String, String> = HashMap::new();
+    if let Some(hires_art) = hires_items.iter().find_map(|v| v.artwork_url.clone()) {
+        store_cached_channel_cover(BILI_HIRES_DEFAULT_ID, &hires_art);
+        resolved_covers.insert(BILI_HIRES_DEFAULT_ID.to_string(), hires_art);
+    }
+    if let Some(studio_art) = million_studio_items.iter().find_map(|v| v.artwork_url.clone()) {
+        store_cached_channel_cover(BILI_MILLION_STUDIO_ID, &studio_art);
+        resolved_covers.insert(BILI_MILLION_STUDIO_ID.to_string(), studio_art);
     }
 
-    // Build Browse sections using each channel / category's OWN real resolved cover URL
-    // (NEVER indexing unrelated music_rank/rcmd/popular covers onto curated radio presets!).
-    let music_channel_cards = build_channel_cards_with_covers(true, &resolved_covers);
-    let scene_channel_cards = build_channel_cards_with_covers(false, &resolved_covers);
+    let (home_sections, tracks) = build_bili_home_sections(
+        logged_in_cookie.is_some(),
+        &rcmd,
+        &hires_items,
+        &million_studio_items,
+        &music_rank,
+        &music_dyn,
+        &popular,
+        &fav_folders,
+        &history_bundle,
+        &dynamic_feed,
+    );
 
-    let mut browse_sections = vec![build_hires_browse_section_with_covers(&resolved_covers)];
-    if let Some(studio_sec) = build_million_studio_home_section(&million_studio_items) {
-        browse_sections.push(studio_sec);
+    // Build `HiRes录音室` feed prioritizing 百万录音棚 / JLRS-jayfm followed by Hi-Res studio tracks
+    let mut studio_feed: Vec<ParsedVideoItem> = Vec::with_capacity(16);
+    let mut studio_seen = HashSet::new();
+    for v in million_studio_items.iter().chain(hires_items.iter()) {
+        if studio_seen.insert(v.bvid.clone()) {
+            studio_feed.push(v.clone());
+            if studio_feed.len() >= 12 {
+                break;
+            }
+        }
     }
-    browse_sections.push(HomeSection {
-        id: "bili_browse_music_zones".to_string(),
-        title: "音乐分区与风格频道".to_string(),
-        subtitle: "百万录音棚 · 原创 · 翻唱现场 · 器乐演奏 · VOCALOID 电音 · 一键畅听".to_string(),
-        layout: HomeSectionLayout::SquareShelf,
-        items: music_channel_cards,
-        tracks: Vec::new(),
-        more: ShelfMoreTarget::None,
-    });
-    browse_sections.push(HomeSection {
-        id: "bili_browse_scene_channels".to_string(),
-        title: "助眠 · 白噪音 · 故事电台频道".to_string(),
-        subtitle: "ASMR · 雨声白噪音 · 睡前故事 · 专注学习 · 一键打开纯音频播单".to_string(),
-        layout: HomeSectionLayout::SquareShelf,
-        items: scene_channel_cards,
-        tracks: Vec::new(),
-        more: ShelfMoreTarget::ExpandInline,
-    });
 
-    // Secondary Browse shelf: curated long-form picks (preferring videos >= 8 min from fetched pools)
-    let mut long_picks: Vec<&ParsedVideoItem> = music_dyn
-        .iter()
-        .chain(rcmd.iter())
-        .chain(popular.iter())
-        .chain(music_rank.iter())
-        .filter(|v| v.duration_sec >= 480.0)
-        .collect();
-    if long_picks.is_empty() {
-        long_picks = music_dyn.iter().chain(music_rank.iter()).collect();
-    }
-    let mut browse_seen = HashSet::new();
-    let long_cards: Vec<PlatformCard> = long_picks
-        .into_iter()
-        .filter(|v| browse_seen.insert(v.bvid.clone()))
-        .take(12)
-        .map(|v| v.to_platform_card(Some("精选")))
-        .collect();
-    if !long_cards.is_empty() {
-        browse_sections.push(HomeSection {
-            id: "bili_browse_long_picks".to_string(),
-            title: "长时沉浸 · 歌单合集与深度精选".to_string(),
-            subtitle: "Range 分段秒开拖动 · 不消耗多余视频流量".to_string(),
-            layout: HomeSectionLayout::SquareShelf,
-            items: long_cards,
-            tracks: Vec::new(),
-            more: ShelfMoreTarget::ExpandInline,
-        });
-    }
+    let browse_sections = build_bili_discover_sections(
+        [
+            &studio_feed,
+            &focus_items,
+            &asmr_items,
+            &podcast_items,
+            &audiobook_items,
+        ],
+        &resolved_covers,
+    );
 
     if home_sections.is_empty() && tracks.is_empty() && fav_folders.is_empty() {
         return Err("暂时无法获取 B 站音频推荐，请检查网络后重试".to_string());
@@ -5209,13 +5436,16 @@ pub async fn fetch_home_bundle(cookie: Option<&str>) -> Result<BiliHomeBundle, S
         .iter()
         .map(HomeSection::to_editorial_shelf)
         .collect();
-    let albums: Vec<PlatformCard> = music_dyn
+    let albums: Vec<PlatformCard> = dynamic_feed
         .iter()
-        .chain(music_rank.iter())
-        .take(20)
-        .map(|v| v.to_platform_card(Some("音乐")))
+        .take(24)
+        .map(|v| v.to_platform_card(Some("动态")))
         .collect();
-    let playlists: Vec<PlatformCard> = fav_folders.iter().map(BiliCard::to_platform_card).collect();
+    let playlists: Vec<PlatformCard> = fav_folders
+        .iter()
+        .filter(|c| !is_bili_collection_kind(&c.kind))
+        .map(BiliCard::to_platform_card)
+        .collect();
 
     let home_page = HomePageData {
         home_sections,
@@ -5873,8 +6103,11 @@ async fn fetch_video_detail_with_page(
         });
     }
 
-    // Append 合集 (ugc_season) card + episodes when present
-    if let Some(season) = data.get("ugc_season").filter(|v| v.is_object()) {
+    // Append 合集 (ugc_season) card + episodes ONLY when it contains >= 2 videos (单个视频不算合集)
+    if let Some(season) = data
+        .get("ugc_season")
+        .filter(|v| v.is_object() && is_valid_bili_collection_count(count_ugc_season_episodes(v)))
+    {
         let season_id = season.get("id").and_then(Value::as_u64).unwrap_or(0);
         let season_mid = season
             .get("mid")
@@ -5895,7 +6128,7 @@ async fn fetch_video_detail_with_page(
                 .and_then(Value::as_str)
                 .unwrap_or_default(),
         );
-        let ep_count = season.get("ep_count").and_then(Value::as_u64).unwrap_or(0);
+        let ep_count = count_ugc_season_episodes(season);
 
         if season_id > 0 {
             related_cards.push(BiliCard {
@@ -6347,7 +6580,19 @@ async fn fetch_up_detail(mid: &str, cookie: Option<&str>) -> Result<BiliDetail, 
                     let title = strip_html_and_unescape(
                         meta.get("name").and_then(Value::as_str).unwrap_or("UP 主合集"),
                     );
-                    let total = meta.get("total").and_then(Value::as_u64).unwrap_or(0);
+                    let total = meta
+                        .get("total")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0)
+                        .max(
+                            s.get("archives")
+                                .and_then(Value::as_array)
+                                .map(|a| a.len() as u64)
+                                .unwrap_or(0),
+                        );
+                    if !is_valid_bili_collection_count(total) {
+                        continue;
+                    }
                     let cover = normalize_bili_cover_url(
                         meta.get("cover")
                             .and_then(Value::as_str)
@@ -6385,7 +6630,19 @@ async fn fetch_up_detail(mid: &str, cookie: Option<&str>) -> Result<BiliDetail, 
                     let title = strip_html_and_unescape(
                         meta.get("name").and_then(Value::as_str).unwrap_or("UP 主系列"),
                     );
-                    let total = meta.get("total").and_then(Value::as_u64).unwrap_or(0);
+                    let total = meta
+                        .get("total")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0)
+                        .max(
+                            s.get("archives")
+                                .and_then(Value::as_array)
+                                .map(|a| a.len() as u64)
+                                .unwrap_or(0),
+                        );
+                    if !is_valid_bili_collection_count(total) {
+                        continue;
+                    }
                     let cover = normalize_bili_cover_url(
                         s.pointer("/archives/0/pic").and_then(Value::as_str),
                     );
@@ -6594,7 +6851,10 @@ async fn fetch_season_detail_via_fav_endpoint(
         );
     }
 
-    let subtitle = if total > 0 {
+    let eff_total = total.max(tracks.len() as u64);
+    let subtitle = if !is_valid_bili_collection_count(eff_total) {
+        format!("{owner_name} · 单个视频")
+    } else if total > 0 {
         format!("{owner_name} · 合集共 {total} 集（已加载 {} 集）", tracks.len())
     } else {
         format!("{owner_name} · 合集共 {} 集", tracks.len())
@@ -6769,7 +7029,10 @@ async fn fetch_season_detail(raw_id: &str, cookie: Option<&str>) -> Result<BiliD
         }
     }
 
-    let subtitle = if total > 0 {
+    let eff_total = total.max(tracks.len() as u64);
+    let subtitle = if !is_valid_bili_collection_count(eff_total) {
+        format!("{owner_name} · 单个视频")
+    } else if total > 0 {
         format!("{owner_name} · 合集共 {total} 集（已加载 {} 集）", tracks.len())
     } else {
         format!("{owner_name} · 合集共 {} 集", tracks.len())
@@ -6930,7 +7193,10 @@ async fn fetch_series_detail(raw_id: &str, cookie: Option<&str>) -> Result<BiliD
         }
     }
 
-    let subtitle = if total > 0 {
+    let eff_total = total.max(tracks.len() as u64);
+    let subtitle = if !is_valid_bili_collection_count(eff_total) {
+        format!("{owner_name} · 单个视频")
+    } else if total > 0 {
         format!("{owner_name} · 系列共 {total} 集（已加载 {} 集）", tracks.len())
     } else {
         format!("{owner_name} · 系列共 {} 集", tracks.len())
@@ -7102,12 +7368,16 @@ async fn fetch_channel_detail(channel_id: &str, cookie: Option<&str>) -> Result<
     ) {
         return fetch_hires_detail(BILI_MILLION_STUDIO_ID, cookie).await;
     }
+    let discover_match = BILI_DISCOVER_GENRES
+        .iter()
+        .find(|g| g.more_id.eq_ignore_ascii_case(clean) || g.title.eq_ignore_ascii_case(clean));
     let preset = BILI_CHANNEL_PRESETS
         .iter()
         .find(|p| p.id.eq_ignore_ascii_case(clean) || p.title.eq_ignore_ascii_case(clean));
-    let (title, subtitle, keyword) = match preset {
-        Some(p) => (p.title.to_string(), p.subtitle.to_string(), p.keyword),
-        None => (
+    let (title, subtitle, keyword) = match (discover_match, preset) {
+        (Some(g), _) => (g.title.to_string(), g.subtitle.to_string(), g.keyword),
+        (None, Some(p)) => (p.title.to_string(), p.subtitle.to_string(), p.keyword),
+        (None, None) => (
             clean.to_string(),
             "B 站纯音频精选频道 · Range 秒开播放".to_string(),
             clean,
@@ -7123,7 +7393,7 @@ async fn fetch_channel_detail(channel_id: &str, cookie: Option<&str>) -> Result<
     let related_cards: Vec<BiliCard> = items
         .iter()
         .take(20)
-        .map(|v| v.to_card(Some("展开分P")))
+        .map(|v| v.to_card(bili_audio_badge_from_traits(&v.audio_traits)))
         .collect();
     let total = tracks.len();
 
@@ -10034,5 +10304,123 @@ Set-Cookie: DedeUserID__ckMd5=deadbeef; Path=/";
         let fb = select_best_dash_video(non_avc_only, 1080).expect("non-avc fallback");
         assert_eq!(fb.height, 1080);
         assert_eq!(fb.codec_id, 12);
+    }
+
+    #[test]
+    fn bili_overhaul_home_discover_and_min_two_episode_collections() {
+        assert!(!is_valid_bili_collection_count(0));
+        assert!(!is_valid_bili_collection_count(1));
+        assert!(is_valid_bili_collection_count(2));
+        assert!(is_valid_bili_collection_count(12));
+
+        // 1. parse_user_favorites_lists: created/subscribed fav folders kept, single-video seasons dropped
+        let created = vec![
+            serde_json::json!({"id": 101, "title": "默认收藏夹", "media_count": 1, "state": 0}),
+            serde_json::json!({"id": 102, "title": "空收藏夹", "media_count": 0, "state": 0}),
+        ];
+        let collected = vec![
+            serde_json::json!({"id": 201, "type": 11, "title": "他人精选收藏夹", "media_count": 1, "state": 0, "upper": {"name": "UP A", "mid": 10}}),
+            serde_json::json!({"id": 301, "type": 21, "title": "单集伪合集", "media_count": 1, "state": 0, "upper": {"name": "UP B", "mid": 20}}),
+            serde_json::json!({"id": 302, "type": 21, "title": "空合集", "media_count": 0, "state": 0, "upper": {"name": "UP B", "mid": 20}}),
+            serde_json::json!({"id": 303, "type": 21, "title": "百万录音棚合集", "media_count": 2, "state": 0, "upper": {"name": "JLRS-jayfm", "mid": 30}}),
+        ];
+        let parsed = parse_user_favorites_lists(&created, &collected);
+        let ids: Vec<(&str, &str)> = parsed
+            .iter()
+            .map(|c| (c.kind.as_str(), c.title.as_str()))
+            .collect();
+        assert_eq!(
+            ids,
+            vec![
+                ("bili-fav", "默认收藏夹"),
+                ("bili-fav", "空收藏夹"),
+                ("bili-fav", "他人精选收藏夹"),
+                ("bili-season", "百万录音棚合集"),
+            ],
+            "Only seasons with >= 2 episodes may be emitted as collections"
+        );
+
+        // 2. count_ugc_season_episodes
+        let single_season = serde_json::json!({
+            "id": 1,
+            "ep_count": 1,
+            "sections": [{"episodes": [{"bvid": "BV1single"}]}]
+        });
+        assert!(!is_valid_bili_collection_count(count_ugc_season_episodes(&single_season)));
+        let two_ep_no_declared = serde_json::json!({
+            "id": 2,
+            "sections": [{"episodes": [{"bvid": "BV1a"}, {"bvid": "BV1b"}, {"bvid": "BV1a"}]}]
+        });
+        assert_eq!(count_ugc_season_episodes(&two_ep_no_declared), 2);
+        assert!(is_valid_bili_collection_count(count_ugc_season_episodes(&two_ep_no_declared)));
+
+        // 3. Discover sections: exact 5 genres in exact top-to-bottom order (populated AND fallback)
+        let mk_vid = |bv: &str, title: &str, author: &str| ParsedVideoItem {
+            bvid: bv.to_string(),
+            cid: Some(100),
+            title: title.to_string(),
+            author: author.to_string(),
+            description: String::new(),
+            artwork_url: None,
+            duration_sec: 240.0,
+            play_count: 10_000,
+            reason: None,
+            tags: Vec::new(),
+            typename: "音乐现场".to_string(),
+            audio_traits: Vec::new(),
+        };
+        let empty_covers = HashMap::new();
+        let fallback_disc = build_bili_discover_sections([&[], &[], &[], &[], &[]], &empty_covers);
+        let expected_titles = [
+            "HiRes录音室",
+            "专注音频与白噪音",
+            "ASMR助眠",
+            "博客杂谈",
+            "听书",
+        ];
+        let fb_titles: Vec<&str> = fallback_disc.iter().map(|s| s.title.as_str()).collect();
+        assert_eq!(fb_titles, expected_titles);
+        assert!(fallback_disc.iter().all(|s| !s.items.is_empty()));
+
+        let s0 = vec![mk_vid("BV1st1", "录音棚母带", "JLRS-jayfm")];
+        let s1 = vec![mk_vid("BV1fo1", "雨声白噪音", "Focus")];
+        let s2 = vec![mk_vid("BV1as1", "轻语助眠", "ASMR")];
+        let s3 = vec![mk_vid("BV1po1", "深夜播客", "Talk")];
+        let s4 = vec![mk_vid("BV1ab1", "有声书", "Reader")];
+        let pop_disc = build_bili_discover_sections([&s0, &s1, &s2, &s3, &s4], &empty_covers);
+        let pop_titles: Vec<&str> = pop_disc.iter().map(|s| s.title.as_str()).collect();
+        assert_eq!(pop_titles, expected_titles);
+        assert_eq!(pop_disc[0].items[0].badge.as_deref(), Some("JLRS 录音棚"));
+
+        // 4. Reorganized Home sections: no quick actions, single Hero, separate favs & seasons, dedup
+        let rcmd = vec![mk_vid("BV1dup", "重复推荐", "U1"), mk_vid("BV1r2", "推荐二", "U2")];
+        let hires = vec![mk_vid("BV1dup", "重复推荐", "U1"), mk_vid("BV1h1", "无损一", "U3")];
+        let rank = vec![mk_vid("BV1rk1", "榜一", "U4")];
+        let dyn_items = vec![mk_vid("BV1dup", "重复推荐", "U1"), mk_vid("BV1d1", "新作一", "U5")];
+        let (home_secs, _) = build_bili_home_sections(
+            true,
+            &rcmd,
+            &hires,
+            &s0,
+            &rank,
+            &dyn_items,
+            &[],
+            &parsed,
+            &PlayHistoryBundle::default(),
+            &dyn_items,
+        );
+        assert!(home_secs.iter().all(|s| s.id != "bili_quick_actions"));
+        let hero_cnt = home_secs
+            .iter()
+            .filter(|s| matches!(s.layout, HomeSectionLayout::NewFeatureHero))
+            .count();
+        assert_eq!(hero_cnt, 1, "Reorganized Home must keep a single hero anchor");
+        let hires_sec = home_secs.iter().find(|s| s.id == "bili_hires_zone").expect("hires");
+        assert!(hires_sec.items.iter().all(|i| i.id != "BV1dup"), "cross-shelf dedup");
+        let fav_sec = home_secs.iter().find(|s| s.id == "bili_favorites").expect("favs");
+        assert!(fav_sec.items.iter().all(|i| i.kind == "bili-fav"));
+        let sea_sec = home_secs.iter().find(|s| s.id == "bili_seasons").expect("seasons");
+        assert_eq!(sea_sec.items.len(), 1);
+        assert_eq!(sea_sec.items[0].kind, "bili-season");
     }
 }

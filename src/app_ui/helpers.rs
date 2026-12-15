@@ -2000,29 +2000,21 @@ pub(in crate::app_ui) fn bili_card_to_media_card(c: bilibili_api::BiliCard) -> M
 pub(in crate::app_ui) fn build_bili_sidebar_playlists(
     favs: impl IntoIterator<Item = bilibili_api::BiliCard>,
 ) -> Vec<MediaCardItem> {
-    let mut cards: Vec<MediaCardItem> = vec![
-        MediaCardItem {
-            id: "toview".to_string(),
-            kind: "bili-toview".to_string(),
-            title: "稍后再看".to_string(),
-            subtitle: "B 站稍后再看列表".to_string(),
-            description: String::new(),
-            artwork_url: None,
-            badge: Some("稍后再看".to_string()),
-            track_input: None,
-        },
-        MediaCardItem {
-            id: "history".to_string(),
-            kind: "bili-history".to_string(),
-            title: "观看历史".to_string(),
-            subtitle: "B 站云端历史记录".to_string(),
-            description: String::new(),
-            artwork_url: None,
-            badge: Some("历史".to_string()),
-            track_input: None,
-        },
-    ];
-    cards.extend(favs.into_iter().map(bili_card_to_media_card));
+    let mut cards: Vec<MediaCardItem> = vec![MediaCardItem {
+        id: "toview".to_string(),
+        kind: "bili-toview".to_string(),
+        title: "稍后再看".to_string(),
+        subtitle: "B 站稍后再看列表".to_string(),
+        description: String::new(),
+        artwork_url: None,
+        badge: Some("稍后再看".to_string()),
+        track_input: None,
+    }];
+    cards.extend(
+        favs.into_iter()
+            .filter(|c| c.kind != "bili-history")
+            .map(bili_card_to_media_card),
+    );
     cards
 }
 
