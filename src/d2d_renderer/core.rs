@@ -3342,6 +3342,68 @@ impl D2DRenderer {
         }
     }
 
+    /// Draws `icon` inside `rect` rotated clockwise by `angle_rad` and scaled by `scale`
+    /// around `rect.center()`, composing cleanly with the active Direct2D DC transform
+    /// (preserving `offscreen_base_scale` and any enclosing transform).
+    pub fn draw_icon_transformed(
+        &self,
+        icon: SfIcon,
+        rect: RectF,
+        color: Color,
+        angle_rad: f32,
+        scale: f32,
+    ) {
+        if color.a <= 0.001 || scale <= 0.01 {
+            return;
+        }
+        if angle_rad.abs() <= 1e-4 && (scale - 1.0).abs() <= 1e-4 {
+            self.draw_icon(icon, rect, color);
+            return;
+        }
+        let cx = rect.center_x();
+        let cy = rect.center_y();
+        let a = scale * angle_rad.cos();
+        let b = scale * angle_rad.sin();
+        let compose_at = |px: f32, py: f32, saved: &Matrix3x2| -> Matrix3x2 {
+            let local = Matrix3x2 {
+                M11: a,
+                M12: b,
+                M21: -b,
+                M22: a,
+                M31: px - (px * a - py * b),
+                M32: py - (px * b + py * a),
+            };
+            Matrix3x2 {
+                M11: local.M11 * saved.M11 + local.M12 * saved.M21,
+                M12: local.M11 * saved.M12 + local.M12 * saved.M22,
+                M21: local.M21 * saved.M11 + local.M22 * saved.M21,
+                M22: local.M21 * saved.M12 + local.M22 * saved.M22,
+                M31: local.M31 * saved.M11 + local.M32 * saved.M21 + saved.M31,
+                M32: local.M31 * saved.M12 + local.M32 * saved.M22 + saved.M32,
+            }
+        };
+        unsafe {
+            let mut saved_xf = Matrix3x2::identity();
+            self.dc.GetTransform(&mut saved_xf);
+            if color.a > 0.45
+                && (color.r + color.g + color.b) > 1.75
+                && self.is_point_on_live_glass(cx, cy)
+            {
+                let sh_xf = compose_at(cx, cy + 1.0, &saved_xf);
+                self.dc.SetTransform(&sh_xf);
+                self.draw_icon_geom(
+                    icon,
+                    RectF::new(rect.x, rect.y + 1.0, rect.w, rect.h),
+                    Color::rgba(0, 0, 0, 0.45 * color.a),
+                );
+            }
+            let xf = compose_at(cx, cy, &saved_xf);
+            self.dc.SetTransform(&xf);
+            self.draw_icon_geom(icon, rect, color);
+            self.dc.SetTransform(&saved_xf);
+        }
+    }
+
     pub fn push_clip(&self, r: RectF) {
         unsafe {
             self.dc

@@ -1355,9 +1355,11 @@ impl AppUi {
             );
         }
 
-        // Hero Action Row: [Shuffle] [▶ 播放] [+ 资料库] [跨平台复制] [•••]
+        // Hero Action Row: [Shuffle] [▶ 播放] [+ 资料库] [↻] [•••]
         // Wraps overflow buttons cleanly onto a second row at narrow widths (e.g. w = 532..700)
         // so neither pills nor `•••` ever clip off-screen or misalign HitRegions.
+        self.last_detail_play_pill_layout = None;
+        self.last_detail_hb_pill_layout = None;
         let allow_page_hov = self.mouse_pos.1 >= TOP_BAR_GUARD_H;
         let row_max_x = x0 + w;
         let mut next_bx = rx;
@@ -1400,7 +1402,19 @@ impl AppUi {
         } else {
             "播放".to_string()
         };
-        let play_pill_w = if hero_start_idx > 0 { 156.0 } else { 138.0 };
+        let play_min_w: f32 = if hero_start_idx > 0 { 156.0 } else { 138.0 };
+        let (play_icon_w, play_icon_h, play_gap, play_font_sz, play_text_w) = if hero_is_loading {
+            let tr = i18n::translate_ui_text("加载中");
+            let tw = r.measure_single_line_text_width(&tr, 14.5, 700);
+            (17.0f32, 17.0f32, 7.0f32, 14.5f32, tw)
+        } else {
+            let tr = i18n::translate_ui_text(&play_lbl);
+            let tw = r.measure_single_line_text_width(&tr, 15.0, 700);
+            (16.0f32, 16.0f32, 5.0f32, 15.0f32, tw)
+        };
+        let play_pill_w = play_min_w
+            .max((play_icon_w + play_gap + play_text_w + 32.0).ceil())
+            .min(rw.max(play_min_w));
         let play_pill = place_hero_btn(play_pill_w, 12.0);
         let play_hov = allow_page_hov && play_pill.contains(self.mouse_pos.0, self.mouse_pos.1);
         r.draw_liquid_glass_button(
@@ -1412,18 +1426,31 @@ impl AppUi {
             self.mouse_pos,
             self.glass_off(),
         );
+        let (play_icon_r, play_text_draw_r, play_text_ink_r) = compute_centered_icon_label_layout(
+            play_pill,
+            play_icon_w,
+            play_icon_h,
+            play_gap,
+            play_text_w,
+            14.0,
+        );
+        self.last_detail_play_pill_layout = Some((play_pill, play_icon_r, play_text_ink_r));
         if hero_is_loading {
             r.draw_loading_spinner(
-                play_pill.x + 36.0,
-                play_pill.center_y(),
+                play_icon_r.center_x(),
+                play_icon_r.center_y(),
                 8.5,
-                self.spinner_phase,
+                if self.settings.reduce_motion {
+                    0.0
+                } else {
+                    self.spinner_phase
+                },
                 Theme::hero_play_fg(),
             );
             r.draw_text(
                 "加载中",
-                RectF::new(play_pill.x + 52.0, play_pill.y, 72.0, play_pill.h),
-                14.5,
+                play_text_draw_r,
+                play_font_sz,
                 700,
                 Theme::hero_play_fg(),
                 TextAlign::Left,
@@ -1431,15 +1458,11 @@ impl AppUi {
                 false,
             );
         } else {
-            r.draw_icon(
-                SfIcon::Play,
-                RectF::new(play_pill.x + 32.0, play_pill.y + 13.0, 16.0, 16.0),
-                Theme::hero_play_fg(),
-            );
+            r.draw_icon(SfIcon::Play, play_icon_r, Theme::hero_play_fg());
             r.draw_text(
                 &play_lbl,
-                RectF::new(play_pill.x + 52.0, play_pill.y, play_pill.w - 60.0, play_pill.h),
-                15.0,
+                play_text_draw_r,
+                play_font_sz,
                 700,
                 Theme::hero_play_fg(),
                 TextAlign::Left,
@@ -1460,7 +1483,14 @@ impl AppUi {
                 && detail.kind.contains("playlist")))
             && netease_api::is_liked_music_playlist(&detail.title, None);
         if is_ne_liked_playlist {
-            let hb_btn = place_hero_btn(124.0, 10.0);
+            let hb_tr = i18n::translate_ui_text("心动模式");
+            let hb_text_w = r.measure_single_line_text_width(&hb_tr, 14.0, 700);
+            let hb_icon_w = 16.0f32;
+            let hb_gap = 5.0f32;
+            let hb_btn_w = 124.0f32
+                .max((hb_icon_w + hb_gap + hb_text_w + 28.0).ceil())
+                .min(rw.max(124.0));
+            let hb_btn = place_hero_btn(hb_btn_w, 10.0);
             let hb_hov = allow_page_hov && hb_btn.contains(self.mouse_pos.0, self.mouse_pos.1);
             r.draw_liquid_glass_button(
                 hb_btn,
@@ -1471,14 +1501,19 @@ impl AppUi {
                 self.mouse_pos,
                 self.glass_off(),
             );
-            r.draw_icon(
-                SfIcon::Heartbeat,
-                RectF::new(hb_btn.x + 15.0, hb_btn.y + 13.0, 16.0, 16.0),
-                Color::rgb(255, 255, 255),
+            let (hb_icon_r, hb_text_draw_r, hb_text_ink_r) = compute_centered_icon_label_layout(
+                hb_btn,
+                hb_icon_w,
+                16.0,
+                hb_gap,
+                hb_text_w,
+                12.0,
             );
+            self.last_detail_hb_pill_layout = Some((hb_btn, hb_icon_r, hb_text_ink_r));
+            r.draw_icon(SfIcon::Heartbeat, hb_icon_r, Color::rgb(255, 255, 255));
             r.draw_text(
                 "心动模式",
-                RectF::new(hb_btn.x + 36.0, hb_btn.y, hb_btn.w - 44.0, hb_btn.h),
+                hb_text_draw_r,
                 14.0,
                 700,
                 Color::rgb(255, 255, 255),
@@ -1548,25 +1583,22 @@ impl AppUi {
                 self.mouse_pos,
                 self.glass_off(),
             );
-            if self.detail_loading {
-                r.draw_loading_spinner(
-                    ref_btn.center_x(),
-                    ref_btn.center_y(),
-                    7.2,
-                    if self.settings.reduce_motion {
-                        0.0
-                    } else {
-                        self.spinner_phase
-                    },
-                    Theme::accent(),
-                );
+            let detail_anim_matches = self
+                .detail_refresh_target_id
+                .as_deref()
+                .map_or(true, |tid| tid == detail.id);
+            let active_anim = if detail_anim_matches {
+                self.detail_refresh_anim
             } else {
-                r.draw_icon(
-                    SfIcon::Refresh,
-                    ref_btn.inset(11.5, 11.5),
-                    Theme::text_primary(),
-                );
-            }
+                RefreshBtnAnim::default()
+            };
+            self.draw_refresh_icon_animated(
+                r,
+                &active_anim,
+                ref_btn.inset(11.5, 11.5),
+                Theme::text_primary(),
+                false,
+            );
             self.hit_regions.push(HitRegion {
                 rect: ref_btn,
                 action: UiAction::RefreshCurrentDetail,
@@ -1589,61 +1621,8 @@ impl AppUi {
             0
         };
 
-        // Cross-Platform Transfer / Copy Playlist Pill (for any playlist or album with tracks, incl. hybrid/virtual!)
-        if !hybrid_tracks.is_empty() && !is_artist {
-            let tr_btn = place_hero_btn(118.0, 10.0);
-            let tr_hov = allow_page_hov && tr_btn.contains(self.mouse_pos.0, self.mouse_pos.1);
-            r.draw_liquid_glass_button(
-                tr_btn,
-                21.0,
-                GlassBtnVariant::Regular,
-                tr_hov,
-                self.mouse_down,
-                self.mouse_pos,
-                self.glass_off(),
-            );
-            r.draw_text(
-                "跨平台复制",
-                tr_btn,
-                13.2,
-                if tr_hov { 600 } else { 500 },
-                Theme::text_primary(),
-                TextAlign::Center,
-                true,
-                false,
-            );
-            self.hit_regions.push(HitRegion {
-                rect: tr_btn,
-                action: UiAction::OpenPlaylistTransferModal,
-            });
-
-            // Universal Playlist JSON Export pill (`导出 JSON`)
-            let exp_btn = place_hero_btn(100.0, 10.0);
-            let exp_hov = allow_page_hov && exp_btn.contains(self.mouse_pos.0, self.mouse_pos.1);
-            r.draw_liquid_glass_button(
-                exp_btn,
-                21.0,
-                GlassBtnVariant::Regular,
-                exp_hov,
-                self.mouse_down,
-                self.mouse_pos,
-                self.glass_off(),
-            );
-            r.draw_text(
-                "导出 JSON",
-                exp_btn,
-                13.2,
-                if exp_hov { 600 } else { 500 },
-                Theme::text_primary(),
-                TextAlign::Center,
-                true,
-                false,
-            );
-            self.hit_regions.push(HitRegion {
-                rect: exp_btn,
-                action: UiAction::ExportCurrentDetailJson,
-            });
-        }
+        // Cross-platform playlist copy & JSON export live inside the unified `•••` context menu below
+        // (keeping the detail hero action bar clean and uncluttered).
 
         // Hybrid Playlist Sync Button: shown whenever an Apple Music / virtual playlist has unreconciled pending tracks!
         if (pending_pl_cnt > 0 || self.am_sync_running) && !is_artist {

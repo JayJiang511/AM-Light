@@ -273,6 +273,11 @@ impl AppUi {
             sidebar_playlists_refreshing: false,
             last_manual_playlist_refresh: None,
             last_manual_detail_refresh: None,
+            detail_refresh_anim: RefreshBtnAnim::default(),
+            detail_refresh_target_id: None,
+            sidebar_refresh_anim: RefreshBtnAnim::default(),
+            last_detail_play_pill_layout: None,
+            last_detail_hb_pill_layout: None,
             spotify_auth_epoch: 0,
             detail_data: None,
             detail_loading: false,
@@ -1709,7 +1714,91 @@ impl AppUi {
     pub(in crate::app_ui) fn bump_sidebar_epoch(&mut self) -> u64 {
         self.sidebar_epoch = self.sidebar_epoch.wrapping_add(1);
         self.sidebar_playlists_refreshing = false;
+        self.sidebar_refresh_anim.reset();
+        self.detail_refresh_anim.reset();
+        self.detail_refresh_target_id = None;
         self.sidebar_epoch
+    }
+
+    /// Renders a refresh button's icon using its `Idle -> Spinning -> Checkmark -> Idle` state machine,
+    /// rotating `SfIcon::Refresh` smoothly clockwise while refreshing and settling into `SfIcon::Check`
+    /// upon completion (respecting `reduce_motion`).
+    pub(in crate::app_ui) fn draw_refresh_icon_animated(
+        &self,
+        r: &D2DRenderer,
+        anim: &RefreshBtnAnim,
+        icon_rect: RectF,
+        idle_color: Color,
+        fallback_spinning: bool,
+    ) {
+        let rm = self.settings.reduce_motion;
+        match anim.phase {
+            RefreshBtnPhase::Spinning => {
+                let angle = if rm { 0.0 } else { anim.angle_rad };
+                r.draw_icon_transformed(SfIcon::Refresh, icon_rect, Theme::accent(), angle, 1.0);
+            }
+            RefreshBtnPhase::Checkmark => {
+                let check_col = Theme::signal_green();
+                if rm {
+                    r.draw_icon(SfIcon::Check, icon_rect, check_col);
+                } else {
+                    let el = anim.check_elapsed;
+                    if el < 0.16 {
+                        let t = (el / 0.16).clamp(0.0, 1.0);
+                        let ease = 1.0 - (1.0 - t).powi(3);
+                        let scale = 0.76 + 0.24 * ease;
+                        let alpha = (t / 0.65).clamp(0.0, 1.0);
+                        r.draw_icon_transformed(
+                            SfIcon::Check,
+                            icon_rect,
+                            check_col.with_alpha(check_col.a * alpha),
+                            0.0,
+                            scale,
+                        );
+                    } else if el > REFRESH_BTN_CHECK_HOLD_SEC - 0.18 {
+                        let t = ((el - (REFRESH_BTN_CHECK_HOLD_SEC - 0.18)) / 0.18).clamp(0.0, 1.0);
+                        let check_alpha = 1.0 - t;
+                        let check_scale = 1.0 - 0.14 * t;
+                        if check_alpha > 0.01 {
+                            r.draw_icon_transformed(
+                                SfIcon::Check,
+                                icon_rect,
+                                check_col.with_alpha(check_col.a * check_alpha),
+                                0.0,
+                                check_scale,
+                            );
+                        }
+                        if t > 0.01 {
+                            r.draw_icon(
+                                SfIcon::Refresh,
+                                icon_rect,
+                                idle_color.with_alpha(idle_color.a * t),
+                            );
+                        }
+                    } else {
+                        r.draw_icon(SfIcon::Check, icon_rect, check_col);
+                    }
+                }
+            }
+            RefreshBtnPhase::Idle => {
+                if fallback_spinning {
+                    let angle = if rm {
+                        0.0
+                    } else {
+                        (self.spinner_phase * std::f32::consts::TAU) % std::f32::consts::TAU
+                    };
+                    r.draw_icon_transformed(
+                        SfIcon::Refresh,
+                        icon_rect,
+                        Theme::accent(),
+                        angle,
+                        1.0,
+                    );
+                } else {
+                    r.draw_icon(SfIcon::Refresh, icon_rect, idle_color);
+                }
+            }
+        }
     }
 
     /// Synchronously flushes any debounced `settings_v2.json` and `playlist_cache` writes before window exit
@@ -3133,6 +3222,8 @@ impl AppUi {
         self.playback_loading_container_id.hash(&mut ch);
         self.playback_mismatch_unread_count.hash(&mut ch);
         self.sidebar_playlists_refreshing.hash(&mut ch);
+        self.detail_refresh_anim.fingerprint_hash().hash(&mut ch);
+        self.sidebar_refresh_anim.fingerprint_hash().hash(&mut ch);
         if self.playback_loading
             || self.sidebar_playlists_refreshing
             || (self.route == PageRoute::Search && self.search_loading)
@@ -4389,6 +4480,8 @@ impl AppUi {
             || self.cover_return_anim.is_some()
             || (self.last_glass_refraction_blend > 0.004
                 && self.last_glass_refraction_blend < 0.996)
+            || self.detail_refresh_anim.is_active()
+            || self.sidebar_refresh_anim.is_active()
             || (!self.settings.reduce_motion && self.is_showing_loading_skeleton())
         {
             return true;
@@ -4729,6 +4822,9 @@ impl AppUi {
             || !self.pending_art_uploads.is_empty()
             || !self.pending_art_bytes.is_empty()
         {
+            return true;
+        }
+        if self.detail_refresh_anim.is_active() || self.sidebar_refresh_anim.is_active() {
             return true;
         }
         if !self.show_lyrics_overlay

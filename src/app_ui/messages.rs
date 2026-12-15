@@ -51,6 +51,7 @@ impl AppUi {
         }
         self.sidebar_playlists_refreshing = false;
         if !self.has_sidebar_playlist_credentials(backend) {
+            self.sidebar_refresh_anim.reset();
             return;
         }
         let filtered: Vec<MediaCardItem> = pls
@@ -67,13 +68,13 @@ impl AppUi {
             Self::lib_route_cache_key(backend, "playlists"),
             Instant::now(),
         );
-        let count = filtered.len();
         self.sidebar_playlists = filtered;
         if !self.search_query.trim().is_empty() {
             self.refresh_local_search_matches();
         }
         if manual {
-            self.set_banner(format!("已刷新歌单（共 {count} 个）"), false);
+            self.sidebar_refresh_anim
+                .mark_completed(self.settings.reduce_motion);
             if let PageRoute::ContainerDetail {
                 kind,
                 id,
@@ -86,6 +87,8 @@ impl AppUi {
                     && kind != "am-virtual-playlist"
                     && !am_import::is_virtual_playlist_id(&id);
                 if is_playlist_detail {
+                    self.detail_refresh_target_id = Some(id.clone());
+                    self.detail_refresh_anim.start_spinning();
                     self.invalidate_container_detail_cache(backend, &kind, &id);
                     self.fetch_container_detail_ex(kind, id, title_hint, true);
                 }
@@ -1574,6 +1577,7 @@ impl AppUi {
                                 self.apply_sidebar_playlists_loaded(backend, epoch, pls, true);
                             }
                             Err(err) => {
+                                self.sidebar_refresh_anim.reset();
                                 self.set_banner(format!("刷新歌单失败：{err}"), true);
                             }
                         }
@@ -1648,6 +1652,8 @@ impl AppUi {
                                         has_tracks_now,
                                         self.settings.reduce_motion,
                                     );
+                                    self.detail_refresh_anim
+                                        .mark_completed(self.settings.reduce_motion);
                                 } else if data.kind.contains("playlist") {
                                     self.playlist_cache
                                         .upsert_detail(&data, current_unix_sec());
@@ -1658,6 +1664,8 @@ impl AppUi {
                         Err(e) => {
                             if is_current {
                                 self.detail_loading = false;
+                                self.detail_refresh_anim.reset();
+                                self.detail_refresh_target_id = None;
                                 self.detail_load_fx
                                     .on_loading_finished(false, self.settings.reduce_motion);
                                 let recent_manual = self

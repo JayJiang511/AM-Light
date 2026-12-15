@@ -382,6 +382,171 @@ pub const BANNER_DEFAULT_DURATION_MS: u64 = 4500;
 pub const BANNER_MISMATCH_DURATION_MS: u64 = 7500;
 /// Polite cooldown (seconds) between manual playlist / detail refreshes to avoid cloud API rate-limit risk control.
 pub const MANUAL_REFRESH_COOLDOWN_SEC: f64 = 3.0;
+/// Minimum crisp clockwise spin duration for manual refresh buttons so fast responses still animate cleanly.
+pub const REFRESH_BTN_MIN_SPIN_SEC: f32 = 0.45;
+/// Brief local spin duration when clicking again during the 3s anti-risk-control cooldown while idle.
+pub const REFRESH_BTN_COOLDOWN_SPIN_SEC: f32 = 0.35;
+/// Duration the completion checkmark remains visible before reverting to `SfIcon::Refresh`.
+pub const REFRESH_BTN_CHECK_HOLD_SEC: f32 = 1.1;
+/// Safety ceiling so an abandoned refresh never spins indefinitely.
+pub const REFRESH_BTN_MAX_SPIN_SEC: f32 = 20.0;
+/// Clockwise angular velocity (`360 deg/s`) while spinning.
+pub const REFRESH_BTN_SPIN_SPEED_RAD: f32 = std::f32::consts::TAU;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum RefreshBtnPhase {
+    #[default]
+    Idle,
+    Spinning,
+    Checkmark,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RefreshBtnAnim {
+    pub phase: RefreshBtnPhase,
+    pub angle_rad: f32,
+    pub spin_elapsed: f32,
+    pub min_spin_sec: f32,
+    pub completed: bool,
+    pub check_elapsed: f32,
+}
+
+impl RefreshBtnAnim {
+    #[inline]
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    #[inline]
+    pub fn is_active(&self) -> bool {
+        self.phase != RefreshBtnPhase::Idle
+    }
+
+    #[inline]
+    pub fn is_network_spinning(&self) -> bool {
+        self.phase == RefreshBtnPhase::Spinning && !self.completed
+    }
+
+    pub fn start_spinning(&mut self) {
+        let keep_angle = if self.phase == RefreshBtnPhase::Spinning {
+            self.angle_rad
+        } else {
+            0.0
+        };
+        self.phase = RefreshBtnPhase::Spinning;
+        self.angle_rad = keep_angle;
+        self.spin_elapsed = 0.0;
+        self.min_spin_sec = REFRESH_BTN_MIN_SPIN_SEC;
+        self.completed = false;
+        self.check_elapsed = 0.0;
+    }
+
+    /// Brief local visual spin -> checkmark feedback when clicking during cooldown while idle
+    /// (zero network hit, zero popup toast).
+    pub fn start_local_feedback(&mut self, reduce_motion: bool) {
+        if reduce_motion {
+            self.phase = RefreshBtnPhase::Checkmark;
+            self.angle_rad = 0.0;
+            self.spin_elapsed = 0.0;
+            self.min_spin_sec = 0.0;
+            self.completed = true;
+            self.check_elapsed = 0.0;
+        } else {
+            self.phase = RefreshBtnPhase::Spinning;
+            self.angle_rad = 0.0;
+            self.spin_elapsed = 0.0;
+            self.min_spin_sec = REFRESH_BTN_COOLDOWN_SPIN_SEC;
+            self.completed = true;
+            self.check_elapsed = 0.0;
+        }
+    }
+
+    pub fn mark_completed(&mut self, reduce_motion: bool) {
+        if self.phase != RefreshBtnPhase::Spinning {
+            return;
+        }
+        self.completed = true;
+        if reduce_motion || self.spin_elapsed >= self.min_spin_sec {
+            self.phase = RefreshBtnPhase::Checkmark;
+            self.angle_rad = 0.0;
+            self.check_elapsed = 0.0;
+        }
+    }
+
+    pub fn step(&mut self, anim_dt: f32, timer_dt: f32, reduce_motion: bool) {
+        match self.phase {
+            RefreshBtnPhase::Idle => {}
+            RefreshBtnPhase::Spinning => {
+                self.spin_elapsed += timer_dt;
+                if reduce_motion {
+                    self.angle_rad = 0.0;
+                } else {
+                    self.angle_rad = (self.angle_rad + anim_dt * REFRESH_BTN_SPIN_SPEED_RAD)
+                        % std::f32::consts::TAU;
+                }
+                if self.completed && (reduce_motion || self.spin_elapsed >= self.min_spin_sec) {
+                    self.phase = RefreshBtnPhase::Checkmark;
+                    self.angle_rad = 0.0;
+                    self.check_elapsed = 0.0;
+                } else if !self.completed && self.spin_elapsed >= REFRESH_BTN_MAX_SPIN_SEC {
+                    self.reset();
+                }
+            }
+            RefreshBtnPhase::Checkmark => {
+                self.check_elapsed += timer_dt;
+                if self.check_elapsed >= REFRESH_BTN_CHECK_HOLD_SEC {
+                    self.reset();
+                }
+            }
+        }
+    }
+
+    #[inline]
+    pub fn fingerprint_hash(&self) -> u64 {
+        match self.phase {
+            RefreshBtnPhase::Idle => 0,
+            RefreshBtnPhase::Spinning => {
+                let ang_q = (self.angle_rad * 256.0).round() as u64;
+                let el_q = (self.spin_elapsed * 60.0).round() as u64;
+                1 | ((ang_q & 0x00FF_FFFF) << 8) | (el_q << 32)
+            }
+            RefreshBtnPhase::Checkmark => {
+                let el_q = (self.check_elapsed * 60.0).round() as u64;
+                2 | (el_q << 8)
+            }
+        }
+    }
+}
+
+/// Computes horizontally and vertically centered `(icon_rect, text_draw_rect, text_ink_rect)` for
+/// an `[icon + gap + label]` pill button so the combined ink bounding box `[icon_rect, text_ink_rect]`
+/// centers accurately inside `pill` across all locales while `text_draw_rect` retains slight trailing
+/// slack to avoid spurious DirectWrite ellipsis clipping.
+#[inline]
+pub fn compute_centered_icon_label_layout(
+    pill: RectF,
+    icon_w: f32,
+    icon_h: f32,
+    gap: f32,
+    measured_text_w: f32,
+    min_pad_x: f32,
+) -> (RectF, RectF, RectF) {
+    let avail_text_w = (pill.w - min_pad_x * 2.0 - icon_w - gap).max(12.0);
+    let fitted_text_w = measured_text_w.max(0.0).min(avail_text_w);
+    let total_w = icon_w + gap + fitted_text_w;
+    let start_x = pill.x + (pill.w - total_w) * 0.5;
+    let icon_rect = RectF::new(start_x, pill.center_y() - icon_h * 0.5, icon_w, icon_h);
+    let text_x = start_x + icon_w + gap;
+    let max_draw_w = (pill.right() - text_x - 2.0).max(fitted_text_w);
+    let text_draw_rect = RectF::new(
+        text_x,
+        pill.y,
+        (fitted_text_w + 4.0).min(max_draw_w),
+        pill.h,
+    );
+    let text_ink_rect = RectF::new(text_x, pill.y, fitted_text_w, pill.h);
+    (icon_rect, text_draw_rect, text_ink_rect)
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct PlaylistProgressThrottle {

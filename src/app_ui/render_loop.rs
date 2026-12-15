@@ -238,6 +238,29 @@ impl AppUi {
             self.fps_frames = 0;
         }
 
+        // Advance manual refresh button spin -> checkmark -> idle state machines (even while idle
+        // or under reduce_motion so the checkmark countdown always reverts cleanly to Refresh).
+        if self.detail_refresh_anim.is_active() {
+            let still_same_detail = match (&self.route, &self.detail_refresh_target_id) {
+                (PageRoute::ContainerDetail { id, .. }, Some(tid)) => id == tid,
+                _ => false,
+            };
+            if !still_same_detail {
+                self.detail_refresh_anim.reset();
+                self.detail_refresh_target_id = None;
+            } else {
+                self.detail_refresh_anim
+                    .step(dt, raw_dt, self.settings.reduce_motion);
+                if !self.detail_refresh_anim.is_active() {
+                    self.detail_refresh_target_id = None;
+                }
+            }
+        }
+        if self.sidebar_refresh_anim.is_active() {
+            self.sidebar_refresh_anim
+                .step(dt, raw_dt, self.settings.reduce_motion);
+        }
+
         // Advance loading / sync / playlist-refresh / local-scan spinner phase & safety-expire stuck buffering after 14s
         if self.playback_loading
             || self.am_sync_running

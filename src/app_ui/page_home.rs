@@ -3345,30 +3345,13 @@ impl AppUi {
             self.mouse_pos,
             self.glass_off(),
         );
-        let icon_col = if self.sidebar_playlists_refreshing {
-            Theme::accent()
-        } else {
-            Theme::text_primary()
-        };
-        if self.sidebar_playlists_refreshing {
-            r.draw_loading_spinner(
-                btn.x + 19.5,
-                btn.center_y(),
-                6.2,
-                if self.settings.reduce_motion {
-                    0.0
-                } else {
-                    self.spinner_phase
-                },
-                icon_col,
-            );
-        } else {
-            r.draw_icon(
-                SfIcon::Refresh,
-                RectF::new(btn.x + 12.5, btn.y + 9.5, 15.0, 15.0),
-                icon_col,
-            );
-        }
+        self.draw_refresh_icon_animated(
+            r,
+            &self.sidebar_refresh_anim,
+            RectF::new(btn.x + 12.5, btn.y + 9.5, 15.0, 15.0),
+            Theme::text_primary(),
+            self.sidebar_playlists_refreshing,
+        );
         r.draw_text(
             "刷新歌单",
             RectF::new(btn.x + 32.0, btn.y, btn.w - 42.0, btn.h),

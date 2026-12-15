@@ -659,7 +659,13 @@ impl AppUi {
                         kind,
                         id,
                         title_hint,
-                    } => self.fetch_container_detail_ex(kind, id, title_hint, true),
+                    } => {
+                        if kind != "am-virtual-playlist" && !am_import::is_virtual_playlist_id(&id) {
+                            self.detail_refresh_target_id = Some(id.clone());
+                            self.detail_refresh_anim.start_spinning();
+                        }
+                        self.fetch_container_detail_ex(kind, id, title_hint, true);
+                    }
                     PageRoute::Settings | PageRoute::Visualizer => {
                         self.fetch_home_charts();
                         self.fetch_radio_mixes();
@@ -672,7 +678,6 @@ impl AppUi {
                     }
                     other => self.fetch_library_route(&other),
                 }
-                self.set_banner("正在刷新当前页面数据...".to_string(), false);
             }
             UiAction::RefreshPlaylistsManual => {
                 let backend = self.settings.playback_backend;
@@ -684,38 +689,32 @@ impl AppUi {
                     return;
                 }
                 if self.sidebar_playlists_refreshing {
-                    self.set_banner("正在刷新歌单，请稍候…".to_string(), false);
                     return;
                 }
                 if self.last_manual_playlist_refresh.is_some_and(|t| {
                     t.elapsed().as_secs_f64() < MANUAL_REFRESH_COOLDOWN_SEC
                 }) {
-                    self.set_banner(
-                        "刷新过于频繁，请稍候再试（已规避风控）".to_string(),
-                        false,
-                    );
+                    if self.sidebar_refresh_anim.phase == RefreshBtnPhase::Idle {
+                        self.sidebar_refresh_anim
+                            .start_local_feedback(self.settings.reduce_motion);
+                    }
                     return;
                 }
                 self.last_manual_playlist_refresh = Some(Instant::now());
                 self.lib_route_fetched_at
                     .remove(&Self::lib_route_cache_key(backend, "playlists"));
                 if self.fetch_sidebar_playlists_ex(true) {
-                    self.set_banner("正在刷新歌单，请稍候…".to_string(), false);
+                    self.sidebar_refresh_anim.start_spinning();
                 }
             }
             UiAction::ClearSourcePlaylistCacheAndRefresh => {
                 let backend = self.settings.playback_backend;
                 if self.sidebar_playlists_refreshing {
-                    self.set_banner("正在刷新歌单，请稍候…".to_string(), false);
                     return;
                 }
                 if self.last_manual_playlist_refresh.is_some_and(|t| {
                     t.elapsed().as_secs_f64() < MANUAL_REFRESH_COOLDOWN_SEC
                 }) {
-                    self.set_banner(
-                        "刷新过于频繁，请稍候再试（已规避风控）".to_string(),
-                        false,
-                    );
                     return;
                 }
                 self.clear_source_playlist_cache(backend);
@@ -728,6 +727,7 @@ impl AppUi {
                 }
                 self.last_manual_playlist_refresh = Some(Instant::now());
                 if self.fetch_sidebar_playlists_ex(true) {
+                    self.sidebar_refresh_anim.start_spinning();
                     self.set_banner("已清除歌单缓存，正在重新拉取…".to_string(), false);
                 }
             }
@@ -743,20 +743,25 @@ impl AppUi {
                 if kind == "am-virtual-playlist" || am_import::is_virtual_playlist_id(&id) {
                     return;
                 }
+                if self.detail_refresh_anim.is_network_spinning() {
+                    return;
+                }
                 if self.last_manual_detail_refresh.is_some_and(|t| {
                     t.elapsed().as_secs_f64() < MANUAL_REFRESH_COOLDOWN_SEC
                 }) {
-                    self.set_banner(
-                        "刷新过于频繁，请稍候再试（已规避风控）".to_string(),
-                        false,
-                    );
+                    if self.detail_refresh_anim.phase == RefreshBtnPhase::Idle {
+                        self.detail_refresh_target_id = Some(id);
+                        self.detail_refresh_anim
+                            .start_local_feedback(self.settings.reduce_motion);
+                    }
                     return;
                 }
                 let backend = self.settings.playback_backend;
                 self.last_manual_detail_refresh = Some(Instant::now());
+                self.detail_refresh_target_id = Some(id.clone());
+                self.detail_refresh_anim.start_spinning();
                 self.invalidate_container_detail_cache(backend, &kind, &id);
                 self.fetch_container_detail_ex(kind, id, title_hint, true);
-                self.set_banner("正在刷新当前歌单曲目…".to_string(), false);
             }
             UiAction::OpenDownloadsFolder => {
                 let tx = self.tx.clone();

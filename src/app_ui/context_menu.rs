@@ -1385,6 +1385,7 @@ impl AppUi {
                         toggle_state: None,
                     });
                     if !is_artist {
+                        items.push(CtxMenuItem::Divider);
                         items.push(CtxMenuItem::Action {
                             label: "跨平台复制歌单...".to_string(),
                             action: UiAction::OpenPlaylistTransferModal,

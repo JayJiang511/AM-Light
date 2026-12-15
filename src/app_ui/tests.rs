@@ -16324,26 +16324,22 @@ fn manual_playlist_refresh_deduplicates_enforces_cooldown_and_clears_deleted_pla
     ui.playlist_cache
         .upsert_sidebar_for(PlaybackBackend::NetEase, &initial_pls, 1_700_000_000);
 
-    // 3. First manual refresh arms refreshing state & cooldown.
+    // 3. First manual refresh arms refreshing state & cooldown with ZERO popup toast.
+    ui.banner_text = None;
     ui.execute_action(UiAction::RefreshPlaylistsManual);
     assert!(ui.sidebar_playlists_refreshing);
+    assert_eq!(ui.sidebar_refresh_anim.phase, RefreshBtnPhase::Spinning);
     assert!(ui.last_manual_playlist_refresh.is_some());
-    assert_eq!(
-        ui.banner_text.as_ref().map(|(s, _, _)| s.as_str()),
-        Some("正在刷新歌单，请稍候…")
-    );
+    assert!(ui.banner_text.is_none());
 
-    // 4. Concurrent click while refreshing deduplicates cleanly.
+    // 4. Concurrent click while refreshing deduplicates cleanly with ZERO popup toast.
     let first_ts = ui.last_manual_playlist_refresh;
     ui.execute_action(UiAction::RefreshPlaylistsManual);
     assert!(ui.sidebar_playlists_refreshing);
     assert_eq!(ui.last_manual_playlist_refresh, first_ts);
-    assert_eq!(
-        ui.banner_text.as_ref().map(|(s, _, _)| s.as_str()),
-        Some("正在刷新歌单，请稍候…")
-    );
+    assert!(ui.banner_text.is_none());
 
-    // 5. Refreshed list becomes empty (all playlists deleted): lib_cards["playlists"] MUST be updated!
+    // 5. Refreshed list becomes empty (all playlists deleted): lib_cards["playlists"] MUST be updated, with ZERO popup toast!
     let ep = ui.sidebar_epoch;
     let _ = ui.tx.send(AsyncMsg::SidebarPlaylistsRefreshDone {
         backend: PlaybackBackend::NetEase,
@@ -16352,6 +16348,7 @@ fn manual_playlist_refresh_deduplicates_enforces_cooldown_and_clears_deleted_pla
     });
     ui.drain_messages(&mut renderer);
     assert!(!ui.sidebar_playlists_refreshing);
+    assert!(ui.sidebar_refresh_anim.completed);
     assert!(ui.sidebar_playlists.is_empty());
     assert_eq!(
         ui.lib_cards.get("playlists").map(Vec::len),
@@ -16359,27 +16356,22 @@ fn manual_playlist_refresh_deduplicates_enforces_cooldown_and_clears_deleted_pla
         "empty refreshed playlist list must overwrite stale lib_cards[\"playlists\"]"
     );
     assert!(ui.playlist_cache.sidebar_for(PlaybackBackend::NetEase).is_empty());
-    assert_eq!(
-        ui.banner_text.as_ref().map(|(s, is_err, _)| (s.as_str(), *is_err)),
-        Some(("已刷新歌单（共 0 个）", false))
-    );
+    assert!(ui.banner_text.is_none());
 
-    // 6. Immediate repeat click within 3.0s cooldown is blocked to protect against rate-limit risk control.
+    // 6. Immediate repeat click within 3.0s cooldown is blocked to protect against rate-limit risk control, with ZERO popup toast.
     ui.execute_action(UiAction::RefreshPlaylistsManual);
     assert!(
         !ui.sidebar_playlists_refreshing,
         "cooldown must skip network hit within 3.0s"
     );
-    assert_eq!(
-        ui.banner_text.as_ref().map(|(s, _, _)| s.as_str()),
-        Some("刷新过于频繁，请稍候再试（已规避风控）")
-    );
+    assert!(ui.banner_text.is_none());
 
-    // 7. After cooldown expires, manual refresh error is surfaced (never swallowed).
+    // 7. After cooldown expires, manual refresh error is surfaced (never swallowed) and resets spin to Idle.
     ui.last_manual_playlist_refresh =
         Some(Instant::now() - std::time::Duration::from_secs(4));
     ui.execute_action(UiAction::RefreshPlaylistsManual);
     assert!(ui.sidebar_playlists_refreshing);
+    assert_eq!(ui.sidebar_refresh_anim.phase, RefreshBtnPhase::Spinning);
     let _ = ui.tx.send(AsyncMsg::SidebarPlaylistsRefreshDone {
         backend: PlaybackBackend::NetEase,
         epoch: ui.sidebar_epoch,
@@ -16387,6 +16379,7 @@ fn manual_playlist_refresh_deduplicates_enforces_cooldown_and_clears_deleted_pla
     });
     ui.drain_messages(&mut renderer);
     assert!(!ui.sidebar_playlists_refreshing);
+    assert_eq!(ui.sidebar_refresh_anim.phase, RefreshBtnPhase::Idle);
     assert_eq!(
         ui.banner_text.as_ref().map(|(s, is_err, _)| (s.as_str(), *is_err)),
         Some(("刷新歌单失败：HTTP 460 Cheating", true))
@@ -16595,6 +16588,7 @@ fn refresh_current_detail_invalidates_open_playlist_and_enforces_cooldown() {
     ui.playlist_cache.upsert_detail(&det, 1_700_000_200);
 
     let seq_before = ui.detail_req_seq;
+    ui.banner_text = None;
     ui.execute_action(UiAction::RefreshCurrentDetail);
 
     let mem_key = AppUi::detail_cache_key(PlaybackBackend::NetEase, "ne-playlist", "ne_777");
@@ -16603,20 +16597,15 @@ fn refresh_current_detail_invalidates_open_playlist_and_enforces_cooldown() {
     assert!(!ui.playlist_cache.details.contains_key("ne_777"));
     assert_eq!(ui.detail_req_seq, seq_before + 1);
     assert!(ui.detail_task_abort.is_some());
+    assert_eq!(ui.detail_refresh_anim.phase, RefreshBtnPhase::Spinning);
     ui.abort_pending_detail_fetch();
     assert!(ui.last_manual_detail_refresh.is_some());
-    assert_eq!(
-        ui.banner_text.as_ref().map(|(s, is_err, _)| (s.as_str(), *is_err)),
-        Some(("正在刷新当前歌单曲目…", false))
-    );
+    assert!(ui.banner_text.is_none());
 
-    // Repeat within 3.0s cooldown is blocked and does NOT advance detail_req_seq.
+    // Repeat within 3.0s cooldown is blocked, does NOT advance detail_req_seq, and emits NO toast.
     ui.execute_action(UiAction::RefreshCurrentDetail);
     assert_eq!(ui.detail_req_seq, seq_before + 1);
-    assert_eq!(
-        ui.banner_text.as_ref().map(|(s, _, _)| s.as_str()),
-        Some("刷新过于频繁，请稍候再试（已规避风控）")
-    );
+    assert!(ui.banner_text.is_none());
 }
 
 #[test]
@@ -16952,6 +16941,416 @@ fn issue10_netease_refresh_offscreen_d2d_hit_regions_and_proof_pngs() {
             .any(|hr| matches!(hr.action, UiAction::RefreshCurrentDetail)),
         "Artist detail page must not render RefreshCurrentDetail button"
     );
+
+    drop(ui);
+    drop(renderer);
+    destroy_offscreen_test_window(hwnd, com_init);
+}
+
+#[test]
+fn playlist_detail_ux_play_centering_refresh_anim_and_more_menu() {
+    use windows::core::w;
+    use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+    use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, WS_EX_TOOLWINDOW, WS_POPUP};
+
+    let com_init = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
+    let hwnd = unsafe {
+        CreateWindowExW(
+            WS_EX_TOOLWINDOW,
+            w!("STATIC"),
+            w!("AMLightPlaylistDetailUxProof"),
+            WS_POPUP,
+            -32000,
+            -32000,
+            1280,
+            820,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("create 1280x820 offscreen test hwnd")
+    };
+    let mut renderer = D2DRenderer::new(hwnd, 1280, 820, 1.0).expect("D2DRenderer::new 1280x820");
+    let dump_dir = std::env::var_os("AM_LIGHT_W1_PROOF_DIR").map(PathBuf::from);
+    if let Some(ref dir) = dump_dir {
+        let _ = std::fs::create_dir_all(dir);
+    }
+
+    let mut ui = AppUi::new(0);
+    ui.settings.liquid_glass_enabled = true;
+    ui.settings.reduce_transparency = false;
+    ui.settings.reduce_motion = true;
+    ui.settings.theme_mode = AppThemeMode::Dark;
+    Theme::set_light_mode(false);
+    ui.settings.netease_uid = 1880246;
+    ui.settings.netease_cookie = "MUSIC_U=proof_w1_cookie".to_string();
+    ui.netease_account.logged_in = true;
+    ui.execute_action(UiAction::SetPlaybackBackend(PlaybackBackend::NetEase));
+    // Discard any async public-UID sidebar fetch and the backend-switch toast from test setup.
+    let _ = ui.bump_sidebar_epoch();
+    ui.abort_pending_detail_fetch();
+    ui.banner_text = None;
+    ui.closing_banner_toast = None;
+    ui.banner_toast_spring.snap(0.0);
+
+    let sample_pls = vec![
+        make_sidebar_test_card("ne_9001", "ne-playlist", "我喜欢的音乐"),
+        make_sidebar_test_card("ne_9002", "ne-playlist", "深夜歌单 · 城市微风"),
+        make_sidebar_test_card("ne_9003", "ne-playlist", "日系 City Pop 精选"),
+    ];
+    ui.sidebar_playlists = sample_pls;
+
+    let tracks = vec![
+        AgentTrackInput {
+            id: "ne:1901371647".to_string(),
+            catalog_id: Some("1901371647".to_string()),
+            name: "夜航星".to_string(),
+            artist_name: "不才 / 三体宇宙".to_string(),
+            album_name: "我的三体之章北海传".to_string(),
+            duration_sec: 256.0,
+            ..Default::default()
+        },
+        AgentTrackInput {
+            id: "ne:186016".to_string(),
+            catalog_id: Some("186016".to_string()),
+            name: "晴天".to_string(),
+            artist_name: "周杰伦".to_string(),
+            album_name: "叶惠美".to_string(),
+            duration_sec: 269.0,
+            ..Default::default()
+        },
+        AgentTrackInput {
+            id: "ne:28854182".to_string(),
+            catalog_id: Some("28854182".to_string()),
+            name: "Plastic Love".to_string(),
+            artist_name: "竹内まりや".to_string(),
+            album_name: "VARIETY".to_string(),
+            duration_sec: 293.0,
+            ..Default::default()
+        },
+        AgentTrackInput {
+            id: "ne:1330348068".to_string(),
+            catalog_id: Some("1330348068".to_string()),
+            name: "起风了".to_string(),
+            artist_name: "买辣椒也用券".to_string(),
+            album_name: "起风了".to_string(),
+            duration_sec: 325.0,
+            ..Default::default()
+        },
+    ];
+
+    let liked_det = ContainerDetailData {
+        id: "ne_9001".to_string(),
+        kind: "ne-playlist".to_string(),
+        title: "我喜欢的音乐".to_string(),
+        subtitle: "夜航听歌人 · 网易云歌单 · 4 首曲目".to_string(),
+        description: "日常循环与红心收藏精选。".to_string(),
+        artwork_url: None,
+        motion_video_url: None,
+        tracks: tracks.clone(),
+        related_albums: vec![],
+        release_sections: vec![],
+    };
+    ui.route = PageRoute::ContainerDetail {
+        kind: liked_det.kind.clone(),
+        id: liked_det.id.clone(),
+        title_hint: liked_det.title.clone(),
+    };
+    ui.detail_data = Some(liked_det.clone());
+    ui.detail_data_rev = ui.detail_data_rev.wrapping_add(1);
+    ui.detail_loading = false;
+    ui.route_trans = 1.0;
+
+    // 1. Verify Play & Heartbeat pill icon+label bounding boxes stay centered within <= 1.5 DIP
+    // across all 4 locales (ZhCn, En, Ja, Ko), multi-part "播放 P2", and hero_is_loading.
+    for lang in [
+        AppLanguage::ZhCn,
+        AppLanguage::En,
+        AppLanguage::Ja,
+        AppLanguage::Ko,
+    ] {
+        ui.settings.language = lang;
+        i18n::set_active_language(lang);
+        for &(start_idx, loading) in &[(None, false), (Some(1usize), false), (None, true)] {
+            ui.detail_initial_track_index = start_idx;
+            ui.playback_loading = loading;
+            ui.playback_loading_container_id = if loading {
+                Some(liked_det.id.clone())
+            } else {
+                None
+            };
+            ui.step_and_render_ex(&mut renderer, 0.016, false);
+
+            let (pill, icon_r, text_ink_r) = ui
+                .last_detail_play_pill_layout
+                .expect("play pill layout must be recorded");
+            let bbox_cx = (icon_r.x.min(text_ink_r.x) + icon_r.right().max(text_ink_r.right())) * 0.5;
+            assert!(
+                (bbox_cx - pill.center_x()).abs() <= 1.5,
+                "play pill off-center for {lang:?} start={start_idx:?} loading={loading}: bbox_cx={bbox_cx} pill_cx={}",
+                pill.center_x()
+            );
+            assert!(
+                (icon_r.center_y() - pill.center_y()).abs() <= 0.5,
+                "play icon vertically off-center for {lang:?}"
+            );
+            assert!(
+                icon_r.x >= pill.x + 8.0 && text_ink_r.right() <= pill.right() - 8.0,
+                "play pill content clipped for {lang:?} start={start_idx:?} loading={loading}"
+            );
+
+            let (hb_pill, hb_icon_r, hb_text_ink_r) = ui
+                .last_detail_hb_pill_layout
+                .expect("heartbeat pill layout must be recorded on liked playlist");
+            let hb_cx =
+                (hb_icon_r.x.min(hb_text_ink_r.x) + hb_icon_r.right().max(hb_text_ink_r.right()))
+                    * 0.5;
+            assert!(
+                (hb_cx - hb_pill.center_x()).abs() <= 1.5,
+                "heartbeat pill off-center for {lang:?}: hb_cx={hb_cx} pill_cx={}",
+                hb_pill.center_x()
+            );
+            assert!(
+                hb_icon_r.x >= hb_pill.x + 8.0 && hb_text_ink_r.right() <= hb_pill.right() - 8.0,
+                "heartbeat pill content clipped for {lang:?}"
+            );
+        }
+    }
+    ui.detail_initial_track_index = None;
+    ui.playback_loading = false;
+    ui.playback_loading_container_id = None;
+    ui.settings.language = AppLanguage::ZhCn;
+    i18n::set_active_language(AppLanguage::ZhCn);
+
+    // 2. Verify standalone "跨平台复制" / "导出 JSON" pills are gone and live inside the single `•••` menu.
+    let detail_sample = ContainerDetailData {
+        id: "ne_9002".to_string(),
+        kind: "ne-playlist".to_string(),
+        title: "深夜歌单 · 城市微风".to_string(),
+        subtitle: "夜航听歌人 · 网易云歌单 · 4 首曲目".to_string(),
+        description: "夜班与通勤单曲循环，收录华语与 City Pop 经典曲目。".to_string(),
+        artwork_url: None,
+        motion_video_url: None,
+        tracks,
+        related_albums: vec![],
+        release_sections: vec![],
+    };
+    ui.route = PageRoute::ContainerDetail {
+        kind: detail_sample.kind.clone(),
+        id: detail_sample.id.clone(),
+        title_hint: detail_sample.title.clone(),
+    };
+    ui.detail_data = Some(detail_sample.clone());
+    ui.detail_data_rev = ui.detail_data_rev.wrapping_add(1);
+    for _ in 0..2 {
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+    }
+
+    assert!(
+        !ui.hit_regions
+            .iter()
+            .any(|hr| matches!(hr.action, UiAction::OpenPlaylistTransferModal)),
+        "standalone OpenPlaylistTransferModal pill must not appear on detail hero bar"
+    );
+    assert!(
+        !ui.hit_regions
+            .iter()
+            .any(|hr| matches!(hr.action, UiAction::ExportCurrentDetailJson)),
+        "standalone ExportCurrentDetailJson pill must not appear on detail hero bar"
+    );
+    let more_hits: Vec<RectF> = ui
+        .hit_regions
+        .iter()
+        .filter(|hr| matches!(hr.action, UiAction::OpenDetailContextMenu { .. }))
+        .map(|hr| hr.rect)
+        .collect();
+    assert_eq!(more_hits.len(), 1, "detail hero bar must have exactly one `•••` button");
+    let more_rect = more_hits[0];
+    assert!((more_rect.w - 42.0).abs() <= 0.5 && (more_rect.h - 42.0).abs() <= 0.5);
+
+    // Open `•••` menu and verify both actions are present & menu stays inside window bounds.
+    ui.execute_action(UiAction::OpenDetailContextMenu { anchor: more_rect });
+    ui.context_menu_open_spring.snap(1.0);
+    ui.step_and_render_ex(&mut renderer, 0.016, false);
+    let cm_rect = ui
+        .context_menu
+        .as_ref()
+        .expect("context menu must open after clicking `•••`")
+        .menu_rect;
+    assert!(cm_rect.y >= more_rect.bottom(), "menu must anchor below `•••` button");
+    assert!(cm_rect.x >= 0.0 && cm_rect.right() <= 1280.0 && cm_rect.bottom() <= 820.0);
+    assert!(
+        ui.hit_regions
+            .iter()
+            .any(|hr| matches!(hr.action, UiAction::OpenPlaylistTransferModal)),
+        "`•••` context menu must expose OpenPlaylistTransferModal"
+    );
+    assert!(
+        ui.hit_regions
+            .iter()
+            .any(|hr| matches!(hr.action, UiAction::ExportCurrentDetailJson)),
+        "`•••` context menu must expose ExportCurrentDetailJson"
+    );
+    if let Some(ref dir) = dump_dir {
+        renderer
+            .save_backbuffer_to_png(&dir.join("03_playlist_detail_more_menu_open_1280x820.png"))
+            .expect("save 03_playlist_detail_more_menu_open_1280x820.png");
+    }
+
+    // Triggering OpenPlaylistTransferModal closes context menu and opens transfer modal.
+    ui.execute_action(UiAction::OpenPlaylistTransferModal);
+    assert!(ui.context_menu.is_none());
+    assert!(ui.transfer_modal.is_some());
+    ui.transfer_modal = None;
+    ui.closing_transfer_modal = None;
+    ui.transfer_modal_open_spring.snap(0.0);
+    ui.closing_context_menu = None;
+    ui.context_menu_open_spring.snap(0.0);
+
+    // 3. Verify RefreshCurrentDetail zero-toast spin -> checkmark -> idle state machine.
+    ui.settings.reduce_motion = false;
+    ui.banner_text = None;
+    ui.execute_action(UiAction::RefreshCurrentDetail);
+    ui.abort_pending_detail_fetch();
+    assert!(ui.banner_text.is_none(), "RefreshCurrentDetail must emit zero banner on click");
+    assert_eq!(ui.detail_refresh_anim.phase, RefreshBtnPhase::Spinning);
+    assert!(
+        ui.needs_continuous_animation(),
+        "spinning refresh button must keep animation loop active"
+    );
+
+    // Step 0.30s (< 0.45s min spin): icon rotates smoothly clockwise.
+    for _ in 0..10 {
+        ui.step_and_render_ex(&mut renderer, 0.03, false);
+    }
+    assert_eq!(ui.detail_refresh_anim.phase, RefreshBtnPhase::Spinning);
+    assert!(ui.detail_refresh_anim.angle_rad > 1.0, "refresh icon angle must advance");
+    if let Some(ref dir) = dump_dir {
+        renderer
+            .save_backbuffer_to_png(&dir.join("01_playlist_detail_header_spinning_1280x820.png"))
+            .expect("save 01_playlist_detail_header_spinning_1280x820.png");
+    }
+
+    // Fast completion before 0.45s min spin: holds spin until min spin elapses, zero banner.
+    let _ = ui.tx.send(AsyncMsg::ContainerLoaded {
+        seq: ui.detail_req_seq,
+        backend: PlaybackBackend::NetEase,
+        req_kind: detail_sample.kind.clone(),
+        expected_id: detail_sample.id.clone(),
+        res: Ok(detail_sample.clone()),
+        extra_meta: None,
+    });
+    ui.drain_messages(&mut renderer);
+    assert!(ui.banner_text.is_none(), "RefreshCurrentDetail completion must emit zero banner");
+    assert_eq!(
+        ui.detail_refresh_anim.phase,
+        RefreshBtnPhase::Spinning,
+        "minimum spin duration must finish before switching to checkmark"
+    );
+
+    // Finish remaining min spin (0.20s -> 0.50s >= 0.45s) -> Checkmark!
+    for _ in 0..10 {
+        ui.step_and_render_ex(&mut renderer, 0.02, false);
+    }
+    assert_eq!(ui.detail_refresh_anim.phase, RefreshBtnPhase::Checkmark);
+    assert!(
+        ui.needs_continuous_animation(),
+        "checkmark countdown must keep animation loop active without mouse movement"
+    );
+    // Let entry settle finish so checkmark is rendered at full scale/alpha for screenshot.
+    for _ in 0..10 {
+        ui.step_and_render_ex(&mut renderer, 0.02, false);
+    }
+    assert_eq!(ui.detail_refresh_anim.phase, RefreshBtnPhase::Checkmark);
+    if let Some(ref dir) = dump_dir {
+        renderer
+            .save_backbuffer_to_png(&dir.join("02_playlist_detail_header_checkmark_1280x820.png"))
+            .expect("save 02_playlist_detail_header_checkmark_1280x820.png");
+    }
+
+    // Advance by 1.3s -> automatically returns to Idle Refresh state.
+    for _ in 0..26 {
+        ui.step_and_render_ex(&mut renderer, 0.05, false);
+    }
+    assert_eq!(
+        ui.detail_refresh_anim.phase,
+        RefreshBtnPhase::Idle,
+        "checkmark must revert back to idle Refresh after ~1.1s"
+    );
+
+    // Repeat click during 3s cooldown while Idle: zero network call, zero toast, plays short local feedback.
+    let seq_cooldown = ui.detail_req_seq;
+    ui.execute_action(UiAction::RefreshCurrentDetail);
+    assert_eq!(ui.detail_req_seq, seq_cooldown);
+    assert!(ui.banner_text.is_none());
+    assert_eq!(ui.detail_refresh_anim.phase, RefreshBtnPhase::Spinning);
+    assert!(ui.detail_refresh_anim.completed);
+    ui.step_and_render_ex(&mut renderer, 0.40, false);
+    assert_eq!(ui.detail_refresh_anim.phase, RefreshBtnPhase::Checkmark);
+    ui.step_and_render_ex(&mut renderer, 1.30, false);
+    assert_eq!(ui.detail_refresh_anim.phase, RefreshBtnPhase::Idle);
+
+    // RefreshCurrentView also emits zero banner, and network Err resets spin to Idle with error banner.
+    ui.execute_action(UiAction::RefreshCurrentView);
+    ui.abort_pending_detail_fetch();
+    assert!(ui.banner_text.is_none(), "RefreshCurrentView must emit zero banner");
+    assert_eq!(ui.detail_refresh_anim.phase, RefreshBtnPhase::Spinning);
+    let _ = ui.tx.send(AsyncMsg::ContainerLoaded {
+        seq: ui.detail_req_seq,
+        backend: PlaybackBackend::NetEase,
+        req_kind: detail_sample.kind.clone(),
+        expected_id: detail_sample.id.clone(),
+        res: Err("network timeout".to_string()),
+        extra_meta: None,
+    });
+    ui.drain_messages(&mut renderer);
+    assert_eq!(ui.detail_refresh_anim.phase, RefreshBtnPhase::Idle);
+    assert_eq!(
+        ui.banner_text.as_ref().map(|(s, is_err, _)| (s.as_str(), *is_err)),
+        Some(("network timeout", true))
+    );
+
+    // Under reduce_motion, checkmark still keeps needs_continuous_animation() active and reverts cleanly.
+    ui.banner_text = None;
+    ui.settings.reduce_motion = true;
+    ui.last_manual_detail_refresh = None;
+    ui.execute_action(UiAction::RefreshCurrentDetail);
+    ui.abort_pending_detail_fetch();
+    let _ = ui.tx.send(AsyncMsg::ContainerLoaded {
+        seq: ui.detail_req_seq,
+        backend: PlaybackBackend::NetEase,
+        req_kind: detail_sample.kind.clone(),
+        expected_id: detail_sample.id.clone(),
+        res: Ok(detail_sample),
+        extra_meta: None,
+    });
+    ui.drain_messages(&mut renderer);
+    assert_eq!(ui.detail_refresh_anim.phase, RefreshBtnPhase::Checkmark);
+    assert!(ui.needs_continuous_animation());
+    ui.step_and_render_ex(&mut renderer, 1.30, false);
+    assert_eq!(ui.detail_refresh_anim.phase, RefreshBtnPhase::Idle);
+
+    // 4. Light Mode liked playlist proof showing centered "播放" + centered "心动模式" + clean `•••`.
+    ui.settings.theme_mode = AppThemeMode::Light;
+    Theme::set_light_mode(true);
+    ui.route = PageRoute::ContainerDetail {
+        kind: liked_det.kind.clone(),
+        id: liked_det.id.clone(),
+        title_hint: liked_det.title.clone(),
+    };
+    ui.detail_data = Some(liked_det);
+    ui.detail_data_rev = ui.detail_data_rev.wrapping_add(1);
+    for _ in 0..2 {
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+    }
+    if let Some(ref dir) = dump_dir {
+        renderer
+            .save_backbuffer_to_png(&dir.join("04_playlist_detail_light_liked_1280x820.png"))
+            .expect("save 04_playlist_detail_light_liked_1280x820.png");
+    }
+
+    assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
 
     drop(ui);
     drop(renderer);

@@ -1016,26 +1016,15 @@ impl AppUi {
                     let rh = Theme::row_hover();
                     r.fill_rounded_rect(ref_btn, 6.0, rh.with_alpha(rh.a * 0.90 * ref_t));
                 }
-                let icon_col = if self.sidebar_playlists_refreshing {
-                    Theme::accent()
-                } else {
-                    Theme::text_muted().lerp(Theme::text_primary(), ref_t.max(ph_t * 0.45))
-                };
-                if self.sidebar_playlists_refreshing {
-                    r.draw_loading_spinner(
-                        ref_btn.center_x(),
-                        ref_btn.center_y(),
-                        5.8,
-                        if self.settings.reduce_motion {
-                            0.0
-                        } else {
-                            self.spinner_phase
-                        },
-                        icon_col,
-                    );
-                } else {
-                    r.draw_icon(SfIcon::Refresh, ref_btn.inset(5.0, 5.0), icon_col);
-                }
+                let idle_col =
+                    Theme::text_muted().lerp(Theme::text_primary(), ref_t.max(ph_t * 0.45));
+                self.draw_refresh_icon_animated(
+                    r,
+                    &self.sidebar_refresh_anim,
+                    ref_btn.inset(5.0, 5.0),
+                    idle_col,
+                    self.sidebar_playlists_refreshing,
+                );
             }
             r.draw_chevron_morph(
                 RectF::new(pl_hdr.right() - 18.0, pl_hdr.y + 7.5, 13.0, 13.0),
