@@ -27,6 +27,7 @@ impl AppUi {
         r.set_light_mode(frame_is_light);
         r.set_surface_style(surface_style);
         r.set_frosted_glass_opacity(self.settings.frosted_glass_opacity);
+        r.set_frosted_glass_resolution(self.settings.frosted_glass_resolution);
         self.comments_modal.light = frame_is_light;
         let _ = r.set_lyrics_font_style(&self.settings.lyrics_font_style);
         let raw_dt = if dt_sec.is_finite() {
@@ -2007,10 +2008,12 @@ impl AppUi {
                 } else {
                     false
                 };
-                let sb_backdrop_mode = if docked_sb_backdrop_at_z0
-                    || (pre_drew_custom_bg && self.album_bg_expand.is_some())
-                {
-                    SidebarBackdropMode::SkipBackdrop
+                let sb_backdrop_mode = if docked_sb_backdrop_at_z0 {
+                    if surface_style.uses_live_backdrop() {
+                        SidebarBackdropMode::AlbumExpandOverlay
+                    } else {
+                        SidebarBackdropMode::SkipBackdrop
+                    }
                 } else if pre_drew_custom_bg {
                     SidebarBackdropMode::CustomBgOverlay {
                         is_solid: custom_bg_cfg.mode == CustomBgMode::SolidColor,

@@ -11,6 +11,11 @@ pub const DEFAULT_FROSTED_GLASS_OPACITY: f32 = 0.62;
 pub const MIN_FROSTED_GLASS_OPACITY: f32 = 0.15;
 pub const MAX_FROSTED_GLASS_OPACITY: f32 = 0.95;
 
+/// User-adjustable frosted glass backdrop resolution scale (`0.25..=1.00`, default `0.50`).
+pub const DEFAULT_FROSTED_GLASS_RESOLUTION: f32 = 0.50;
+pub const MIN_FROSTED_GLASS_RESOLUTION: f32 = 0.25;
+pub const MAX_FROSTED_GLASS_RESOLUTION: f32 = 1.00;
+
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize,
 )]

@@ -1616,6 +1616,9 @@ pub(in crate::app_ui) fn ui_action_label(act: &UiAction) -> &'static str {
         UiAction::SetFrostedGlassOpacity(_) | UiAction::ScrubFrostedGlassOpacity(_) => {
             "SetFrostedGlassOpacity"
         }
+        UiAction::SetFrostedGlassResolution(_) | UiAction::ScrubFrostedGlassResolution(_) => {
+            "SetFrostedGlassResolution"
+        }
         UiAction::SetCustomBgMode(_)
         | UiAction::SetCustomBgColor(_)
         | UiAction::ToggleCustomBgGradient

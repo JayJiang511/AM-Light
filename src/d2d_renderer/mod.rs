@@ -460,6 +460,7 @@ pub struct D2DRenderer {
     glass_cache_dpi_q: u32,
     glass_cache_lyrics_sheet: bool,
     glass_cache_surface_style: UiSurfaceStyle,
+    glass_cache_frosted_res_q: u32,
     glass_cache_top_px: u32,
     glass_cache_bot_px: u32,
     glass_cache_top_x_spans_px: [(u32, u32); 2],
@@ -487,6 +488,7 @@ pub struct D2DRenderer {
     glass_shadow_scale: f32,
     surface_style: UiSurfaceStyle,
     frosted_glass_opacity: f32,
+    frosted_glass_resolution: f32,
     light_mode: bool,
     #[cfg(feature = "full-app")]
     custom_bg_engine: CustomBgEngine,

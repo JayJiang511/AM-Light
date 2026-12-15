@@ -2588,6 +2588,7 @@ impl AppUi {
         self.settings.liquid_glass_enabled.hash(&mut h);
         self.surface_style().as_u8().hash(&mut h);
         (self.settings.frosted_glass_opacity * 100.0).round().to_bits().hash(&mut h);
+        (self.settings.frosted_glass_resolution * 100.0).round().to_bits().hash(&mut h);
         self.settings.liquid_glass_style.as_u8().hash(&mut h);
         (self.settings.liquid_glass_refraction * 100.0).round().to_bits().hash(&mut h);
         (self.settings.liquid_glass_dispersion * 100.0).round().to_bits().hash(&mut h);
@@ -2982,6 +2983,7 @@ impl AppUi {
                 self.settings.liquid_glass_enabled.hash(&mut ch);
                 self.surface_style().as_u8().hash(&mut ch);
                 (self.settings.frosted_glass_opacity * 100.0).round().to_bits().hash(&mut ch);
+                (self.settings.frosted_glass_resolution * 100.0).round().to_bits().hash(&mut ch);
                 self.settings.liquid_glass_style.as_u8().hash(&mut ch);
                 (self.settings.liquid_glass_refraction * 100.0).round().to_bits().hash(&mut ch);
                 (self.settings.liquid_glass_dispersion * 100.0).round().to_bits().hash(&mut ch);
@@ -3127,6 +3129,11 @@ impl AppUi {
             .lyrics_custom_font_family
             .hash(&mut ch);
         self.settings.motion_artwork_enabled.hash(&mut ch);
+        self.surface_style().as_u8().hash(&mut ch);
+        (self.settings.frosted_glass_resolution * 100.0)
+            .round()
+            .to_bits()
+            .hash(&mut ch);
         self.settings.reduce_motion.hash(&mut ch);
         self.playback_loading.hash(&mut ch);
         self.playback_loading_track_id.hash(&mut ch);

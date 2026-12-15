@@ -2666,6 +2666,23 @@ impl AppUi {
                     self.save_settings();
                 }
             }
+            UiAction::SetFrostedGlassResolution(resolution) => {
+                self.settings.frosted_glass_resolution = clamp_frosted_glass_resolution(resolution);
+                if self.wake_hwnd != 0 {
+                    self.save_settings();
+                }
+            }
+            UiAction::ScrubFrostedGlassResolution(bar) => {
+                let t = ((self.mouse_pos.0 - bar.x) / bar.w.max(1.0)).clamp(0.0, 1.0);
+                let span = d2d_renderer::MAX_FROSTED_GLASS_RESOLUTION
+                    - d2d_renderer::MIN_FROSTED_GLASS_RESOLUTION;
+                let raw = d2d_renderer::MIN_FROSTED_GLASS_RESOLUTION + t * span;
+                let snapped = (raw * 20.0).round() / 20.0;
+                self.settings.frosted_glass_resolution = clamp_frosted_glass_resolution(snapped);
+                if self.wake_hwnd != 0 {
+                    self.save_settings();
+                }
+            }
             UiAction::SetLiquidGlassStyle(style) => {
                 self.settings.liquid_glass_style = style;
                 if self.wake_hwnd != 0 {
