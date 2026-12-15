@@ -71,6 +71,43 @@ Subpixel Word-Synced Lyrics · Real-Time WASAPI Audio Inspector · 8 Playback Ba
 
 ## Key Features
 
+### What's New in v0.4.0 — Surface Styles & Custom Themes, Desktop Lyrics, Custom Sources & Bilibili Overhaul
+
+#### New Features
+- Add floating desktop lyrics with drag positioning, click-through lock, word float/glow, multi-vocal rendering, and above-taskbar mode
+- Support Liquid Glass, Frosted Glass, and Solid surface styles with Frosted Glass opacity and fineness sliders
+- Add separate single-layer Frosted Glass border tone switches for Dark and Light modes
+- Add 4-role custom theme colors (accent, background, surface, text) and solid/gradient custom backgrounds
+- Add sandboxed custom `.js` audio sources (online or local import) and a track download manager
+- Add a multi-platform song comments modal supporting NetEase Cloud, QQ Music, and KuGou
+- Add two-level Settings navigation, capsule segmented controls, and a 3-step login onboarding guide
+- Support Bilibili video playback, danmaku, comments, search pagination, and Million Studio sessions
+- Add manual playlist refresh and cache clearing with a 3-second cooldown guard (#10)
+- Support double-clicking "All Playlists" or "All Favorites" to enter Cover Flow
+- Add a right-edge page scrollbar, A–Z library index scrubber, and scrollable album/artist descriptions with edge fade
+
+#### Bug Fixes
+- Fix local OGG playback failures and crashes with a built-in Vorbis/Opus/FLAC decoder (#9)
+- Fix local Windows audio path loading failures caused by `#` or non-ASCII characters
+- Fix blank video backgrounds, bottom-edge lyric clipping, and stutter-induced lyric desync on lower-end devices
+- Fix tray icon and global hotkey registration issues on older Windows 10/7 systems
+- Fix AudioLink crashes on older GPUs and intermittent frame drops
+- Fix album track-list covers flashing black after already being displayed
+- Fix sidebar lighting reflections disappearing immediately during album open/close animations
+- Fix Cover Flow reflection alpha, mismatched Bilibili radio covers, and delayed hover play button dismissal
+
+#### Other Changes
+- Reorganize Bilibili Home shelves and limit Discover to five ordered genres (HiRes Studio, Focus & White Noise, ASMR Sleep, Podcasts & Talk, Audiobooks)
+- Update Bilibili Library sidebar to History, Following, Feed, and Sleep Picks, and rename Playlists to Favorites
+- Add a separate collapsible "Subscribed Collections" section on Bilibili requiring at least 2 episodes per collection
+- Move the NetEase Heartbeat Mode button to the top bar immediately left of Listen Together
+- Redesign the Minimal Mode player as a floating glass pill with a circular progress ring and live synced lyric
+- Update Local Music sorting, batch actions, and Liquid Glass controls, and unify Hi-Res badges to monochrome
+- Refine Frosted Glass to be shadow-free with uniform hover, anti-aliased blur, and bottom-layer album backdrop expansion
+- Extend custom image/video backgrounds beneath the sidebar and align concentric top-bar and sidebar corners
+- Center playlist detail play buttons, add silent animated refresh feedback, and move copy/JSON export into the more menu
+- Remove the Cover Flow banner toast and adapt the full-window stage to sidebar open/collapsed state
+
 ### What's New in v0.3.1 — Light Mode & Frosted Sidebar, Visualizer Overhaul, WASAPI Exclusive Output, Performance & Size Optimizations
 
 #### New Features
@@ -205,8 +242,8 @@ If third-party iOS signing tools (e.g., Sideloadly) or broken folder ACLs cause 
 
 ### Step 2: Download & Install
 
-1. Download the latest Windows x64 installer (e.g., `AM-Light-Setup-v0.3.1-x64.exe`) from [**GitHub Releases**](https://github.com/N20xDuli/AM-Light/releases).
-   - Silent install: `AM-Light-Setup-v0.3.1-x64.exe --silent [--dir="C:\Path\To\AM-Light"]`
+1. Download the latest Windows x64 installer (e.g., `AM-Light-Setup-v0.4.0-x64.exe`) from [**GitHub Releases**](https://github.com/N20xDuli/AM-Light/releases).
+   - Silent install: `AM-Light-Setup-v0.4.0-x64.exe --silent [--dir="C:\Path\To\AM-Light"]`
    - Uninstall via Windows **Installed Apps** or `Uninstall-AM-Light.exe` inside the install folder.
 2. Launch AM Light and configure your preferred playback backend and UI language under **Settings**.
 
@@ -238,7 +275,7 @@ cargo test --release --bin AM-Light -- --test-threads=1
 # Build main executable (Release)
 cargo build --release --bin AM-Light
 
-# Build Windows installer (outputs to dist\AM-Light-Setup-v0.3.1-x64.exe)
+# Build Windows installer (outputs to dist\AM-Light-Setup-v0.4.0-x64.exe)
 $env:AM_LIGHT_BIN_PATH = "target\release\AM-Light.exe"
 cargo build --release --manifest-path installer\Cargo.toml
 ```

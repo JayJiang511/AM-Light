@@ -1238,7 +1238,7 @@ pub fn embedded_changelog_summary(version: &str) -> String {
              • 已知性能说明：本版本的歌词流光背景与液态玻璃存在较大性能开销，GPU 占用可能达到之前版本的两倍左右（实测单次高精度流光烘焙 GPU 耗时较 v0.2.17 上升约 36%），将在后续版本优化\n\
              • 维护节奏说明：当前代码库正在进行工程化整理与模块拆分（单文件已近 6 万行），下次更新可能需要较长时间"
         ),
-        "0.3.1" | _ => format!(
+        "0.3.1" => format!(
             "AM Light v{ver} 更新概要 / What's New:\n\
              【新增内容】\n\
              • 新增浅色模式（支持深色/浅色/跟随系统）、毛玻璃光影侧边栏、连续曲率圆角与新应用图标\n\
@@ -1256,6 +1256,29 @@ pub fn embedded_changelog_summary(version: &str) -> String {
              • 优化液态玻璃、侧栏反射、音频重采样、曲库缓存与 AudioLink 按需启停，降低运行与空闲资源占用\n\
              • 优化安装器压缩与内置资源体积，减小安装包大小\n\
              • 调整详情页切换动效、浅色模式液态玻璃阴影与歌词动效解耦，并在关于页补充 AMExclusive 开源致谢"
+        ),
+        "0.4.0" | _ => format!(
+            "AM Light v{ver} 更新概要 / What's New:\n\
+             【新增内容】\n\
+             • 新增桌面悬浮歌词，支持自由拖动、穿透锁定、逐字上浮发光、多声部与置顶任务栏上方\n\
+             • 支持液态玻璃、毛玻璃与 Solid 三种表面材质，毛玻璃支持不透明度、精细度与四组合单层描边开关\n\
+             • 新增自定义主题 4 角色配色、纯色渐变背景与自定义液态玻璃底色\n\
+             • 新增自定义音源支持（.js 沙盒在线或本地导入）与歌曲下载管理\n\
+             • 新增多平台歌曲评论弹窗（网易云音乐、QQ 音乐、酷狗）、设置页二级分类导航与三步登录指引\n\
+             • 支持 B 站视频播放、弹幕、评论、搜索翻页与「百万录音棚」内容\n\
+             • 新增歌单手动刷新与清理缓存（内置 3 秒防风控间隔，#10）及双击所有播放列表/收藏夹进 Cover Flow\n\
+             • 新增页面右侧进度条、资料库 A–Z 首字母索引与专辑/艺人简介滚动淡出\n\
+             【Bug 修复】\n\
+             • 修复部分本地 OGG 音频无法播放或闪退问题（内置 Vorbis/Opus/FLAC 解码，#9）及含 #/中文路径异常\n\
+             • 修复视频背景不显示、歌词底部边缘断层及低配设备卡顿后歌词抽搐不同步问题\n\
+             • 修复老旧设备与 Windows 10/7 下托盘图标和全局快捷键注册失败问题\n\
+             • 修复部分旧显卡进入 AudioLink 闪退、偶发掉帧增多及专辑悬停播放按钮消失不即时问题\n\
+             • 修复专辑曲目封面闪黑、专辑切换动画期间侧栏反射消失、Cover Flow 倒影异常及 B 站电台封面错配\n\
+             【其他改动】\n\
+             • 调整 B 站主页与新发现（HiRes录音室、专注音频与白噪音、ASMR助眠、博客杂谈、听书）及资料库 4 项\n\
+             • 将 B 站侧栏播放列表改为收藏夹，并新增独立可折叠「订阅的合集」（至少 2 集视频）\n\
+             • 调整网易云心动模式至右上顶栏一起听左侧，迷你模式改为环形进度悬浮胶囊，统一 Hi-Res 单色标\n\
+             • 调整本地音乐排序与液态玻璃控件、歌单详情播放居中与静默刷新动效，并移除 Cover Flow 彩蛋通知"
         ),
     }
 }
@@ -1453,5 +1476,20 @@ mod tests {
         assert!(s31.contains("AudioLink"));
         assert!(s31.contains("按钮抖动"));
         assert!(s31.contains("AMExclusive"));
+    }
+
+    #[test]
+    fn embedded_changelog_summary_v040_covers_key_features() {
+        let s40 = embedded_changelog_summary("v0.4.0");
+        assert!(s40.contains("v0.4.0"));
+        assert!(s40.contains("新增内容"));
+        assert!(s40.contains("Bug 修复"));
+        assert!(s40.contains("其他改动"));
+        assert!(s40.contains("桌面悬浮歌词"));
+        assert!(s40.contains("单层描边开关"));
+        assert!(s40.contains("自定义音源"));
+        assert!(s40.contains("OGG"));
+        assert!(s40.contains("订阅的合集"));
+        assert!(s40.contains("Cover Flow"));
     }
 }

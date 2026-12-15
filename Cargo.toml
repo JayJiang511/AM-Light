@@ -1,6 +1,6 @@
 [package]
 name = "am-light"
-version = "0.3.1"
+version = "0.4.0"
 description = "Apple Music desktop client with native Direct2D UI, synced lyrics, and audio visualizer"
 authors = ["N20xDuli"]
 license = "MIT"
