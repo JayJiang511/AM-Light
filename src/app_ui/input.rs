@@ -73,6 +73,19 @@ impl AppUi {
             return;
         }
         if self.show_lyrics_overlay {
+            if matches!(
+                self.effective_lyrics_view_engine(),
+                crate::plugins::lyrics_canvas::LyricsViewEngine::Canvas { .. }
+            ) {
+                let _ = self.lyrics_canvas_host.handle_pointer_event(
+                    crate::plugins::lyrics_canvas::CanvasPointerEvent::Wheel {
+                        x: self.mouse_pos.0,
+                        y: self.mouse_pos.1,
+                        delta_y: px,
+                    },
+                );
+                return;
+            }
             if self.lyrics_view.show_queue
                 && self
                     .lyrics_view
@@ -831,6 +844,22 @@ impl AppUi {
             return true;
         }
         if self.show_lyrics_overlay {
+            if moved
+                && self.context_menu.is_none()
+                && matches!(
+                    self.effective_lyrics_view_engine(),
+                    crate::plugins::lyrics_canvas::LyricsViewEngine::Canvas { .. }
+                )
+            {
+                let was_hit = self.lyrics_canvas_host.is_interactive_at(prev.0, prev.1);
+                let now_hit = self.lyrics_canvas_host.is_interactive_at(x, y);
+                let _ = self.lyrics_canvas_host.handle_pointer_event(
+                    crate::plugins::lyrics_canvas::CanvasPointerEvent::Hover { x, y },
+                );
+                if was_hit || now_hit {
+                    return true;
+                }
+            }
             if self.settings.lyrics_immersive_mode || self.is_window_fullscreen {
                 return true;
             }
@@ -1339,6 +1368,31 @@ impl AppUi {
             if let Some(act) = self.lyrics_view.hit_test_click(x, y) {
                 self.handle_lyrics_action(act);
                 return true;
+            }
+            if matches!(
+                self.effective_lyrics_view_engine(),
+                crate::plugins::lyrics_canvas::LyricsViewEngine::Canvas { .. }
+            ) {
+                if let Some(cact) = self.lyrics_canvas_host.handle_pointer_event(
+                    crate::plugins::lyrics_canvas::CanvasPointerEvent::Click { x, y },
+                ) {
+                    match cact {
+                        crate::plugins::lyrics_canvas::CanvasAction::SeekSec(sec) => {
+                            self.handle_lyrics_action(LyricsHitAction::SeekToSec(sec));
+                        }
+                        crate::plugins::lyrics_canvas::CanvasAction::TogglePlay => {
+                            self.handle_lyrics_action(LyricsHitAction::TogglePlayPause);
+                        }
+                        crate::plugins::lyrics_canvas::CanvasAction::Next => {
+                            self.handle_lyrics_action(LyricsHitAction::NextTrack);
+                        }
+                        crate::plugins::lyrics_canvas::CanvasAction::Prev => {
+                            self.handle_lyrics_action(LyricsHitAction::PrevTrack);
+                        }
+                        crate::plugins::lyrics_canvas::CanvasAction::Custom(_) => {}
+                    }
+                    return true;
+                }
             }
             return false;
         }
@@ -2111,6 +2165,7 @@ impl AppUi {
             LyricsHitAction::OpenComments => {
                 self.execute_action(UiAction::OpenCommentsModal);
             }
+            LyricsHitAction::Swallow => {}
         }
     }
 

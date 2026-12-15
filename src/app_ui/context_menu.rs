@@ -1737,6 +1737,43 @@ impl AppUi {
                         toggle_state: None,
                     });
                 }
+                if cm.from_lyrics {
+                    use crate::plugins::lyrics_canvas::list_available_engines_from_snapshot;
+                    let safe_mode = self
+                        .plugins_ui
+                        .effective_safe_mode()
+                        .bypass_third_party_plugins;
+                    let effective = self.settings.lyrics_view_engine.effective_engine(safe_mode);
+                    let opts =
+                        list_available_engines_from_snapshot(&self.plugins_ui.plugins, safe_mode);
+                    items.push(CtxMenuItem::Divider);
+                    items.push(CtxMenuItem::StatusInfo {
+                        label: if safe_mode && !self.settings.lyrics_view_engine.is_builtin() {
+                            "歌词视图引擎 · 安全模式已回退内置".to_string()
+                        } else {
+                            "歌词视图引擎".to_string()
+                        },
+                        color: if safe_mode && !self.settings.lyrics_view_engine.is_builtin() {
+                            Theme::signal_amber()
+                        } else {
+                            Theme::text_muted()
+                        },
+                    });
+                    for opt in opts {
+                        let selected = opt.engine == effective;
+                        let lbl = if selected {
+                            format!("✓ {}", opt.menu_label())
+                        } else {
+                            opt.menu_label()
+                        };
+                        items.push(CtxMenuItem::Action {
+                            label: lbl,
+                            action: UiAction::SetLyricsViewEngine(opt.engine),
+                            accent: selected,
+                            toggle_state: None,
+                        });
+                    }
+                }
             }
             ContextMenuTarget::MinimalNowPlaying => {
                 items.push(CtxMenuItem::Action {

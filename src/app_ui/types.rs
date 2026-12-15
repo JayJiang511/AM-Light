@@ -1381,6 +1381,8 @@ pub enum UiAction {
     ImportLyricsPresetFile,
     ExportLyricsPresetFile,
     ApplyDiscoveredLyricsPlugin(String),
+    // --- Phase 4 Lyrics View Engine ---
+    SetLyricsViewEngine(crate::plugins::lyrics_canvas::LyricsViewEngine),
     ToggleSettingsDisclosure(settings_nav::SettingsDisclosureSection),
     SetAppLanguage(AppLanguage),
     SetThemeMode(AppThemeMode),

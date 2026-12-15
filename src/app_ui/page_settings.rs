@@ -4741,6 +4741,62 @@ impl AppUi {
             } else {
                 0.0
             };
+            let engine_safe_mode = self
+                .plugins_ui
+                .effective_safe_mode()
+                .bypass_third_party_plugins;
+            let engine_effective = self
+                .settings
+                .lyrics_view_engine
+                .effective_engine(engine_safe_mode);
+            let engine_options =
+                crate::plugins::lyrics_canvas::list_available_engines_from_snapshot(
+                    &self.plugins_ui.plugins,
+                    engine_safe_mode,
+                );
+            let engine_max_w = (cw - 36.0).max(160.0);
+            let mut engine_chips: Vec<(
+                f32,
+                f32,
+                f32,
+                String,
+                crate::plugins::lyrics_canvas::LyricsViewEngine,
+                bool,
+            )> = Vec::with_capacity(engine_options.len());
+            let mut chip_rx = 0.0f32;
+            let mut chip_ry = 0.0f32;
+            for opt in &engine_options {
+                let selected = opt.engine == engine_effective;
+                let lbl = if opt.is_showcase {
+                    format!("{} · 示例", opt.label)
+                } else if opt.engine.is_builtin() {
+                    opt.label.clone()
+                } else {
+                    format!("{} ({})", opt.label, opt.engine.kind_label_zh())
+                };
+                let tw = r
+                    .measure_single_line_text_width(&lbl, 11.8, if selected { 600 } else { 500 })
+                    .ceil();
+                let chip_w = (tw + 26.0).min(engine_max_w).max(76.0);
+                if chip_rx > 0.0 && chip_rx + chip_w > engine_max_w {
+                    chip_rx = 0.0;
+                    chip_ry += 36.0;
+                }
+                engine_chips.push((chip_rx, chip_ry, chip_w, lbl, opt.engine.clone(), selected));
+                chip_rx += chip_w + 8.0;
+            }
+            let engine_chips_h = if engine_chips.is_empty() {
+                0.0
+            } else {
+                chip_ry + 28.0 + 12.0
+            };
+            let engine_safe_note_h =
+                if engine_safe_mode && !self.settings.lyrics_view_engine.is_builtin() {
+                    30.0f32
+                } else {
+                    0.0f32
+                };
+            let engine_switcher_h = 52.0f32 + engine_chips_h + engine_safe_note_h;
             let discovered_lyrics_plugins: Vec<(String, String)> = self
                 .plugins_ui
                 .plugins
@@ -4755,7 +4811,8 @@ impl AppUi {
                     34.0
                 };
             let desktop_lyrics_h = 54.0 * 3.0 + 48.0 * 3.0 + dl_style_expanded_h;
-            let card_h = lyrics_preset_h
+            let card_h = engine_switcher_h
+                + lyrics_preset_h
                 + desktop_lyrics_h
                 + 48.0 * 4.0
                 + 56.0
@@ -4770,6 +4827,122 @@ impl AppUi {
                 Self::draw_ipad_card_box(r, card, false);
                 let mut ry = cy;
                 let lyr_top_guard = self.settings_top_guard_y();
+
+                // Unified Lyrics View Engine switcher (`Builtin` / `Canvas` / `WebView`)
+                {
+                    let badge_txt = engine_effective.kind_label_zh();
+                    let badge_w = (r.measure_single_line_text_width(badge_txt, 11.2, 600).ceil()
+                        + 18.0)
+                        .clamp(56.0, 120.0);
+                    r.draw_text(
+                        "歌词视图引擎",
+                        RectF::new(cx + 18.0, ry + 11.0, (cw - 36.0 - badge_w - 10.0).max(120.0), 20.0),
+                        14.2,
+                        400,
+                        Theme::text_primary(),
+                        TextAlign::Left,
+                        true,
+                        false,
+                    );
+                    let badge_r = RectF::new(cx + cw - 18.0 - badge_w, ry + 11.0, badge_w, 21.0);
+                    r.fill_rounded_rect(badge_r, 10.5, Theme::control_fill());
+                    r.stroke_rounded_rect(badge_r, 10.5, Theme::control_border(), 0.8);
+                    r.draw_text(
+                        badge_txt,
+                        badge_r,
+                        11.0,
+                        600,
+                        muted_62,
+                        TextAlign::Center,
+                        true,
+                        false,
+                    );
+                    r.draw_text(
+                        "选择全屏歌词页渲染引擎；安全模式下自动回退至内置原生，不覆盖已保存设置",
+                        RectF::new(cx + 18.0, ry + 32.0, engine_max_w, 16.0),
+                        11.3,
+                        400,
+                        muted_50,
+                        TextAlign::Left,
+                        true,
+                        false,
+                    );
+                    let chips_base_y = ry + 52.0;
+                    for (rx, oy, chip_w, lbl, eng, selected) in engine_chips {
+                        let cr = RectF::new(cx + 18.0 + rx, chips_base_y + oy, chip_w, 28.0);
+                        let hov = self.mouse_pos.1 >= lyr_top_guard
+                            && cr.contains(self.mouse_pos.0, self.mouse_pos.1);
+                        let (bg, border, fg) = if selected {
+                            (
+                                Theme::accent().with_alpha(if is_light { 0.14 } else { 0.24 }),
+                                Theme::accent().with_alpha(0.75),
+                                if is_light {
+                                    Theme::accent()
+                                } else {
+                                    Color::rgb(255, 255, 255)
+                                },
+                            )
+                        } else {
+                            (
+                                if hov {
+                                    Theme::control_fill_hover()
+                                } else {
+                                    Theme::control_fill()
+                                },
+                                Theme::control_border(),
+                                Theme::text_primary(),
+                            )
+                        };
+                        r.fill_rounded_rect(cr, 14.0, bg);
+                        r.stroke_rounded_rect(cr, 14.0, border, 1.0);
+                        r.draw_text(
+                            &lbl,
+                            cr.inset(10.0, 0.0),
+                            11.8,
+                            if selected { 600 } else { 500 },
+                            fg,
+                            TextAlign::Center,
+                            true,
+                            false,
+                        );
+                        self.hit_regions.push(HitRegion {
+                            rect: cr,
+                            action: UiAction::SetLyricsViewEngine(eng),
+                        });
+                    }
+                    if engine_safe_note_h > 0.0 {
+                        let all_opts =
+                            crate::plugins::lyrics_canvas::list_available_engines_from_snapshot(
+                                &self.plugins_ui.plugins,
+                                false,
+                            );
+                        let saved_lbl = crate::plugins::lyrics_canvas::display_label_for_engine(
+                            &self.settings.lyrics_view_engine,
+                            &all_opts,
+                        );
+                        let nr = RectF::new(
+                            cx + 18.0,
+                            chips_base_y + engine_chips_h - 4.0,
+                            engine_max_w,
+                            24.0,
+                        );
+                        let amber = Theme::signal_amber();
+                        r.fill_rounded_rect(nr, 8.0, amber.with_alpha(0.14));
+                        r.stroke_rounded_rect(nr, 8.0, amber.with_alpha(0.36), 0.8);
+                        r.draw_text(
+                            &format!("安全模式已生效：当前临时回退至内置原生（已保留「{saved_lbl}」）"),
+                            nr.inset(10.0, 0.0),
+                            11.2,
+                            500,
+                            amber,
+                            TextAlign::Left,
+                            true,
+                            false,
+                        );
+                    }
+                    ry += engine_switcher_h;
+                }
+                Self::draw_ipad_divider(r, cx, cw, ry);
 
                 // Lyrics preset `.amlyrics.json` import / export & discovered preset plugins
                 {

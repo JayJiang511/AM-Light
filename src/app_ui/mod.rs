@@ -805,6 +805,14 @@ pub struct AppUi {
     netease_personal_fm_last_err_at: Option<Instant>,
     pub custom_source_ui: page_custom_sources::CustomSourceUiState,
     pub plugins_ui: page_plugins::PluginsUiState,
+    pub lyrics_canvas_host: crate::plugins::lyrics_canvas::LyricsCanvasHost,
+    pub lyrics_webview_host: crate::plugins::lyrics_webview::LyricsWebViewHost,
+    webview_last_track_key: String,
+    webview_last_lyrics_key: String,
+    webview_last_theme_fp: u64,
+    webview_last_clock_push: Option<Instant>,
+    webview_last_audio_push: Option<Instant>,
+    webview_fallback_notified: Option<String>,
 }
 
 #[cfg(test)]

@@ -708,6 +708,14 @@ impl AppUi {
                 ..Default::default()
             },
             plugins_ui: page_plugins::PluginsUiState::new(),
+            lyrics_canvas_host: crate::plugins::lyrics_canvas::LyricsCanvasHost::new(),
+            lyrics_webview_host: crate::plugins::lyrics_webview::LyricsWebViewHost::new(),
+            webview_last_track_key: String::new(),
+            webview_last_lyrics_key: String::new(),
+            webview_last_theme_fp: 0,
+            webview_last_clock_push: None,
+            webview_last_audio_push: None,
+            webview_fallback_notified: None,
         };
 
         if wake_hwnd != 0 {
@@ -1040,6 +1048,7 @@ impl AppUi {
             mon.stop();
         }
         local_media::stop_watcher();
+        self.lyrics_webview_host.unmount();
         crate::plugins::bridge::shutdown_rpc_plugins();
     }
 
@@ -1424,6 +1433,13 @@ impl AppUi {
     #[inline]
     pub fn last_perf_frame_ms(&self) -> f32 {
         self.last_perf_frame_ms
+    }
+
+    #[cfg(test)]
+    pub fn set_test_playhead_sec(&mut self, sec: f64) {
+        self.smtc.position_sec = sec;
+        self.playhead_anchor_sec = sec;
+        self.playhead_anchor_inst = Instant::now();
     }
 
     /// Test hook for Hard Gate 1: injects a deterministic telemetry snapshot directly into the
@@ -4984,6 +5000,13 @@ impl AppUi {
             return true;
         }
         if self.show_lyrics_overlay {
+            if !self.effective_lyrics_view_engine().is_builtin()
+                && !self.settings.reduce_motion
+                && (self.smtc.status == "Playing"
+                    || self.lyrics_canvas_host.front().background_viz_id.is_some())
+            {
+                return true;
+            }
             if self.should_play_lyrics_motion_cover() && self.last_lyrics_motion_url.is_some() {
                 return true;
             }
@@ -5106,7 +5129,11 @@ impl AppUi {
                 .lyrics_view
                 .hit_zones
                 .iter()
-                .any(|hz| hz.rect.contains(lx, ly));
+                .any(|hz| hz.rect.contains(lx, ly))
+                || (matches!(
+                    self.effective_lyrics_view_engine(),
+                    crate::plugins::lyrics_canvas::LyricsViewEngine::Canvas { .. }
+                ) && self.lyrics_canvas_host.is_interactive_at(lx, ly));
         }
         if self.show_output_device_popover {
             return true;

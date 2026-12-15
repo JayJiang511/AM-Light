@@ -15,6 +15,10 @@ pub mod discovery;
 #[cfg(feature = "full-app")]
 pub mod js_host;
 #[cfg(feature = "full-app")]
+pub mod lyrics_canvas;
+#[cfg(feature = "full-app")]
+pub mod lyrics_webview;
+#[cfg(feature = "full-app")]
 pub mod rpc_adapter;
 #[cfg(feature = "full-app")]
 pub mod secret_store;
@@ -182,6 +186,7 @@ pub enum PluginKind {
     LyricsPreset,
     Visualizer,
     LyricsCanvas,
+    #[serde(alias = "lyrics_webview")]
     LyricsWebView,
     AudioDsp,
     #[default]
@@ -220,6 +225,7 @@ pub enum PluginCapability {
     LyricsPreset,
     Visualizer,
     LyricsCanvas,
+    #[serde(alias = "lyrics_webview")]
     LyricsWebView,
     AudioDsp,
 }

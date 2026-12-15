@@ -1581,32 +1581,12 @@ impl AppUi {
             self.live_ctx_anchor_this_frame = None;
             let lyr_key = self.current_lyrics_key.clone();
             let backdrop_off = !self.surface_style().uses_live_backdrop();
-            self.lyrics_view.draw(
+            self.draw_lyrics_overlay_surface(
                 r,
                 win_rect,
-                &self.smtc,
                 art_key.as_deref(),
-                self.current_lyrics.as_ref(),
                 &lyr_key,
-                self.lyrics_loading,
-                self.playback_loading,
-                self.spinner_phase,
-                self.latest_viz_snap.bass_energy,
-                self.shuffle_on,
-                self.repeat_on,
-                self.mouse_pos,
-                self.mouse_down,
-                self.is_window_maximized,
-                self.settings.reduce_motion,
-                self.settings.reduce_transparency,
                 backdrop_off,
-                self.settings.lyrics_latin_by_word,
-                self.settings.lyrics_non_emphasis_effect,
-                self.settings.lyrics_auto_emphasis,
-                self.settings.lyrics_tagged_emphasis_fx,
-                self.settings.lyrics_auto_emphasis_fx,
-                self.settings.lyrics_frontier_wave,
-                self.settings.lyrics_end_hold_glow,
                 1.0,
                 lyrics_motion_frame.as_ref(),
             );
@@ -1615,7 +1595,14 @@ impl AppUi {
                 || (self.closing_context_menu.is_some()
                     && self.context_menu_open_spring.value > 0.012)
             {
+                let snap_ctx = !backdrop_off && !self.effective_lyrics_view_engine().is_builtin();
+                if snap_ctx {
+                    r.begin_glass_backdrop_snapshot_strips(false, win_rect.h, 0.0);
+                }
                 self.draw_context_menu(r, win_rect);
+                if snap_ctx {
+                    r.end_glass_backdrop_snapshot();
+                }
             }
             if self.listen_together.modal_open || self.lt_modal_open_spring.value > 0.012 {
                 self.draw_listen_together_modal(r, win_rect);
@@ -1686,9 +1673,13 @@ impl AppUi {
             return;
         }
 
+        if !self.show_lyrics_overlay && self.lyrics_webview_host.is_mounted() {
+            self.lyrics_webview_host.unmount();
+        }
         if !self.show_lyrics_overlay && lyr_open_t <= 0.004 {
             r.release_lyrics_transition_surfaces();
             self.lyrics_view.release_gpu_caches(r);
+            self.lyrics_canvas_host.release_gpu_resources();
         }
         self.release_inactive_visualizer_resources(r, on_visualizer_page);
         // Audio Visualizer stays intentionally dark & artwork-driven per Apple HIG `dark-mode.md`.
@@ -2374,32 +2365,12 @@ impl AppUi {
                 let prev_r_light = r.is_light_mode();
                 r.set_light_mode(false);
                 if r.begin_lyrics_transition_sheet() {
-                    self.lyrics_view.draw(
+                    self.draw_lyrics_overlay_surface(
                         r,
                         win_rect,
-                        &self.smtc,
                         art_key.as_deref(),
-                        self.current_lyrics.as_ref(),
                         &lyr_key,
-                        self.lyrics_loading,
-                        self.playback_loading,
-                        self.spinner_phase,
-                        self.latest_viz_snap.bass_energy,
-                        self.shuffle_on,
-                        self.repeat_on,
-                        self.mouse_pos,
-                        self.mouse_down,
-                        self.is_window_maximized,
-                        self.settings.reduce_motion,
-                        self.settings.reduce_transparency,
                         glass_off,
-                        self.settings.lyrics_latin_by_word,
-                        self.settings.lyrics_non_emphasis_effect,
-                        self.settings.lyrics_auto_emphasis,
-                        self.settings.lyrics_tagged_emphasis_fx,
-                        self.settings.lyrics_auto_emphasis_fx,
-                        self.settings.lyrics_frontier_wave,
-                        self.settings.lyrics_end_hold_glow,
                         1.0,
                         lyrics_motion_frame.as_ref(),
                     );
@@ -2413,32 +2384,12 @@ impl AppUi {
                     );
                 } else {
                     let lyr_rect = RectF::new(0.0, slide_y, win_w, win_h);
-                    self.lyrics_view.draw(
+                    self.draw_lyrics_overlay_surface(
                         r,
                         lyr_rect,
-                        &self.smtc,
                         art_key.as_deref(),
-                        self.current_lyrics.as_ref(),
                         &lyr_key,
-                        self.lyrics_loading,
-                        self.playback_loading,
-                        self.spinner_phase,
-                        self.latest_viz_snap.bass_energy,
-                        self.shuffle_on,
-                        self.repeat_on,
-                        self.mouse_pos,
-                        self.mouse_down,
-                        self.is_window_maximized,
-                        self.settings.reduce_motion,
-                        self.settings.reduce_transparency,
                         glass_off,
-                        self.settings.lyrics_latin_by_word,
-                        self.settings.lyrics_non_emphasis_effect,
-                        self.settings.lyrics_auto_emphasis,
-                        self.settings.lyrics_tagged_emphasis_fx,
-                        self.settings.lyrics_auto_emphasis_fx,
-                        self.settings.lyrics_frontier_wave,
-                        self.settings.lyrics_end_hold_glow,
                         ease_alpha,
                         lyrics_motion_frame.as_ref(),
                     );
@@ -2668,5 +2619,351 @@ impl AppUi {
             ab.palette_transitioning = false;
         }
         self.album_bg_expand = Some(ab);
+    }
+
+    pub(in crate::app_ui) fn effective_lyrics_view_engine(
+        &self,
+    ) -> crate::plugins::lyrics_canvas::LyricsViewEngine {
+        let safe_mode = self
+            .plugins_ui
+            .effective_safe_mode()
+            .bypass_third_party_plugins;
+        self.settings.lyrics_view_engine.effective_engine(safe_mode)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_lyrics_overlay_surface(
+        &mut self,
+        r: &mut D2DRenderer,
+        rect: RectF,
+        art_key: Option<&str>,
+        lyr_key: &str,
+        glass_off: bool,
+        sheet_alpha: f32,
+        motion_frame: Option<&motion_art::MotionFrameSnapshot>,
+    ) {
+        use crate::plugins::lyrics_canvas::{
+            on_render_webview_stage, CanvasStageInput, LyricsViewEngine, WebViewStageOutcome,
+            WebViewStageRenderContext,
+        };
+        let sm_policy = self.plugins_ui.effective_safe_mode();
+        let safe_mode = sm_policy.bypass_custom_lyrics_pages || sm_policy.bypass_third_party_plugins;
+        match self.effective_lyrics_view_engine() {
+            LyricsViewEngine::Builtin => {
+                if self.lyrics_webview_host.is_mounted() {
+                    self.lyrics_webview_host.unmount();
+                }
+            }
+            LyricsViewEngine::Canvas { plugin_id } => {
+                if self.lyrics_webview_host.is_mounted() {
+                    self.lyrics_webview_host.unmount();
+                }
+                let synced_pos =
+                    self.lyrics_view
+                        .prepare_custom_stage_frame(&self.smtc, lyr_key, rect);
+                let has_cover = art_key.is_some_and(|k| r.has_artwork(k, true) || r.has_artwork(k, false));
+                let input = CanvasStageInput {
+                    width: rect.w,
+                    height: rect.h,
+                    dt_sec: self.frame_dt,
+                    pos_sec: synced_pos,
+                    duration_sec: self.smtc.duration_sec,
+                    is_playing: self.smtc.status == "Playing",
+                    title: &self.smtc.title,
+                    artist: &self.smtc.artist,
+                    album: &self.smtc.album,
+                    has_cover,
+                    lyrics: self.current_lyrics.as_ref(),
+                    lyrics_loading: self.lyrics_loading,
+                    show_translation: self.lyrics_view.effective_show_translation(),
+                    palette: &self.lyrics_view.smooth_palette,
+                    accent: Theme::accent(),
+                    viz: &self.latest_viz_snap,
+                    reduce_motion: self.settings.reduce_motion,
+                };
+                if self
+                    .lyrics_canvas_host
+                    .step_plugin(&plugin_id, &self.plugins_ui.plugins, safe_mode, &input)
+                    .is_ok()
+                {
+                    // Render Plan A 2D canvas BEFORE top/bottom chrome so Liquid Glass refracts it.
+                    self.lyrics_canvas_host.render_front(
+                        r,
+                        rect,
+                        art_key,
+                        &self.latest_viz_snap,
+                        self.frame_dt,
+                        self.settings.reduce_motion,
+                        safe_mode,
+                    );
+                    self.lyrics_view.draw_custom_stage_chrome(
+                        r,
+                        rect,
+                        &self.smtc,
+                        art_key,
+                        self.playback_loading,
+                        self.spinner_phase,
+                        self.shuffle_on,
+                        self.repeat_on,
+                        self.mouse_pos,
+                        self.mouse_down,
+                        self.is_window_maximized,
+                        self.settings.reduce_motion,
+                        glass_off,
+                        sheet_alpha,
+                    );
+                    return;
+                }
+            }
+            LyricsViewEngine::WebView { plugin_id } => {
+                use crate::plugins::lyrics_webview::{
+                    WebViewBounds, WebViewClockState, WebViewLyricsCommand, WebViewMountState,
+                    WebViewPluginSpec, WebViewThemeState, WebViewTrackState,
+                    SHOWCASE_WEBVIEW_PLUGIN_ID,
+                };
+                if !self.show_lyrics_overlay {
+                    if self.lyrics_webview_host.is_mounted() {
+                        self.lyrics_webview_host.unmount();
+                    }
+                } else {
+                    let synced_pos =
+                        self.lyrics_view
+                            .prepare_custom_stage_frame(&self.smtc, lyr_key, rect);
+                    let spec = if plugin_id == SHOWCASE_WEBVIEW_PLUGIN_ID {
+                        Some(WebViewPluginSpec::BuiltinShowcase)
+                    } else {
+                        self.plugins_ui
+                            .plugins
+                            .iter()
+                            .find(|p| p.id == plugin_id)
+                            .map(|p| WebViewPluginSpec::Directory {
+                                plugin_id: p.id.clone(),
+                                root_dir: p.dir.clone(),
+                                entry: p
+                                    .manifest
+                                    .as_ref()
+                                    .and_then(|m| m.entry.clone())
+                                    .unwrap_or_else(|| "index.html".to_string()),
+                            })
+                    };
+                    if let Some(spec) = spec {
+                        let scale = r.dpi_scale.max(1.0);
+                        let top_inset = 58.0f32;
+                        let bar = crate::lyrics_view::custom_bottom_bar_rect(rect);
+                        let stage_top = (rect.y + top_inset).min(rect.bottom());
+                        let stage_bottom = (bar.y - 8.0).max(stage_top);
+                        let bounds = WebViewBounds::new(
+                            (rect.x * scale).round() as i32,
+                            (stage_top * scale).round() as i32,
+                            (rect.w * scale).round().max(0.0) as i32,
+                            ((stage_bottom - stage_top) * scale).round().max(0.0) as i32,
+                        );
+                        let mount_state = self.lyrics_webview_host.mount(
+                            self.wake_hwnd as isize,
+                            bounds,
+                            spec,
+                            safe_mode,
+                        );
+                        match mount_state {
+                            WebViewMountState::Mounting { .. }
+                            | WebViewMountState::Mounted { .. } => {
+                                let occluded = self.context_menu.is_some()
+                                    || self.comments_modal.open
+                                    || self.show_queue_popover
+                                    || self.show_more_popover
+                                    || self.show_output_device_popover
+                                    || sheet_alpha < 0.95
+                                    || bounds.width <= 0
+                                    || bounds.height <= 0;
+                                self.lyrics_webview_host.set_visible(!occluded);
+
+                                let track_key = format!(
+                                    "{}|{}|{}|{}",
+                                    self.smtc.title,
+                                    self.smtc.artist,
+                                    self.smtc.album,
+                                    self.smtc.duration_sec.to_bits()
+                                );
+                                if self.webview_last_track_key != track_key {
+                                    self.webview_last_track_key = track_key;
+                                    self.lyrics_webview_host.push_track(WebViewTrackState {
+                                        title: self.smtc.title.clone(),
+                                        artist: self.smtc.artist.clone(),
+                                        album: self.smtc.album.clone(),
+                                        duration_ms: (self.smtc.duration_sec.max(0.0)) * 1000.0,
+                                        cover_url: String::new(),
+                                    });
+                                }
+                                let lyr_fp = format!(
+                                    "{}:{}",
+                                    lyr_key,
+                                    self.current_lyrics.as_ref().map_or(0, |l| l.lines.len())
+                                );
+                                if self.webview_last_lyrics_key != lyr_fp {
+                                    self.webview_last_lyrics_key = lyr_fp;
+                                    if let Some(ref parsed) = self.current_lyrics {
+                                        self.lyrics_webview_host.push_lyrics(parsed);
+                                    }
+                                }
+                                let theme_st = WebViewThemeState::from_current_theme();
+                                let mut th = std::collections::hash_map::DefaultHasher::new();
+                                std::hash::Hash::hash(&theme_st, &mut th);
+                                let theme_fp = std::hash::Hasher::finish(&th);
+                                if self.webview_last_theme_fp != theme_fp {
+                                    self.webview_last_theme_fp = theme_fp;
+                                    self.lyrics_webview_host.push_theme(theme_st);
+                                }
+                                let now = Instant::now();
+                                let is_playing = self.smtc.status == "Playing";
+                                if self
+                                    .webview_last_clock_push
+                                    .is_none_or(|t| {
+                                        now.duration_since(t)
+                                            >= std::time::Duration::from_millis(120)
+                                    })
+                                {
+                                    self.webview_last_clock_push = Some(now);
+                                    self.lyrics_webview_host.push_clock(WebViewClockState {
+                                        anchor_pos_ms: synced_pos.max(0.0) * 1000.0,
+                                        playing: is_playing,
+                                        paused: !is_playing,
+                                        acoustic_latency_ms: 0.0,
+                                        duration_ms: self.smtc.duration_sec.max(0.0) * 1000.0,
+                                        playback_rate: 1.0,
+                                        ..WebViewClockState::default()
+                                    });
+                                }
+                                if self
+                                    .webview_last_audio_push
+                                    .is_none_or(|t| {
+                                        now.duration_since(t)
+                                            >= std::time::Duration::from_millis(16)
+                                    })
+                                {
+                                    self.webview_last_audio_push = Some(now);
+                                    let viz_frame = audio_viz::get_latest_viz_frame();
+                                    let _ = self.lyrics_webview_host.push_viz_frame(
+                                        &viz_frame,
+                                        is_playing,
+                                        synced_pos.max(0.0) * 1000.0,
+                                        self.smtc.duration_sec.max(0.0) * 1000.0,
+                                        self.latest_viz_snap.estimated_bpm,
+                                        self.latest_viz_snap.beat_phase,
+                                        self.latest_viz_snap.chorus_intensity,
+                                    );
+                                }
+                                for cmd in self.lyrics_webview_host.drain_commands() {
+                                    match cmd {
+                                        WebViewLyricsCommand::Play => {
+                                            if !is_playing {
+                                                self.handle_lyrics_action(
+                                                    LyricsHitAction::TogglePlayPause,
+                                                );
+                                            }
+                                        }
+                                        WebViewLyricsCommand::Pause => {
+                                            if is_playing {
+                                                self.handle_lyrics_action(
+                                                    LyricsHitAction::TogglePlayPause,
+                                                );
+                                            }
+                                        }
+                                        WebViewLyricsCommand::TogglePlay => {
+                                            self.handle_lyrics_action(
+                                                LyricsHitAction::TogglePlayPause,
+                                            );
+                                        }
+                                        WebViewLyricsCommand::Next => {
+                                            self.handle_lyrics_action(LyricsHitAction::NextTrack);
+                                        }
+                                        WebViewLyricsCommand::Prev => {
+                                            self.handle_lyrics_action(LyricsHitAction::PrevTrack);
+                                        }
+                                        WebViewLyricsCommand::SeekMs(ms) => {
+                                            if ms.is_finite() && ms >= 0.0 {
+                                                self.handle_lyrics_action(
+                                                    LyricsHitAction::SeekToSec(ms / 1000.0),
+                                                );
+                                            }
+                                        }
+                                    }
+                                }
+                                let ctx = WebViewStageRenderContext {
+                                    rect,
+                                    plugin_id: &plugin_id,
+                                    title: &self.smtc.title,
+                                    artist: &self.smtc.artist,
+                                    is_playing,
+                                    position_sec: synced_pos,
+                                    duration_sec: self.smtc.duration_sec,
+                                    glass_off,
+                                };
+                                let _ = on_render_webview_stage(r, &ctx);
+                                self.lyrics_view.draw_custom_stage_chrome(
+                                    r,
+                                    rect,
+                                    &self.smtc,
+                                    art_key,
+                                    self.playback_loading,
+                                    self.spinner_phase,
+                                    self.shuffle_on,
+                                    self.repeat_on,
+                                    self.mouse_pos,
+                                    self.mouse_down,
+                                    self.is_window_maximized,
+                                    self.settings.reduce_motion,
+                                    glass_off,
+                                    sheet_alpha,
+                                );
+                                return;
+                            }
+                            WebViewMountState::FallbackNative { reason } => {
+                                if self.wake_hwnd != 0
+                                    && self.webview_fallback_notified.as_deref()
+                                        != Some(plugin_id.as_str())
+                                {
+                                    self.webview_fallback_notified = Some(plugin_id.clone());
+                                    self.set_banner(reason, false);
+                                }
+                            }
+                            WebViewMountState::BypassedSafeMode | WebViewMountState::Unmounted => {}
+                        }
+                    } else if self.lyrics_webview_host.is_mounted() {
+                        self.lyrics_webview_host.unmount();
+                    }
+                }
+                let _ = (WebViewStageOutcome::FallbackToBuiltin, on_render_webview_stage);
+            }
+        }
+
+        self.lyrics_view.draw(
+            r,
+            rect,
+            &self.smtc,
+            art_key,
+            self.current_lyrics.as_ref(),
+            lyr_key,
+            self.lyrics_loading,
+            self.playback_loading,
+            self.spinner_phase,
+            self.latest_viz_snap.bass_energy,
+            self.shuffle_on,
+            self.repeat_on,
+            self.mouse_pos,
+            self.mouse_down,
+            self.is_window_maximized,
+            self.settings.reduce_motion,
+            self.settings.reduce_transparency,
+            glass_off,
+            self.settings.lyrics_latin_by_word,
+            self.settings.lyrics_non_emphasis_effect,
+            self.settings.lyrics_auto_emphasis,
+            self.settings.lyrics_tagged_emphasis_fx,
+            self.settings.lyrics_auto_emphasis_fx,
+            self.settings.lyrics_frontier_wave,
+            self.settings.lyrics_end_hold_glow,
+            sheet_alpha,
+            motion_frame,
+        );
     }
 }

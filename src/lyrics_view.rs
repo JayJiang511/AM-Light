@@ -481,6 +481,17 @@ pub(crate) fn lyrics_br_pill_rect(win_rect: RectF) -> RectF {
     )
 }
 
+/// Computes the exact bounding rectangle of the floating bottom Liquid Glass control bar used
+/// above custom (`lyrics_canvas` / `lyrics_webview`) lyrics stages.
+#[inline]
+pub fn custom_bottom_bar_rect(win_rect: RectF) -> RectF {
+    let pill_w = (win_rect.w - 48.0).clamp(420.0, Theme::MINI_PLAYER_MAX_WIDTH);
+    let pill_h = Theme::MINI_PLAYER_HEIGHT;
+    let pill_x = win_rect.center_x() - pill_w * 0.5;
+    let pill_y = win_rect.bottom() - pill_h - Theme::MINI_PLAYER_BOTTOM_MARGIN;
+    RectF::new(pill_x, pill_y, pill_w, pill_h)
+}
+
 /// Complete resolved geometry for the Lyrics View left/centered stage (cover, title/artist/more,
 /// scrubber, timestamps, 5-button transport row, and volume slider).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -847,6 +858,7 @@ pub enum LyricsHitAction {
     ToggleLyricsQueue,
     JumpLyricsQueueIndex(usize),
     OpenComments,
+    Swallow,
 }
 
 /// Minimum edge fade required before a lyric line becomes hoverable or clickable.
@@ -3765,6 +3777,467 @@ impl LyricsViewState {
 
         // Push top-bar control hit zones LAST so they ALWAYS beat lyric rows in reverse hit-test order!
         self.hit_zones.extend(top_bar_hit_zones);
+    }
+
+    /// Resets per-frame hit zones and synchronizes track metadata / calibrated playhead before a
+    /// custom (`lyrics_canvas` / `lyrics_webview`) stage renders onto the main swapchain.
+    pub fn prepare_custom_stage_frame(
+        &mut self,
+        smtc: &SmtcState,
+        lyrics_key: &str,
+        win_rect: RectF,
+    ) -> f64 {
+        self.hit_zones.clear();
+        self.progress_bar_rect = RectF::default();
+        self.volume_bar_rect = RectF::default();
+        self.lyrics_column_rect = RectF::default();
+        self.queue_column_rect = RectF::default();
+        self.last_draw_win_size = (win_rect.w.round() as i32, win_rect.h.round() as i32);
+        let title_trim = smtc.title.trim();
+        let artist_trim = smtc.artist.trim();
+        if !title_trim.is_empty() {
+            self.sync_track_meta(title_trim, artist_trim);
+        }
+        if !lyrics_key.is_empty() && self.last_track_key.is_empty() {
+            self.last_track_key = lyrics_key.to_string();
+        }
+        let effective_raw = self.end_latched_playhead.unwrap_or(smtc.position_sec);
+        let synced = self.calibrated_playhead(effective_raw);
+        self.synced_playhead_sec = synced;
+        synced
+    }
+
+    /// Captures the live Liquid Glass backdrop snapshot (AFTER the custom canvas/WebView stage has
+    /// rendered on the main swapchain) and draws the top window-control chrome plus the floating
+    /// bottom Liquid Glass transport control bar so it genuinely refracts the stage behind it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_custom_stage_chrome(
+        &mut self,
+        r: &mut D2DRenderer,
+        win_rect: RectF,
+        smtc: &SmtcState,
+        artwork_key: Option<&str>,
+        playback_loading: bool,
+        spinner_phase: f32,
+        shuffle_on: bool,
+        repeat_on: bool,
+        hovered_pt: (f32, f32),
+        mouse_down: bool,
+        is_maximized: bool,
+        reduce_motion: bool,
+        glass_off: bool,
+        sheet_alpha: f32,
+    ) {
+        let sa = sheet_alpha.clamp(0.0, 1.0);
+        let top_y = win_rect.y + Theme::TOP_BAR_Y;
+        let btn_h = Theme::TOP_BAR_H;
+        let btn_r = Theme::TOP_BAR_RADIUS;
+        let [a_tl, a_tr, _a_bl, _a_br] = self.immersive_corner_alphas;
+
+        let close_btn = RectF::new(win_rect.x + 20.0, top_y, btn_h, btn_h);
+        let close_x = win_rect.right() - 18.0 - btn_h;
+        let (max_x, min_x, fs_btn) = if self.is_fullscreen {
+            let min_x = close_x - 8.0 - btn_h;
+            let exit_lbl = crate::i18n::translate_ui_text("退出全屏");
+            let txt_w = r.measure_single_line_text_width(exit_lbl.as_ref(), 12.2, 600);
+            let fs_pill_w = (txt_w + 16.0 + 6.0 + 26.0).clamp(96.0, 214.0);
+            let fs_btn = RectF::new(min_x - 14.0 - fs_pill_w, top_y, fs_pill_w, btn_h);
+            (min_x, min_x, fs_btn)
+        } else {
+            let max_x = close_x - 8.0 - btn_h;
+            let min_x = max_x - 8.0 - btn_h;
+            let fs_btn = RectF::new(min_x - 14.0 - btn_h, top_y, btn_h, btn_h);
+            (max_x, min_x, fs_btn)
+        };
+        let bar = custom_bottom_bar_rect(win_rect);
+
+        let use_glass_batch = !glass_off && !r.is_in_lyrics_transition_sheet();
+        if use_glass_batch {
+            let mut top_spans = [(0.0f32, 0.0f32); 2];
+            let mut top_span_cnt = 0u8;
+            if a_tl > 0.02 {
+                top_spans[top_span_cnt as usize] = (close_btn.x - 8.0, close_btn.right() + 8.0);
+                top_span_cnt += 1;
+            }
+            if a_tr > 0.02 {
+                top_spans[top_span_cnt as usize] = (fs_btn.x - 8.0, close_x + btn_h + 8.0);
+                top_span_cnt += 1;
+            }
+            let bot_span = Some((bar.x - 12.0, bar.right() + 12.0));
+            let top_strip_dip = if top_span_cnt > 0 {
+                (top_y + btn_h + 12.0).max(60.0)
+            } else {
+                0.0
+            };
+            let bot_strip_dip = (r.logical_height() - bar.y + 18.0).max(bar.h + 34.0);
+            r.set_glass_snapshot_x_rois(top_spans, top_span_cnt, bot_span);
+            r.begin_glass_backdrop_snapshot_strips_ex(
+                false,
+                top_strip_dip,
+                bot_strip_dip,
+                None,
+                BACKDROP_DIRTY_ALL,
+            );
+            self.last_glass_bg_sig.valid = false;
+        }
+
+        // Top-bar floating glass buttons
+        let prev_glass_sh_scale = r.glass_shadow_scale();
+        r.set_glass_shadow_scale(0.26);
+        let mut top_hits: Vec<LyricsHitZone> = Vec::with_capacity(6);
+        if a_tl > 0.02 {
+            let pushed = a_tl < 0.995 && r.push_opacity_layer(close_btn.inset(-12.0, -12.0), a_tl);
+            let hov = close_btn.contains(hovered_pt.0, hovered_pt.1);
+            r.draw_liquid_glass_floating_button(
+                close_btn,
+                btn_r,
+                GlassBtnVariant::Regular,
+                hov,
+                mouse_down,
+                hovered_pt,
+                glass_off,
+            );
+            r.draw_icon(SfIcon::ChevronDown, close_btn.inset(9.0, 9.0), Theme::TEXT_PRIMARY);
+            if pushed {
+                r.pop_layer();
+            }
+            if a_tl > 0.20 {
+                top_hits.push(LyricsHitZone {
+                    rect: close_btn,
+                    action: LyricsHitAction::CloseLyrics,
+                    line_idx: None,
+                });
+            }
+        }
+        if a_tr > 0.02 {
+            let tr_bounds = RectF::new(
+                fs_btn.x - 12.0,
+                top_y - 10.0,
+                (close_x + btn_h - fs_btn.x) + 24.0,
+                btn_h + 20.0,
+            );
+            let pushed = a_tr < 0.995 && r.push_opacity_layer(tr_bounds, a_tr);
+            let fs_hov = fs_btn.contains(hovered_pt.0, hovered_pt.1);
+            r.draw_liquid_glass_floating_button(
+                fs_btn,
+                btn_r,
+                GlassBtnVariant::Regular,
+                fs_hov,
+                mouse_down,
+                hovered_pt,
+                glass_off,
+            );
+            let fs_fg = if fs_hov {
+                Theme::TEXT_PRIMARY
+            } else {
+                Color::rgba(255, 255, 255, 0.90)
+            };
+            if self.is_fullscreen {
+                let ic_r = RectF::new(fs_btn.x + 12.0, fs_btn.center_y() - 8.0, 16.0, 16.0);
+                r.draw_icon(SfIcon::FullscreenExit, ic_r, fs_fg);
+                r.draw_text(
+                    "退出全屏",
+                    RectF::new(
+                        ic_r.right() + 6.0,
+                        fs_btn.y,
+                        (fs_btn.right() - ic_r.right() - 10.0).max(20.0),
+                        fs_btn.h,
+                    ),
+                    12.2,
+                    600,
+                    fs_fg,
+                    TextAlign::Left,
+                    true,
+                    false,
+                );
+            } else {
+                r.draw_icon(SfIcon::FullscreenEnter, fs_btn.inset(9.5, 9.5), fs_fg);
+            }
+            if a_tr > 0.20 {
+                top_hits.push(LyricsHitZone {
+                    rect: fs_btn,
+                    action: LyricsHitAction::ToggleFullscreen,
+                    line_idx: None,
+                });
+            }
+            let win_btns: [(f32, SfIcon, LyricsHitAction, bool); 3] = [
+                (min_x, SfIcon::WinMinimize, LyricsHitAction::WinMinimize, false),
+                (
+                    max_x,
+                    if is_maximized {
+                        SfIcon::WinRestore
+                    } else {
+                        SfIcon::WinMaximize
+                    },
+                    LyricsHitAction::WinToggleMaximize,
+                    false,
+                ),
+                (close_x, SfIcon::WinClose, LyricsHitAction::WinClose, true),
+            ];
+            for (idx, (wx, wic, wact, is_cls)) in win_btns.into_iter().enumerate() {
+                if self.is_fullscreen && idx == 1 {
+                    continue;
+                }
+                let wb = RectF::new(wx, top_y, btn_h, btn_h);
+                let whov = wb.contains(hovered_pt.0, hovered_pt.1);
+                r.draw_liquid_glass_floating_button(
+                    wb,
+                    btn_r,
+                    if is_cls && whov {
+                        GlassBtnVariant::Tinted(Theme::accent())
+                    } else {
+                        GlassBtnVariant::Regular
+                    },
+                    whov,
+                    mouse_down,
+                    hovered_pt,
+                    glass_off,
+                );
+                r.draw_icon(wic, wb.inset(9.5, 9.5), Theme::TEXT_PRIMARY);
+                if a_tr > 0.20 {
+                    top_hits.push(LyricsHitZone {
+                        rect: wb,
+                        action: wact,
+                        line_idx: None,
+                    });
+                }
+            }
+            if pushed {
+                r.pop_layer();
+            }
+        }
+        r.set_glass_shadow_scale(prev_glass_sh_scale);
+
+        // Floating Bottom Liquid Glass Control Bar (drawn over the stage so refraction samples it!)
+        let bar_r = bar.h * 0.5;
+        r.draw_liquid_glass_ex(
+            bar,
+            bar_r,
+            15.0,
+            Color::rgba(20, 22, 30, 0.24),
+            Theme::GLASS_RIM_LIGHT,
+            sa,
+            0.36,
+            0.0,
+            glass_off,
+        );
+        let bar_hov = bar.contains(hovered_pt.0, hovered_pt.1);
+        r.draw_surface_hover_border_highlight(bar, bar_r, bar_hov, false, hovered_pt);
+
+        // Swallow clicks on empty glass area so they never pass through to underlying canvas rows.
+        self.hit_zones.push(LyricsHitZone {
+            rect: bar,
+            action: LyricsHitAction::Swallow,
+            line_idx: None,
+        });
+
+        let cy = bar.center_y();
+        let is_playing = smtc.status == "Playing";
+        let rep_active = self.repeat_mode.is_active() || repeat_on;
+
+        // Left transport cluster: Shuffle / Prev / Play-Pause / Next / Repeat
+        let mut cx = bar.x + 26.0;
+        let transport: [(f32, f32, SfIcon, bool, bool, LyricsHitAction); 5] = [
+            (
+                28.0,
+                34.0,
+                SfIcon::Shuffle,
+                shuffle_on,
+                false,
+                LyricsHitAction::ToggleShuffle,
+            ),
+            (32.0, 38.0, SfIcon::Prev, false, false, LyricsHitAction::PrevTrack),
+            (
+                38.0,
+                38.0,
+                if is_playing { SfIcon::Pause } else { SfIcon::Play },
+                false,
+                true,
+                LyricsHitAction::TogglePlayPause,
+            ),
+            (32.0, 34.0, SfIcon::Next, false, false, LyricsHitAction::NextTrack),
+            (
+                28.0,
+                22.0,
+                if self.repeat_mode.is_one() {
+                    SfIcon::RepeatOne
+                } else {
+                    SfIcon::Repeat
+                },
+                rep_active,
+                false,
+                LyricsHitAction::ToggleRepeat,
+            ),
+        ];
+        for (btn_sz, step_x, icon, is_active, is_play, act) in transport {
+            let br = RectF::new(cx - btn_sz * 0.5, cy - btn_sz * 0.5, btn_sz, btn_sz);
+            let hov = br.contains(hovered_pt.0, hovered_pt.1);
+            if hov {
+                let fa = if mouse_down { 0.22 } else { 0.14 };
+                r.fill_circle(br.center_x(), br.center_y(), btn_sz * 0.5, Color::rgba(255, 255, 255, fa));
+            }
+            if is_play && playback_loading {
+                r.draw_loading_spinner(cx, cy, 11.0, spinner_phase, Theme::TEXT_PRIMARY);
+            } else {
+                let ic_col = if is_play || is_active || hov {
+                    Color::rgba(255, 255, 255, 0.96)
+                } else {
+                    Color::rgba(255, 255, 255, 0.72)
+                };
+                let inset = if is_play { 7.5 } else if btn_sz >= 32.0 { 7.0 } else { 5.8 };
+                r.draw_icon(icon, br.inset(inset, inset), ic_col);
+                if is_active {
+                    r.fill_circle(br.center_x(), br.bottom() + 2.0, 1.8, Color::rgba(255, 255, 255, 0.94));
+                }
+            }
+            self.hit_zones.push(LyricsHitZone {
+                rect: br,
+                action: act,
+                line_idx: None,
+            });
+            cx += step_x;
+        }
+
+        // Right utility cluster: Translate / Comments / More (`•••`)
+        let util_sz = 30.0f32;
+        let util_gap = 6.0f32;
+        let dots_r = RectF::new(bar.right() - 16.0 - util_sz, cy - util_sz * 0.5, util_sz, util_sz);
+        let cmt_r = RectF::new(dots_r.x - util_gap - util_sz, cy - util_sz * 0.5, util_sz, util_sz);
+        let tr_r = RectF::new(cmt_r.x - util_gap - util_sz, cy - util_sz * 0.5, util_sz, util_sz);
+        self.last_draw_dots_btn_rect = dots_r;
+
+        for (ur, icon, active, act) in [
+            (
+                tr_r,
+                SfIcon::Translate,
+                self.effective_show_translation(),
+                LyricsHitAction::ToggleTranslation,
+            ),
+            (cmt_r, SfIcon::Comment, false, LyricsHitAction::OpenComments),
+            (dots_r, SfIcon::MoreDots, false, LyricsHitAction::OpenMoreMenu(dots_r)),
+        ] {
+            let hov = ur.contains(hovered_pt.0, hovered_pt.1);
+            if active || hov {
+                let fa = if active {
+                    if hov { 0.28 } else { 0.22 }
+                } else if mouse_down {
+                    0.22
+                } else {
+                    0.14
+                };
+                r.fill_circle(ur.center_x(), ur.center_y(), util_sz * 0.5, Color::rgba(255, 255, 255, fa));
+                if active {
+                    r.stroke_circle(
+                        ur.center_x(),
+                        ur.center_y(),
+                        util_sz * 0.5,
+                        Color::rgba(255, 255, 255, 0.26),
+                        0.9,
+                    );
+                }
+            }
+            let ic_col = if active || hov {
+                Color::rgba(255, 255, 255, 0.96)
+            } else {
+                Color::rgba(255, 255, 255, 0.68)
+            };
+            r.draw_icon(icon, ur.inset(6.8, 6.8), ic_col);
+            self.hit_zones.push(LyricsHitZone {
+                rect: ur,
+                action: act,
+                line_idx: None,
+            });
+        }
+
+        // Center cover thumbnail, track title/artist, and scrubbable hairline progress bar
+        let art_r = RectF::new(cx, cy - 20.0, 40.0, 40.0);
+        let meta_x = art_r.right() + 12.0;
+        let meta_w = (tr_r.x - 18.0 - meta_x).max(60.0);
+        let drew_cov = artwork_key
+            .map(|k| {
+                r.draw_rounded_artwork(k, false, art_r, 8.0, sa)
+                    || r.draw_rounded_artwork(k, true, art_r, 8.0, sa)
+            })
+            .unwrap_or(false);
+        if !drew_cov {
+            r.fill_rounded_rect(art_r, 8.0, Color::rgba(255, 255, 255, 0.12));
+            r.draw_icon(SfIcon::MusicNote, art_r.inset(10.0, 10.0), Color::rgba(255, 255, 255, 0.50));
+        }
+        r.stroke_rounded_rect(art_r, 8.0, Color::rgba(255, 255, 255, 0.16), 0.8);
+
+        let title_owned;
+        let title_str: &str = if smtc.title.trim().is_empty() {
+            title_owned = crate::i18n::translate_ui_text("未在播放").into_owned();
+            &title_owned
+        } else {
+            smtc.title.as_str()
+        };
+        let artist_str = if smtc.artist.trim().is_empty() {
+            "选择曲目开始聆听"
+        } else {
+            smtc.artist.as_str()
+        };
+        let dur = smtc.duration_sec.max(0.0);
+        let pos = smtc.position_sec.clamp(0.0, dur.max(0.01));
+        let (elapsed_s, rem_s, _) = compute_conserved_progress_secs(pos, dur);
+        let time_str = format!("{} / -{}", format_mmss_secs(elapsed_s), format_mmss_secs(rem_s));
+        let time_w = 80.0f32.min(meta_w * 0.42);
+
+        r.draw_text(
+            title_str,
+            RectF::new(meta_x, bar.y + 11.0, (meta_w - 4.0).max(40.0), 19.0),
+            13.2,
+            600,
+            Color::rgba(255, 255, 255, 0.96),
+            TextAlign::Left,
+            true,
+            false,
+        );
+        r.draw_text(
+            artist_str,
+            RectF::new(meta_x, bar.y + 29.0, (meta_w - time_w - 6.0).max(32.0), 16.0),
+            11.4,
+            400,
+            Color::rgba(255, 255, 255, 0.66),
+            TextAlign::Left,
+            true,
+            false,
+        );
+        if dur > 0.5 && meta_w >= 140.0 {
+            r.draw_mono_text_volatile(
+                &time_str,
+                RectF::new(meta_x + meta_w - time_w, bar.y + 29.0, time_w, 16.0),
+                10.4,
+                500,
+                Color::rgba(255, 255, 255, 0.56),
+                TextAlign::Right,
+                true,
+            );
+        }
+
+        let pb = RectF::new(meta_x, bar.bottom() - 8.5, meta_w, 3.0);
+        self.progress_bar_rect = pb;
+        r.fill_rounded_rect(pb, 1.5, PROGRESS_TRACK_BG_COLOR);
+        if playback_loading {
+            let (seg_r, seg_a) = eval_loading_progress_segment(pb, spinner_phase, reduce_motion);
+            if seg_r.w > 0.0 && seg_a > 0.001 {
+                r.fill_rounded_rect(seg_r, 1.5, Color::rgba(255, 255, 255, seg_a));
+            }
+        } else if dur > 0.5 {
+            let frac = (pos / dur).clamp(0.0, 1.0) as f32;
+            draw_smooth_progress_fill(r, pb, frac, Color::rgba(255, 255, 255, 0.90));
+            self.hit_zones.push(LyricsHitZone {
+                rect: RectF::new(pb.x, bar.bottom() - 15.0, pb.w, 15.0),
+                action: LyricsHitAction::ScrubProgressBar(pb),
+                line_idx: None,
+            });
+        }
+
+        if use_glass_batch {
+            r.end_glass_backdrop_snapshot();
+        }
+        self.bottom_pill_hotzone = RectF::default();
+        self.hit_zones.extend(top_hits);
     }
 
     pub fn invalidate_layout_cache(&mut self) {

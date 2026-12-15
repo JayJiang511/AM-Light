@@ -5012,6 +5012,51 @@ impl AppUi {
                     Err(e) => self.set_banner(format!("加载歌词预设失败：{e}"), true),
                 }
             }
+            UiAction::SetLyricsViewEngine(engine) => {
+                use crate::plugins::lyrics_canvas::{
+                    display_label_for_engine, invalidate_engine_list_cache,
+                    list_available_engines_from_snapshot, LyricsViewEngine,
+                };
+                let changed = self.settings.lyrics_view_engine != engine;
+                if matches!(engine, LyricsViewEngine::Builtin | LyricsViewEngine::WebView { .. }) {
+                    self.lyrics_canvas_host.unload_active();
+                    self.lyrics_canvas_host.release_gpu_resources();
+                } else if changed {
+                    self.lyrics_canvas_host.reset_scroll();
+                }
+                if !matches!(engine, LyricsViewEngine::WebView { .. }) || changed {
+                    self.lyrics_webview_host.unmount();
+                    self.webview_fallback_notified = None;
+                    self.webview_last_track_key.clear();
+                    self.webview_last_lyrics_key.clear();
+                    self.webview_last_theme_fp = 0;
+                    self.webview_last_clock_push = None;
+                    self.webview_last_audio_push = None;
+                }
+                self.settings.lyrics_view_engine = engine.clone();
+                invalidate_engine_list_cache();
+                self.plugins_ui.bump_rev();
+                self.backdrop_fp.valid = false;
+                self.lyrics_view.invalidate_layout_cache();
+                self.context_menu = None;
+                if self.wake_hwnd != 0 {
+                    self.save_settings();
+                }
+                let safe_mode = self
+                    .plugins_ui
+                    .effective_safe_mode()
+                    .bypass_third_party_plugins;
+                if safe_mode && !engine.is_builtin() {
+                    self.set_banner(
+                        "安全模式已启用：歌词视图引擎设置已保存，当前临时使用内置原生".to_string(),
+                        false,
+                    );
+                } else {
+                    let opts = list_available_engines_from_snapshot(&self.plugins_ui.plugins, false);
+                    let lbl = display_label_for_engine(&engine, &opts);
+                    self.set_banner(format!("歌词视图引擎已切换为：{lbl}"), false);
+                }
+            }
             UiAction::ToggleSettingsDisclosure(section) => {
                 self.settings_nav.toggle_disclosure(section);
                 self.backdrop_fp.valid = false;

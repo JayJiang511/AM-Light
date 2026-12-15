@@ -843,6 +843,8 @@ pub struct AppSettings {
     #[serde(default)]
     pub lyrics_font_style: d2d_renderer::LyricsFontStyle,
     #[serde(default)]
+    pub lyrics_view_engine: crate::plugins::lyrics_canvas::LyricsViewEngine,
+    #[serde(default)]
     pub language: AppLanguage,
     /// Application appearance mode (`Dark` / `Light` / `System`). Defaults to `Dark` for legacy compatibility.
     #[serde(default)]
@@ -1164,6 +1166,7 @@ impl Default for AppSettings {
             lyrics_auto_hide_trad_zh_translation: true,
             lyrics_show_translation: true,
             lyrics_font_style: d2d_renderer::LyricsFontStyle::default(),
+            lyrics_view_engine: crate::plugins::lyrics_canvas::LyricsViewEngine::Builtin,
             language: AppLanguage::Auto,
             theme_mode: AppThemeMode::Dark,
             custom_accent_rgb: None,
