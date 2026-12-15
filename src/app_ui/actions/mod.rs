@@ -194,21 +194,44 @@ impl AppUi {
                 });
             }
             UiAction::CoverFlowSelect(idx) => {
-                let count = self.lib_cards.get("albums").map(|v| v.len()).unwrap_or(0);
-                if count > 0 {
-                    self.cover_flow_target = idx.clamp(0, (count - 1) as i32);
-                    if self.settings.reduce_motion {
-                        self.cover_flow_index = self.cover_flow_target as f32;
+                if self.route == PageRoute::LibPlaylists {
+                    let count = self.playlist_cover_flow_count();
+                    if count > 0 {
+                        self.playlists_cover_flow_target = idx.clamp(0, (count - 1) as i32);
+                        if self.settings.reduce_motion {
+                            self.playlists_cover_flow_index =
+                                self.playlists_cover_flow_target as f32;
+                        }
+                    }
+                } else {
+                    let count = self.lib_cards.get("albums").map(|v| v.len()).unwrap_or(0);
+                    if count > 0 {
+                        self.cover_flow_target = idx.clamp(0, (count - 1) as i32);
+                        if self.settings.reduce_motion {
+                            self.cover_flow_index = self.cover_flow_target as f32;
+                        }
                     }
                 }
             }
             UiAction::ToggleAlbumsCoverFlow => {
-                self.albums_cover_flow = !self.albums_cover_flow;
-                if self.albums_cover_flow {
-                    let count = self.lib_cards.get("albums").map(|v| v.len()).unwrap_or(0);
-                    let max_i = count.saturating_sub(1) as i32;
-                    self.cover_flow_target = self.cover_flow_target.clamp(0, max_i);
-                    self.cover_flow_index = self.cover_flow_target as f32;
+                if self.route == PageRoute::LibPlaylists {
+                    self.playlists_cover_flow = !self.playlists_cover_flow;
+                    if self.playlists_cover_flow {
+                        let count = self.playlist_cover_flow_count();
+                        let max_i = count.saturating_sub(1) as i32;
+                        self.playlists_cover_flow_target =
+                            self.playlists_cover_flow_target.clamp(0, max_i);
+                        self.playlists_cover_flow_index =
+                            self.playlists_cover_flow_target as f32;
+                    }
+                } else {
+                    self.albums_cover_flow = !self.albums_cover_flow;
+                    if self.albums_cover_flow {
+                        let count = self.lib_cards.get("albums").map(|v| v.len()).unwrap_or(0);
+                        let max_i = count.saturating_sub(1) as i32;
+                        self.cover_flow_target = self.cover_flow_target.clamp(0, max_i);
+                        self.cover_flow_index = self.cover_flow_target as f32;
+                    }
                 }
             }
             UiAction::NavigateBack => {

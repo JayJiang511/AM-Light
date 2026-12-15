@@ -4866,22 +4866,15 @@ impl D2DRenderer {
             let lift_a = if self.light_mode { 0.10 } else { 0.048 } * strength;
             self.fill_rounded_rect(r, rad, Color::rgba(255, 255, 255, lift_a));
         }
-        let ir = r.inset(1.0, 1.0);
-        if ir.w > 4.0 && ir.h > 4.0 {
-            let inner_a = if self.light_mode { 0.28 } else { 0.16 } * strength;
-            self.stroke_rounded_rect(
-                ir,
-                (rad - 1.0).max(0.0),
-                Color::rgba(255, 255, 255, inner_a),
-                1.0,
-            );
+        let br = r.inset(0.5, 0.5);
+        if br.w > 2.0 && br.h > 2.0 {
+            let rim_col = if self.light_mode {
+                Color::rgba(30, 41, 59, 0.30 * strength)
+            } else {
+                Color::rgba(255, 255, 255, 0.44 * strength)
+            };
+            self.stroke_rounded_rect(br, (rad - 0.5).max(0.0), rim_col, 1.0);
         }
-        let rim_col = if self.light_mode {
-            Color::rgba(30, 41, 59, 0.30 * strength)
-        } else {
-            Color::rgba(255, 255, 255, 0.44 * strength)
-        };
-        self.stroke_rounded_rect(r, rad, rim_col, 1.25);
     }
 
     /// Directional cursor-tracking hover border gradient highlight for `Solid` controls.

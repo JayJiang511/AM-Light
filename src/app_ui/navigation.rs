@@ -1208,6 +1208,28 @@ impl AppUi {
         if !matches_active_route {
             return;
         }
+        // Preserve already-known track artwork URLs across SWR background revalidations so an
+        // already-displayed track cover never dips to `None` / black while metadata updates.
+        if let Some(ref prev) = self.detail_data {
+            if prev.id == data.id {
+                for tr in &mut data.tracks {
+                    if tr.artwork_url.is_none() {
+                        let eff = tr.effective_adam_id_str();
+                        if let Some(prev_art) = prev
+                            .tracks
+                            .iter()
+                            .find(|pt| {
+                                (!eff.is_empty() && pt.effective_adam_id_str() == eff)
+                                    || pt.id == tr.id
+                            })
+                            .and_then(|pt| pt.artwork_url.clone())
+                        {
+                            tr.artwork_url = Some(prev_art);
+                        }
+                    }
+                }
+            }
+        }
         let same_open_playlist = data.kind.contains("playlist");
         if same_open_playlist && !self.settings.reduce_motion {
             if let Some(ref prev) = self.detail_data {
@@ -1232,6 +1254,10 @@ impl AppUi {
             .map_or(true, |prev| prev.id != data.id || prev.kind != data.kind)
         {
             self.artist_release_tab = 0;
+            self.detail_desc_scroll_y = 0.0;
+            self.detail_desc_scroll_target_y = 0.0;
+            self.detail_desc_scroll_vel_y = 0.0;
+            self.detail_desc_max_scroll_y = 0.0;
         } else {
             self.artist_release_tab = self.artist_release_tab.min(data.release_sections.len());
         }
@@ -1475,6 +1501,10 @@ impl AppUi {
         {
             self.detail_load_fx.reset();
             self.artist_release_tab = 0;
+            self.detail_desc_scroll_y = 0.0;
+            self.detail_desc_scroll_target_y = 0.0;
+            self.detail_desc_scroll_vel_y = 0.0;
+            self.detail_desc_max_scroll_y = 0.0;
             self.detail_creator = None;
             self.detail_extra_tags.clear();
             self.detail_initial_track_index = None;
@@ -2326,6 +2356,17 @@ impl AppUi {
                     self.cover_flow_index = self.cover_flow_target as f32;
                 }
             }
+            // Clicking / double-clicking sidebar `所有播放列表` while on All Playlists toggles Playlists Cover Flow.
+            if record_history && !self.minimal_mode && next == PageRoute::LibPlaylists {
+                self.playlists_cover_flow = !self.playlists_cover_flow;
+                if self.playlists_cover_flow {
+                    let count = self.playlist_cover_flow_count();
+                    let max_i = count.saturating_sub(1) as i32;
+                    self.playlists_cover_flow_target =
+                        self.playlists_cover_flow_target.clamp(0, max_i);
+                    self.playlists_cover_flow_index = self.playlists_cover_flow_target as f32;
+                }
+            }
             return;
         }
         let was_on_detail = matches!(self.route, PageRoute::ContainerDetail { .. });
@@ -2337,6 +2378,10 @@ impl AppUi {
             self.cover_launch_anim = None;
             self.cover_return_anim = None;
             self.artist_release_tab = 0;
+            self.detail_desc_scroll_y = 0.0;
+            self.detail_desc_scroll_target_y = 0.0;
+            self.detail_desc_scroll_vel_y = 0.0;
+            self.detail_desc_max_scroll_y = 0.0;
             if let Some(ref mut ab) = self.album_bg_expand {
                 if !self.settings.reduce_motion && self.album_bg_expand_spring.value > 0.02 {
                     ab.is_closing = true;
@@ -2420,6 +2465,9 @@ impl AppUi {
         }
         if next != PageRoute::LibAlbums {
             self.albums_cover_flow = false;
+        }
+        if next != PageRoute::LibPlaylists {
+            self.playlists_cover_flow = false;
         }
         if next != PageRoute::Settings {
             self.settings_scroll_to_compat_diag = false;

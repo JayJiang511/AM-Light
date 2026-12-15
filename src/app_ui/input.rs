@@ -160,6 +160,22 @@ impl AppUi {
             }
             return;
         }
+        if matches!(self.route, PageRoute::ContainerDetail { .. })
+            && self.detail_desc_max_scroll_y > 1.0
+            && self.detail_desc_rect.w > 0.0
+            && self.mouse_pos.1 >= TOP_BAR_GUARD_H
+            && self
+                .detail_desc_rect
+                .contains(self.mouse_pos.0, self.mouse_pos.1)
+        {
+            self.detail_desc_scroll_target_y = (self.detail_desc_scroll_target_y - px * 0.65)
+                .clamp(0.0, self.detail_desc_max_scroll_y);
+            if self.settings.reduce_motion {
+                self.detail_desc_scroll_y = self.detail_desc_scroll_target_y;
+                self.detail_desc_scroll_vel_y = 0.0;
+            }
+            return;
+        }
         if self.route == PageRoute::LibAlbums && self.albums_cover_flow {
             if self.mouse_pos.0 > 0.0 && self.mouse_pos.0 < self.last_sb_right_x {
                 return;
@@ -171,6 +187,22 @@ impl AppUi {
                 self.cover_flow_target = (self.cover_flow_target + step).clamp(0, max_i);
                 if self.settings.reduce_motion {
                     self.cover_flow_index = self.cover_flow_target as f32;
+                }
+            }
+            return;
+        }
+        if self.route == PageRoute::LibPlaylists && self.playlists_cover_flow {
+            if self.mouse_pos.0 > 0.0 && self.mouse_pos.0 < self.last_sb_right_x {
+                return;
+            }
+            let count = self.playlist_cover_flow_count();
+            if count > 0 {
+                let step = if delta_notches > 0.0 { -1 } else { 1 };
+                let max_i = (count - 1) as i32;
+                self.playlists_cover_flow_target =
+                    (self.playlists_cover_flow_target + step).clamp(0, max_i);
+                if self.settings.reduce_motion {
+                    self.playlists_cover_flow_index = self.playlists_cover_flow_target as f32;
                 }
             }
             return;
@@ -1842,6 +1874,10 @@ impl AppUi {
         }
         if self.route == PageRoute::LibAlbums && self.albums_cover_flow {
             self.albums_cover_flow = false;
+            return true;
+        }
+        if self.route == PageRoute::LibPlaylists && self.playlists_cover_flow {
+            self.playlists_cover_flow = false;
             return true;
         }
         if self.route == PageRoute::Settings && self.settings_nav.active_subpage.is_some() {

@@ -2669,8 +2669,10 @@ mod win_app {
                                 handled = true;
                             } else if !ctx.ui.search_focused
                                 && !ctx.ui.show_lyrics_overlay
-                                && ctx.ui.route == PageRoute::LibAlbums
-                                && ctx.ui.albums_cover_flow
+                                && ((ctx.ui.route == PageRoute::LibAlbums
+                                    && ctx.ui.albums_cover_flow)
+                                    || (ctx.ui.route == PageRoute::LibPlaylists
+                                        && ctx.ui.playlists_cover_flow))
                                 && (vk == 0x25 || vk == 0x27 || vk == 0x0D)
                             {
                                 // Left (0x25), Right (0x27), Enter (0x0D) navigation in Cover Flow Easter Egg!

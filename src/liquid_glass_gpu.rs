@@ -421,6 +421,61 @@ float3 sampleLin(float2 uv) {
     hlsl_down_13tap_body!("float4(saturate(linearToSrgb(a + b + c + d)), 1.0)")
 );
 
+/// True 1D separable analytical Gaussian blur pass (Pass H & Pass V) for `UiSurfaceStyle::FrostedGlass`.
+/// Keeps perceptual world-space blur sigma invariant across `frosted_glass_resolution` (`0.25..=1.00`)
+/// while scaling internal render-target resolution (`fw x fh`), eliminating coarse mip blockiness.
+const HLSL_PS_FROST_BLUR: &str = r#"
+Texture2D<float4> gSrc : register(t0);
+SamplerState gLin : register(s0);
+
+cbuffer FrostBlurCB : register(b0) {
+    float4 uBlurAxisSigma;    // xy = 1D step UV in source backing, z = sigma in step units, w = srcMip
+    float4 uOutAndSrcExtent;  // xy = validOutSizePx, zw = srcValidUvExtent
+    float4 uUvClamp;          // xy = uvMin, zw = uvMax
+};
+
+struct PSIn {
+    float4 pos : SV_Position;
+    float2 uv  : TEXCOORD0;
+};
+
+float3 sampleSrc(float2 uv, float mip) {
+    float2 cuv = clamp(uv, uUvClamp.xy, uUvClamp.zw);
+    float4 s = gSrc.SampleLevel(gLin, cuv, mip);
+    return (s.a > 0.002 && s.a < 0.998) ? saturate(s.rgb / s.a) : s.rgb;
+}
+
+float4 main(PSIn i) : SV_Target {
+    float2 validOut = max(uOutAndSrcExtent.xy, float2(1.0, 1.0));
+    float2 clampedPos = min(i.pos.xy, max(validOut - 0.5, float2(0.5, 0.5)));
+    float2 normUv = clampedPos / validOut;
+    float2 centerUv = normUv * uOutAndSrcExtent.zw;
+    float2 stepUv = uBlurAxisSigma.xy;
+    float sigma = max(uBlurAxisSigma.z, 0.35);
+    float mip = uBlurAxisSigma.w;
+    float inv2Sig2 = 0.5 / (sigma * sigma);
+
+    float3 acc = sampleSrc(centerUv, mip);
+    float wSum = 1.0;
+    int maxPairs = clamp((int)ceil(3.15 * sigma * 0.5), 1, 28);
+
+    [loop]
+    for (int k = 1; k <= maxPairs; ++k) {
+        float o0 = (float)(2 * k - 1);
+        float o1 = (float)(2 * k);
+        float w0 = exp(-(o0 * o0) * inv2Sig2);
+        float w1 = exp(-(o1 * o1) * inv2Sig2);
+        float wPair = w0 + w1;
+        float off = o0 + (w1 / max(wPair, 1e-6));
+        float2 dUv = stepUv * off;
+        acc += (sampleSrc(centerUv + dUv, mip) + sampleSrc(centerUv - dUv, mip)) * wPair;
+        wSum += 2.0 * wPair;
+    }
+
+    return float4(saturate(acc / max(wSum, 1e-5)), 1.0);
+}
+"#;
+
 /// Unified Liquid Glass Fragment Shader fusing:
 /// - Oliverrr V2 clear/regular optical equations (exact SDF, `softMax` continuous ridge normals,
 ///   6th-order superellipse optical field, one-sided exit capture profile, Snell bezel bending,
@@ -649,6 +704,44 @@ float3 backdropLod(float2 uv, float lod) {
     return outCol;
 }
 
+// 4-tap hardware-bilinear C2-continuous cubic B-spline reconstruction (Sigg & Hadwiger, GPU Gems 2)
+// for upsampling resolution-scaled FrostedGlass surfaces with zero bilinear grid / diamond Mach bands.
+float3 sampleFrostedBicubic(float2 normUv, float2 validSize, float2 capSize) {
+    float2 invCap = 1.0 / max(capSize, float2(1.0, 1.0));
+    float2 uvMin = float2(0.5, 0.5) * invCap;
+    float2 uvMax = max(validSize - 0.5, float2(0.5, 0.5)) * invCap;
+    float4 outS = float4(0.0, 0.0, 0.0, 1.0);
+    [branch]
+    if (validSize.x >= uBackdropInfo.x - 0.5 && validSize.y >= uBackdropInfo.y - 0.5) {
+        outS = gBackdrop.SampleLevel(gLin, clamp(normUv * validSize * invCap, uvMin, uvMax), 0.0);
+    } else {
+        float2 tc = clamp(normUv * validSize, float2(0.5, 0.5), max(validSize - 0.5, float2(0.5, 0.5))) - 0.5;
+        float2 base = floor(tc);
+        float2 f = tc - base;
+        float2 f2 = f * f;
+        float2 f3 = f2 * f;
+        float2 omf = 1.0 - f;
+        float2 w0 = (omf * omf * omf) * (1.0 / 6.0);
+        float2 w1 = (3.0 * f3 - 6.0 * f2 + 4.0) * (1.0 / 6.0);
+        float2 w2 = (-3.0 * f3 + 3.0 * f2 + 3.0 * f + 1.0) * (1.0 / 6.0);
+        float2 w3 = f3 * (1.0 / 6.0);
+        float2 g0 = w0 + w1;
+        float2 g1 = w2 + w3;
+        float2 h0 = (base - 0.5 + w1 / max(g0, 1e-5)) * invCap;
+        float2 h1 = (base + 1.5 + w3 / max(g1, 1e-5)) * invCap;
+        float2 c00 = clamp(float2(h0.x, h0.y), uvMin, uvMax);
+        float2 c10 = clamp(float2(h1.x, h0.y), uvMin, uvMax);
+        float2 c01 = clamp(float2(h0.x, h1.y), uvMin, uvMax);
+        float2 c11 = clamp(float2(h1.x, h1.y), uvMin, uvMax);
+        float4 row0 = g0.x * gBackdrop.SampleLevel(gLin, c00, 0.0)
+                    + g1.x * gBackdrop.SampleLevel(gLin, c10, 0.0);
+        float4 row1 = g0.x * gBackdrop.SampleLevel(gLin, c01, 0.0)
+                    + g1.x * gBackdrop.SampleLevel(gLin, c11, 0.0);
+        outS = g0.y * row0 + g1.y * row1;
+    }
+    return (outS.a > 0.002 && outS.a < 0.998) ? saturate(outS.rgb / outS.a) : outS.rgb;
+}
+
 float footprintLod(float2 uv) {
     float2 res = max(uBackdropInfo.xy, float2(1.0, 1.0));
     float2 dx = ddx(uv) * res;
@@ -791,51 +884,26 @@ float4 main(PSIn i) : SV_Target {
         return float4(shadowCol * sa, sa);
     }
 
-    // Rebuilt FrostedGlass fast path: resolution-scalable mip-pyramid Gaussian blur, zero shadows,
-    // crisp dark outer rim, subtle inner bevel, and strictly uniform non-directional hover highlight.
-    // Skips 100% of lens refraction, opticalNormal, chromatic RGB dispersion & cursor caustic math!
+    // Rebuilt FrostedGlass fast path: constant-radius separable Gaussian frosted texture sampled via
+    // C2-continuous bicubic B-spline (fineness scales cleanly with `frosted_glass_resolution` without
+    // changing blur radius or producing mip Mach-band jaggies!), analytical per-pixel SDF AA,
+    // single-layer border, zero drop shadows, and strictly uniform non-directional hover highlight.
     [branch]
     if (frostedFlag > 0.5) {
-        float cov = 1.0 - smoothstep(-edgeAA, edgeAA, d);
-        float2 uv = pt / res;
-        // uOptics1.x carries frosted_glass_resolution in [0.25, 1.00]; uOptics1.z carries blur_boost.
-        float resScale = clamp(uOptics1.x, 0.25, 1.0);
-        float tRes = saturate((resScale - 0.25) / 0.75);
-        float blurBoostLod = clamp(uOptics1.z, 0.0, 1.5) * 0.45;
-        // 25% -> lod 4.0 (1/16 coarse low-cost tap), 50% -> lod 3.0 (smooth balanced frost),
-        // 100% -> lod 1.0 (fine-grain high-res frosted glass with 9-tap Gaussian kernel).
-        float targetLod = lerp(4.0, 1.0, tRes) + blurBoostLod;
+        float cov = smoothstep(0.56, -0.56, d);
+        if (cov <= 0.001) {
+            return float4(0.0, 0.0, 0.0, 0.0);
+        }
+        float2 normUv = clamp(pt / res, 0.0, 1.0);
         float3 frostedBg;
         if (uSolidBg.a > 0.5) {
             frostedBg = uSolidBg.rgb;
-        } else if (resScale <= 0.375) {
-            frostedBg = backdropLod(uv, targetLod);
-        } else if (resScale < 0.75) {
-            float rPx = lerp(10.0, 5.5, saturate((resScale - 0.375) / 0.375)) * dpr;
-            float2 rUv = float2(rPx, rPx) / res;
-            float2 c = clampBackdropUv(uv, targetLod);
-            frostedBg = backdropLod(c, targetLod) * 0.44;
-            frostedBg += backdropLod(c + float2(rUv.x, 0.0), targetLod) * 0.14;
-            frostedBg += backdropLod(c - float2(rUv.x, 0.0), targetLod) * 0.14;
-            frostedBg += backdropLod(c + float2(0.0, rUv.y), targetLod) * 0.14;
-            frostedBg += backdropLod(c - float2(0.0, rUv.y), targetLod) * 0.14;
+        } else if (uOptics1.z > 1.5 && uOptics1.w > 1.5) {
+            frostedBg = sampleFrostedBicubic(normUv, uOptics1.xy, uOptics1.zw);
         } else {
-            float r1Px = lerp(4.5, 2.6, saturate((resScale - 0.75) / 0.25)) * dpr;
-            float r2Px = r1Px * 1.72;
-            float2 r1 = float2(r1Px, r1Px) / res;
-            float2 r2 = float2(r2Px, r2Px) / res;
-            float2 c = clampBackdropUv(uv, targetLod);
-            frostedBg = backdropLod(c, targetLod) * 0.24;
-            frostedBg += (backdropLod(c + float2( r1.x, 0.0), targetLod)
-                        + backdropLod(c - float2( r1.x, 0.0), targetLod)
-                        + backdropLod(c + float2(0.0,  r1.y), targetLod)
-                        + backdropLod(c - float2(0.0,  r1.y), targetLod)) * 0.11;
-            frostedBg += (backdropLod(c + float2( r2.x,  r2.y), targetLod)
-                        + backdropLod(c + float2(-r2.x,  r2.y), targetLod)
-                        + backdropLod(c + float2( r2.x, -r2.y), targetLod)
-                        + backdropLod(c + float2(-r2.x, -r2.y), targetLod)) * 0.08;
+            frostedBg = softBackdrop(normUv, 16.0 * dpr);
         }
-        // Subtle frosted contrast softening + user-adjustable translucent glaze tint
+        // Translucent frosted glaze tint
         float3 col = lerp(frostedBg, uTint.rgb, saturate(uTint.a));
 
         float hoverT = saturate(uShapeParams.z);
@@ -852,27 +920,15 @@ float4 main(PSIn i) : SV_Target {
             col = lerp(col, float3(0.0, 0.0, 0.0), pressA);
         }
 
-        // Subtle inner bevel hairline (1.0..2.2 DIP inside edge), gently boosted evenly on hover
-        float innerMask = smoothstep(-2.4 * dpr, -1.2 * dpr, d)
-            * (1.0 - smoothstep(-1.1 * dpr, -0.15 * dpr, d));
-        float innerA = lerp(0.11, 0.54, lightMode) + lerp(0.16, 0.24, lightMode) * hStrength;
-        col = lerp(col, float3(1.0, 1.0, 1.0), saturate(innerMask * innerA));
-
-        // Crisp dark outer perimeter rim (`rgba(0,0,0,0.44)` Dark / `rgba(15,23,42,0.24)` Light)
-        float rimBand = smoothstep(-1.55 * dpr, -0.45 * dpr, d)
-            * (1.0 - smoothstep(0.25 * dpr, 1.15 * dpr, d));
-        float3 darkRimCol = lerp(float3(0.0, 0.0, 0.0), float3(0.059, 0.090, 0.165), lightMode);
-        float darkRimA = lerp(0.46, 0.25, lightMode);
-        col = lerp(col, darkRimCol, rimBand * darkRimA);
-
-        // Strictly uniform, symmetric perimeter highlight around ALL edges (ZERO cursor dependence)
-        if (hStrength > 0.005) {
-            float hBand = smoothstep(-2.0 * dpr, -0.50 * dpr, d)
-                * (1.0 - smoothstep(0.25 * dpr, 1.15 * dpr, d));
-            float3 hiCol = lerp(float3(1.0, 1.0, 1.0), float3(0.118, 0.161, 0.231), lightMode);
-            float hiA = lerp(0.44, 0.30, lightMode) * hStrength * hBand;
-            col = lerp(col, hiCol, saturate(hiA));
-        }
+        // Single-layer inset perimeter border sharing `cov` outer silhouette (zero double-ring Moiré!)
+        float strokeW = 1.0 * dpr;
+        float borderEdge = smoothstep(-strokeW - 0.55, -strokeW + 0.55, d);
+        float3 baseBorderCol = lerp(float3(0.0, 0.0, 0.0), float3(0.059, 0.090, 0.165), lightMode);
+        float baseBorderA = lerp(0.40, 0.22, lightMode);
+        float3 hovBorderCol = lerp(float3(1.0, 1.0, 1.0), float3(0.118, 0.161, 0.231), lightMode);
+        float3 borderCol = lerp(baseBorderCol, hovBorderCol, saturate(hStrength * 0.85));
+        float borderA = saturate(lerp(baseBorderA, lerp(0.52, 0.34, lightMode), hStrength));
+        col = lerp(col, borderCol, borderEdge * borderA);
 
         col = saturate(col + dither);
         return float4(col * cov, cov);
@@ -1352,6 +1408,17 @@ struct DownCB {
     uv_max: [f32; 2],
 }
 
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct FrostBlurCB {
+    /// xy = 1D step UV in source backing, z = sigma in step units, w = source mip level.
+    blur_axis_sigma: [f32; 4],
+    /// xy = logical valid output size `(valid_w, valid_h)` in px, zw = source valid UV extent.
+    out_and_src_extent: [f32; 4],
+    /// xy = first valid source texel center, zw = last valid source texel center.
+    uv_clamp: [f32; 4],
+}
+
 /// Strictly vertical unit light direction in D3D11 screen space (`+Y` down):
 /// `[0.0, -1.0]` places the primary specular arc along the TOP rim and the symmetric reflection
 /// arc along the BOTTOM rim, tapering smoothly to quiet sides (`|nrm.y|` driven, zero diagonal bias).
@@ -1768,6 +1835,84 @@ pub(crate) fn strip_capture_roi_x(spans: &[(u32, u32)], width_px: u32, dpi_scale
     (x0, x1 - x0)
 }
 
+struct FrostedBlurPair {
+    _temp_tex: ID3D11Texture2D,
+    temp_rtv: ID3D11RenderTargetView,
+    temp_srv: ID3D11ShaderResourceView,
+    _out_tex: ID3D11Texture2D,
+    out_rtv: ID3D11RenderTargetView,
+    out_srv: ID3D11ShaderResourceView,
+    cap_w: u32,
+    cap_h: u32,
+    valid_w: u32,
+    valid_h: u32,
+    ready: bool,
+}
+
+impl FrostedBlurPair {
+    fn create(device: &ID3D11Device, cap_w: u32, cap_h: u32) -> Result<Self, String> {
+        let w = cap_w.clamp(2, 4096);
+        let h = cap_h.clamp(2, 4096);
+        unsafe {
+            let desc = D3D11_TEXTURE2D_DESC {
+                Width: w,
+                Height: h,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
+                Usage: D3D11_USAGE_DEFAULT,
+                BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
+                CPUAccessFlags: 0,
+                MiscFlags: 0,
+            };
+            let make_one = || -> Result<
+                (
+                    ID3D11Texture2D,
+                    ID3D11RenderTargetView,
+                    ID3D11ShaderResourceView,
+                ),
+                String,
+            > {
+                let mut tex_opt: Option<ID3D11Texture2D> = None;
+                device
+                    .CreateTexture2D(&desc, None, Some(&mut tex_opt))
+                    .map_err(|e| format!("CreateTexture2D frost blur: {e}"))?;
+                let tex = tex_opt.ok_or_else(|| "frost blur tex null".to_string())?;
+                let mut rtv_opt: Option<ID3D11RenderTargetView> = None;
+                device
+                    .CreateRenderTargetView(&tex, None, Some(&mut rtv_opt))
+                    .map_err(|e| format!("CreateRTV frost blur: {e}"))?;
+                let rtv = rtv_opt.ok_or_else(|| "frost blur rtv null".to_string())?;
+                let mut srv_opt: Option<ID3D11ShaderResourceView> = None;
+                device
+                    .CreateShaderResourceView(&tex, None, Some(&mut srv_opt))
+                    .map_err(|e| format!("CreateSRV frost blur: {e}"))?;
+                let srv = srv_opt.ok_or_else(|| "frost blur srv null".to_string())?;
+                Ok((tex, rtv, srv))
+            };
+            let (temp_tex, temp_rtv, temp_srv) = make_one()?;
+            let (out_tex, out_rtv, out_srv) = make_one()?;
+            Ok(Self {
+                _temp_tex: temp_tex,
+                temp_rtv,
+                temp_srv,
+                _out_tex: out_tex,
+                out_rtv,
+                out_srv,
+                cap_w: w,
+                cap_h: h,
+                valid_w: 0,
+                valid_h: 0,
+                ready: false,
+            })
+        }
+    }
+}
+
 struct BackdropPyramid {
     tex: ID3D11Texture2D,
     /// Non-sRGB (`UNORM`) view sampled by the glass shader: returns sRGB-encoded values with
@@ -1791,6 +1936,8 @@ struct BackdropPyramid {
     hw_srgb: bool,
     origin_x_px: f32,
     origin_y_px: f32,
+    /// Lazy resolution-scaled separable Gaussian frosted blur surfaces (allocated only in `FrostedGlass`).
+    frost: Option<FrostedBlurPair>,
 }
 
 impl BackdropPyramid {
@@ -1912,6 +2059,7 @@ impl BackdropPyramid {
                 hw_srgb,
                 origin_x_px: 0.0,
                 origin_y_px: 0.0,
+                frost: None,
             })
         }
     }
@@ -2162,9 +2310,12 @@ pub struct LiquidGlassGpu {
     ps_down_fast: ID3D11PixelShader,
     /// Reference 13-tap software-sRGB downsample (fallback for non-TYPELESS pyramids).
     ps_down_sw: ID3D11PixelShader,
+    /// 1D separable analytical Gaussian blur shader for `FrostedGlass` fineness scaling.
+    ps_frost_blur: ID3D11PixelShader,
     ps_glass: ID3D11PixelShader,
     ps_ambient: ID3D11PixelShader,
     cb_down: ID3D11Buffer,
+    cb_frost_blur: ID3D11Buffer,
     cb_glass: ID3D11Buffer,
     cb_ambient: ID3D11Buffer,
     sampler_lin: ID3D11SamplerState,
@@ -2183,6 +2334,7 @@ pub struct LiquidGlassGpu {
     cover_shadow_surface: Option<CachedDitherSurface>,
     visual_tier: u8,
     frosted_resolution: f32,
+    dpi_scale: f32,
 }
 
 impl LiquidGlassGpu {
@@ -2212,6 +2364,12 @@ impl LiquidGlassGpu {
             "lg_ps_down_sw",
             HLSL_PS_DOWN_SW,
             b"glass_down_sw.hlsl\0",
+            b"ps_4_0\0",
+        )?;
+        let ps_frost_blur_bc = compile_cached_glass_hlsl(
+            "lg_ps_frost_blur",
+            HLSL_PS_FROST_BLUR,
+            b"glass_frost_blur.hlsl\0",
             b"ps_4_0\0",
         )?;
         let ps_glass_bc = compile_cached_glass_hlsl(
@@ -2278,6 +2436,13 @@ impl LiquidGlassGpu {
                 .map_err(|e| format!("CreatePixelShader ps_down_sw failed: {e}"))?;
             let ps_down_sw = ps_down_sw_opt.ok_or_else(|| "ps_down_sw null".to_string())?;
 
+            let mut ps_frost_blur_opt: Option<ID3D11PixelShader> = None;
+            device
+                .CreatePixelShader(&ps_frost_blur_bc, None, Some(&mut ps_frost_blur_opt))
+                .map_err(|e| format!("CreatePixelShader ps_frost_blur failed: {e}"))?;
+            let ps_frost_blur =
+                ps_frost_blur_opt.ok_or_else(|| "ps_frost_blur null".to_string())?;
+
             let mut ps_glass_opt: Option<ID3D11PixelShader> = None;
             device
                 .CreatePixelShader(&ps_glass_bc, None, Some(&mut ps_glass_opt))
@@ -2306,6 +2471,7 @@ impl LiquidGlassGpu {
                 buf_opt.ok_or_else(|| "cb null".to_string())
             };
             let cb_down = make_cb(std::mem::size_of::<DownCB>() as u32)?;
+            let cb_frost_blur = make_cb(std::mem::size_of::<FrostBlurCB>() as u32)?;
             let cb_glass = make_cb(std::mem::size_of::<GlassCB>() as u32)?;
             let cb_ambient = make_cb(std::mem::size_of::<AmbientCB>() as u32)?;
 
@@ -2382,9 +2548,11 @@ impl LiquidGlassGpu {
                 ps_down,
                 ps_down_fast,
                 ps_down_sw,
+                ps_frost_blur,
                 ps_glass,
                 ps_ambient,
                 cb_down,
+                cb_frost_blur,
                 cb_glass,
                 cb_ambient,
                 sampler_lin,
@@ -2401,6 +2569,7 @@ impl LiquidGlassGpu {
                 cover_shadow_surface: None,
                 visual_tier: 2,
                 frosted_resolution: 0.50,
+                dpi_scale: 1.0,
             })
         }
     }
@@ -2426,6 +2595,15 @@ impl LiquidGlassGpu {
             resolution.clamp(0.25, 1.00)
         } else {
             0.50
+        };
+    }
+
+    #[inline]
+    pub fn set_dpi_scale(&mut self, dpi_scale: f32) {
+        self.dpi_scale = if dpi_scale.is_finite() {
+            dpi_scale.clamp(1.0, 4.0)
+        } else {
+            1.0
         };
     }
 
@@ -2480,6 +2658,9 @@ impl LiquidGlassGpu {
                 sum += (w as u64) * (h as u64) * 4;
                 w = (w / 2).max(1);
                 h = (h / 2).max(1);
+            }
+            if let Some(ref f) = pyr.frost {
+                sum += (f.cap_w as u64) * (f.cap_h as u64) * 8;
             }
             sum
         }
@@ -2589,6 +2770,8 @@ impl LiquidGlassGpu {
 
             let device = self.device.clone();
             let visual_tier = self.visual_tier;
+            let frosted_res = self.frosted_resolution.clamp(0.25, 1.00);
+            let dpr = self.dpi_scale.clamp(1.0, 4.0);
             let Some(slot_opt) = self.slot_mut(slot) else {
                 return false;
             };
@@ -2634,17 +2817,67 @@ impl LiquidGlassGpu {
             let mip_srvs = pyr.mip_srvs.clone();
             let mip_rtvs = pyr.mip_rtvs.clone();
 
+            if !fast_frosted {
+                pyr.frost = None;
+            }
+            let frost_src_mip: u32 = if !fast_frosted || frosted_res >= 0.70 {
+                0
+            } else if frosted_res >= 0.36 {
+                1.min(mip_levels.saturating_sub(1))
+            } else {
+                2.min(mip_levels.saturating_sub(1))
+            };
+            let build_mips_to = if fast_frosted {
+                frost_src_mip + 1
+            } else {
+                mip_levels
+            };
+            if fast_frosted {
+                let fw = ((w as f32) * frosted_res).round().clamp(2.0, w as f32) as u32;
+                let fh = ((h as f32) * frosted_res).round().clamp(2.0, h as f32) as u32;
+                let need_frost_alloc = match &pyr.frost {
+                    Some(f) if bucketed => high_watermark_needs_realloc(f.cap_w, f.cap_h, fw, fh),
+                    Some(f) => f.cap_w != fw || f.cap_h != fh,
+                    None => true,
+                };
+                if need_frost_alloc {
+                    let (cfw, cfh) = if bucketed {
+                        (
+                            bucket_dim_64(fw.saturating_add(fw / 4)),
+                            bucket_dim_64(fh.saturating_add(fh / 4)),
+                        )
+                    } else {
+                        (fw, fh)
+                    };
+                    pyr.frost = FrostedBlurPair::create(&device, cfw, cfh).ok();
+                }
+                if let Some(ref mut f) = pyr.frost {
+                    f.valid_w = fw;
+                    f.valid_h = fh;
+                    f.ready = false;
+                }
+            }
+            let full_srv_for_frost = pyr.full_srv.clone();
+            let frost_views = pyr.frost.as_ref().map(|f| {
+                (
+                    f.temp_rtv.clone(),
+                    f.temp_srv.clone(),
+                    f.out_rtv.clone(),
+                    f.cap_w,
+                    f.cap_h,
+                    f.valid_w,
+                    f.valid_h,
+                )
+            });
+
             let Ok(dst_res) = dst_tex.cast::<ID3D11Resource>() else {
                 return false;
             };
             let down_ps = if !hw_srgb {
                 self.ps_down_sw.clone()
             } else if fast_frosted {
-                if self.frosted_resolution >= 0.75 {
-                    self.ps_down.clone()
-                } else {
-                    self.ps_down_fast.clone()
-                }
+                // Always use 13-tap anti-aliased prefilter for FrostedGlass Mip 1..2 (zero diagonal Kawase ringing)
+                self.ps_down.clone()
             } else if visual_tier >= 2 {
                 self.ps_down_fast.clone()
             } else {
@@ -2681,7 +2914,11 @@ impl LiquidGlassGpu {
             let mut prev_cap_h = cap_h;
             let mut prev_valid_w = w;
             let mut prev_valid_h = h;
-            for m in 1..mip_levels {
+            let mut src_mip_cap_w = cap_w;
+            let mut src_mip_cap_h = cap_h;
+            let mut src_mip_valid_w = w;
+            let mut src_mip_valid_h = h;
+            for m in 1..build_mips_to {
                 let cur_cap_w = (prev_cap_w / 2).max(1);
                 let cur_cap_h = (prev_cap_h / 2).max(1);
                 let mw = prev_valid_w.div_ceil(2).min(cur_cap_w).max(1);
@@ -2738,6 +2975,135 @@ impl LiquidGlassGpu {
                 prev_cap_h = cur_cap_h;
                 prev_valid_w = mw;
                 prev_valid_h = mh;
+                if m == frost_src_mip {
+                    src_mip_cap_w = cur_cap_w;
+                    src_mip_cap_h = cur_cap_h;
+                    src_mip_valid_w = mw;
+                    src_mip_valid_h = mh;
+                }
+            }
+
+            // 2-pass separable analytical Gaussian blur at scaled resolution `(fw, fh)` with
+            // variance-matched constant world sigma (`16.0 DIP * dpr`).
+            let mut frost_done = false;
+            if fast_frosted {
+                if let Some((temp_rtv, temp_srv, out_rtv, f_cap_w, f_cap_h, fw, fh)) = frost_views {
+                    let world_sigma_px = 16.0 * dpr;
+                    let pre_sigma_px = match frost_src_mip {
+                        0 => 0.0,
+                        1 => 1.15,
+                        _ => 2.60,
+                    };
+                    let rem_sigma_px =
+                        (world_sigma_px * world_sigma_px - pre_sigma_px * pre_sigma_px)
+                            .max(4.0)
+                            .sqrt();
+                    let mip_pitch_px = (1u32 << frost_src_mip) as f32;
+                    let sigma_h_src = (rem_sigma_px / mip_pitch_px).max(0.5);
+                    let step_h_scale = (sigma_h_src / 17.5).max(1.0);
+                    let sigma_v_temp = (rem_sigma_px * (fh as f32 / h.max(1) as f32)).max(0.5);
+                    let step_v_scale = (sigma_v_temp / 17.5).max(1.0);
+
+                    let draw_fw = if fw < f_cap_w { (fw + 1).min(f_cap_w) } else { fw };
+                    let draw_fh = if fh < f_cap_h { (fh + 1).min(f_cap_h) } else { fh };
+                    let vp = D3D11_VIEWPORT {
+                        TopLeftX: 0.0,
+                        TopLeftY: 0.0,
+                        Width: draw_fw as f32,
+                        Height: draw_fh as f32,
+                        MinDepth: 0.0,
+                        MaxDepth: 1.0,
+                    };
+                    let sc = RECT {
+                        left: 0,
+                        top: 0,
+                        right: draw_fw as i32,
+                        bottom: draw_fh as i32,
+                    };
+
+                    self.ctx.PSSetShader(&self.ps_frost_blur, None);
+                    let frost_cbs = [Some(self.cb_frost_blur.clone())];
+                    self.ctx.PSSetConstantBuffers(0, Some(&frost_cbs));
+                    self.ctx.RSSetViewports(Some(&[vp]));
+                    self.ctx.RSSetScissorRects(Some(&[sc]));
+
+                    // Pass H: `pyr.full_srv` (at `frost_src_mip`) -> `temp_rtv`
+                    let cb_h = FrostBlurCB {
+                        blur_axis_sigma: [
+                            step_h_scale / (src_mip_cap_w.max(1) as f32),
+                            0.0,
+                            sigma_h_src / step_h_scale,
+                            frost_src_mip as f32,
+                        ],
+                        out_and_src_extent: [
+                            fw as f32,
+                            fh as f32,
+                            src_mip_valid_w as f32 / (src_mip_cap_w.max(1) as f32),
+                            src_mip_valid_h as f32 / (src_mip_cap_h.max(1) as f32),
+                        ],
+                        uv_clamp: [
+                            0.5 / (src_mip_cap_w.max(1) as f32),
+                            0.5 / (src_mip_cap_h.max(1) as f32),
+                            (src_mip_valid_w as f32 - 0.5).max(0.5) / (src_mip_cap_w.max(1) as f32),
+                            (src_mip_valid_h as f32 - 0.5).max(0.5) / (src_mip_cap_h.max(1) as f32),
+                        ],
+                    };
+                    if !self.write_cb(&self.cb_frost_blur, &cb_h) {
+                        return false;
+                    }
+                    let rtv_h = [Some(temp_rtv)];
+                    let srv_h = [Some(full_srv_for_frost)];
+                    self.ctx.OMSetRenderTargets(Some(&rtv_h), None);
+                    self.ctx.PSSetShaderResources(0, Some(&srv_h));
+                    self.ctx.Draw(3, 0);
+
+                    let empty_srvs: [Option<ID3D11ShaderResourceView>; 1] = [None];
+                    let empty_rtvs: [Option<ID3D11RenderTargetView>; 1] = [None];
+                    self.ctx.PSSetShaderResources(0, Some(&empty_srvs));
+                    self.ctx.OMSetRenderTargets(Some(&empty_rtvs), None);
+
+                    // Pass V: `temp_srv` (at mip 0) -> `out_rtv`
+                    let cb_v = FrostBlurCB {
+                        blur_axis_sigma: [
+                            0.0,
+                            step_v_scale / (f_cap_h.max(1) as f32),
+                            sigma_v_temp / step_v_scale,
+                            0.0,
+                        ],
+                        out_and_src_extent: [
+                            fw as f32,
+                            fh as f32,
+                            fw as f32 / (f_cap_w.max(1) as f32),
+                            fh as f32 / (f_cap_h.max(1) as f32),
+                        ],
+                        uv_clamp: [
+                            0.5 / (f_cap_w.max(1) as f32),
+                            0.5 / (f_cap_h.max(1) as f32),
+                            (fw as f32 - 0.5).max(0.5) / (f_cap_w.max(1) as f32),
+                            (fh as f32 - 0.5).max(0.5) / (f_cap_h.max(1) as f32),
+                        ],
+                    };
+                    if !self.write_cb(&self.cb_frost_blur, &cb_v) {
+                        return false;
+                    }
+                    let rtv_v = [Some(out_rtv)];
+                    let srv_v = [Some(temp_srv)];
+                    self.ctx.OMSetRenderTargets(Some(&rtv_v), None);
+                    self.ctx.PSSetShaderResources(0, Some(&srv_v));
+                    self.ctx.Draw(3, 0);
+
+                    self.ctx.PSSetShaderResources(0, Some(&empty_srvs));
+                    self.ctx.OMSetRenderTargets(Some(&empty_rtvs), None);
+                    frost_done = true;
+                }
+            }
+            drop(_guard);
+            if frost_done {
+                if let Some(Some(ref mut p_mut)) = self.slot_mut(slot) {
+                    if let Some(ref mut f_mut) = p_mut.frost {
+                        f_mut.ready = true;
+                    }
+                }
             }
             true
         }
@@ -2795,7 +3161,7 @@ impl LiquidGlassGpu {
             }
         }
 
-        let (solid_mode, backdrop_srv, bg_ox, bg_oy, bg_w, bg_h, bg_mips, bg_bounds) =
+        let (solid_mode, backdrop_srv, bg_ox, bg_oy, bg_w, bg_h, bg_mips, bg_bounds, frost_dims) =
             if let Some(sb) = params.solid_bg {
                 (
                     Some(sb),
@@ -2806,24 +3172,82 @@ impl LiquidGlassGpu {
                     128.0f32,
                     1.0f32,
                     [1.0f32, 1.0f32],
+                    [0.0f32; 4],
                 )
             } else {
                 let Some(pyr) = self.slot_ref(slot) else {
                     return Err(GlassRenderError::Unavailable);
                 };
-                (
-                    None,
-                    Some(pyr.full_srv.clone()),
-                    pyr.origin_x_px,
-                    pyr.origin_y_px,
-                    pyr.width as f32,
-                    pyr.height as f32,
-                    pyr.used_mips.max(1) as f32,
-                    [
-                        (pyr.used_w as f32 / pyr.width.max(1) as f32).min(1.0),
-                        (pyr.used_h as f32 / pyr.height.max(1) as f32).min(1.0),
-                    ],
-                )
+                if params.frosted_only {
+                    if let Some(ref f) = pyr.frost {
+                        if f.ready && f.valid_w >= 2 && f.valid_h >= 2 {
+                            (
+                                None,
+                                Some(f.out_srv.clone()),
+                                pyr.origin_x_px,
+                                pyr.origin_y_px,
+                                pyr.used_w.max(1) as f32,
+                                pyr.used_h.max(1) as f32,
+                                1.0f32,
+                                [
+                                    (f.valid_w as f32 / f.cap_w.max(1) as f32).min(1.0),
+                                    (f.valid_h as f32 / f.cap_h.max(1) as f32).min(1.0),
+                                ],
+                                [
+                                    f.valid_w as f32,
+                                    f.valid_h as f32,
+                                    f.cap_w as f32,
+                                    f.cap_h as f32,
+                                ],
+                            )
+                        } else {
+                            (
+                                None,
+                                Some(pyr.full_srv.clone()),
+                                pyr.origin_x_px,
+                                pyr.origin_y_px,
+                                pyr.width as f32,
+                                pyr.height as f32,
+                                pyr.used_mips.max(1) as f32,
+                                [
+                                    (pyr.used_w as f32 / pyr.width.max(1) as f32).min(1.0),
+                                    (pyr.used_h as f32 / pyr.height.max(1) as f32).min(1.0),
+                                ],
+                                [0.0f32; 4],
+                            )
+                        }
+                    } else {
+                        (
+                            None,
+                            Some(pyr.full_srv.clone()),
+                            pyr.origin_x_px,
+                            pyr.origin_y_px,
+                            pyr.width as f32,
+                            pyr.height as f32,
+                            pyr.used_mips.max(1) as f32,
+                            [
+                                (pyr.used_w as f32 / pyr.width.max(1) as f32).min(1.0),
+                                (pyr.used_h as f32 / pyr.height.max(1) as f32).min(1.0),
+                            ],
+                            [0.0f32; 4],
+                        )
+                    }
+                } else {
+                    (
+                        None,
+                        Some(pyr.full_srv.clone()),
+                        pyr.origin_x_px,
+                        pyr.origin_y_px,
+                        pyr.width as f32,
+                        pyr.height as f32,
+                        pyr.used_mips.max(1) as f32,
+                        [
+                            (pyr.used_w as f32 / pyr.width.max(1) as f32).min(1.0),
+                            (pyr.used_h as f32 / pyr.height.max(1) as f32).min(1.0),
+                        ],
+                        [0.0f32; 4],
+                    )
+                }
             };
         let quality_tier = self.visual_tier.min(2) as f32;
 
@@ -2872,24 +3296,11 @@ impl LiquidGlassGpu {
                 opt.edge_width,
                 opt.dispersion,
             ],
-            optics1: [
-                if params.frosted_only {
-                    self.frosted_resolution.clamp(0.25, 1.00)
-                } else {
-                    opt.frost
-                },
-                if params.frosted_only {
-                    (params.sigma_dip.max(12.0) * dpr).clamp(12.0, 28.0)
-                } else {
-                    opt.backdrop_blur_px
-                },
-                if params.frosted_only {
-                    params.blur_boost.clamp(0.0, 1.5)
-                } else {
-                    opt.body
-                },
-                opt.absorption,
-            ],
+            optics1: if params.frosted_only {
+                frost_dims
+            } else {
+                [opt.frost, opt.backdrop_blur_px, opt.body, opt.absorption]
+            },
             optics2: [opt.rim, opt.reflection, opt.highlight, opt.echo],
             optics3: [
                 opt.hairline,
@@ -3216,11 +3627,12 @@ mod tests {
 
     #[test]
     fn hlsl_shaders_compile_cleanly_on_d3dcompiler() {
-        let shaders: [(&str, &str, &[u8], &[u8], usize); 6] = [
+        let shaders: [(&str, &str, &[u8], &[u8], usize); 7] = [
             ("VS_FULLSCREEN", HLSL_VS_FULLSCREEN, b"glass_vs.hlsl\0", b"vs_4_0\0", 64),
             ("PS_DOWN", HLSL_PS_DOWN, b"glass_down.hlsl\0", b"ps_4_0\0", 64),
             ("PS_DOWN_FAST", HLSL_PS_DOWN_FAST, b"glass_down_fast.hlsl\0", b"ps_4_0\0", 64),
             ("PS_DOWN_SW", HLSL_PS_DOWN_SW, b"glass_down_sw.hlsl\0", b"ps_4_0\0", 64),
+            ("PS_FROST_BLUR", HLSL_PS_FROST_BLUR, b"glass_frost_blur.hlsl\0", b"ps_4_0\0", 64),
             ("PS_LIQUID_GLASS", HLSL_PS_LIQUID_GLASS, b"glass_v2.hlsl\0", b"ps_4_0\0", 256),
             ("PS_AMBIENT", HLSL_PS_AMBIENT_BACKDROP, b"ambient_dither.hlsl\0", b"ps_4_0\0", 128),
         ];

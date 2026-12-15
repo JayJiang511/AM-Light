@@ -198,6 +198,18 @@ impl AppUi {
                 }
             }
         }
+        if self.route == PageRoute::LibPlaylists && self.playlists_cover_flow {
+            let tgt = self.playlists_cover_flow_target as f32;
+            if self.settings.reduce_motion {
+                self.playlists_cover_flow_index = tgt;
+            } else {
+                let k = (1.0 - (-14.0 * dt).exp()).clamp(0.05, 1.0);
+                self.playlists_cover_flow_index += (tgt - self.playlists_cover_flow_index) * k;
+                if (self.playlists_cover_flow_index - tgt).abs() < 0.003 {
+                    self.playlists_cover_flow_index = tgt;
+                }
+            }
+        }
 
         // Same-frame (<4ms) gapless & duration/onset sync whenever the active playing engine increments `state_seq()`!
         let playing_be = self.effective_playing_backend();
@@ -788,6 +800,8 @@ impl AppUi {
             self.local_master_scroll_vel_y = 0.0;
             self.minimal_scroll_y = self.minimal_scroll_target_y;
             self.minimal_scroll_vel_y = 0.0;
+            self.detail_desc_scroll_y = self.detail_desc_scroll_target_y;
+            self.detail_desc_scroll_vel_y = 0.0;
         } else {
             step_critically_damped_scroll(
                 &mut self.scroll_y,
@@ -813,6 +827,12 @@ impl AppUi {
                 self.minimal_scroll_target_y,
                 dt,
             );
+            step_critically_damped_scroll(
+                &mut self.detail_desc_scroll_y,
+                &mut self.detail_desc_scroll_vel_y,
+                self.detail_desc_scroll_target_y,
+                dt,
+            );
         }
         self.step_popover_and_modal_scrolls(dt);
         self.step_local_ui_animations(dt);
@@ -825,7 +845,7 @@ impl AppUi {
                     .page_scrollbar
                     .last_hit_rect
                     .contains(self.mouse_pos.0, self.mouse_pos.1);
-            let sb_max = if route_supports_page_scrollbar(&self.route, self.albums_cover_flow) {
+            let sb_max = if route_supports_page_scrollbar(&self.route, self.is_any_cover_flow_active()) {
                 self.max_scroll_y
             } else {
                 0.0
@@ -2102,10 +2122,15 @@ impl AppUi {
                         - (8.0 + tb_btn_h) * 2.0
                         - (14.0 + tb_btn_h);
                     let min_mode_x = more_x - 8.0 - tb_btn_h;
-                    let leftmost_right_x = if self.build_listen_together_pill_info().is_some() {
+                    let after_fs_x = if self.route == PageRoute::Visualizer {
                         min_mode_x - 8.0 - tb_btn_h
                     } else {
                         min_mode_x
+                    };
+                    let leftmost_right_x = if self.build_listen_together_pill_info().is_some() {
+                        after_fs_x - (8.0 + tb_btn_h) * 2.0
+                    } else {
+                        after_fs_x
                     };
                     let grip_x0 = content_area.center_x() - 28.0;
                     let grip_x1 = content_area.center_x() + 28.0;
@@ -2121,7 +2146,7 @@ impl AppUi {
                     && self.album_bg_expand.is_none()
                     && self.route != PageRoute::Visualizer
                     && self.route != PageRoute::Settings
-                    && !self.is_albums_cover_flow_active()
+                    && !self.is_any_cover_flow_active()
                     && self.scroll_y <= 2.0
                     && trans_dy.abs() < 0.5
                     && self.cover_launch_anim.is_none()
@@ -2162,7 +2187,7 @@ impl AppUi {
                             content_area.x + tb_inset + tb_btn_h * 2.0 + 18.0,
                         ),
                         (
-                            content_area.right() - 372.0,
+                            content_area.right() - 420.0,
                             content_area.right() - (tb_inset - 4.0).max(0.0),
                         ),
                     ];

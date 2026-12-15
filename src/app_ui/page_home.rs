@@ -79,16 +79,9 @@ impl AppUi {
             self.visited_motion_fade_urls.clear();
         }
 
-        let show_ne_hb_entry = self.settings.playback_backend == PlaybackBackend::NetEase
-            && matches!(self.route, PageRoute::Home | PageRoute::Radio);
-        let head_w = if show_ne_hb_entry {
-            (w - 134.0).max(120.0)
-        } else {
-            w
-        };
         r.draw_text(
             heading,
-            RectF::new(x0, y, head_w, 40.0),
+            RectF::new(x0, y, w, 40.0),
             30.0,
             700,
             Theme::text_primary(),
@@ -96,9 +89,6 @@ impl AppUi {
             true,
             false,
         );
-        if show_ne_hb_entry {
-            self.draw_netease_heartbeat_header_pill(r, x0, y + 3.0, w);
-        }
         y += 52.0;
 
         // Non-blocking Guest Browsing CTA banner for unauthenticated Spotify users
@@ -2213,16 +2203,9 @@ impl AppUi {
             self.drawn_home_motion_seqs.clear();
             self.visited_motion_fade_urls.clear();
         }
-        let show_ne_hb_entry = self.settings.playback_backend == PlaybackBackend::NetEase
-            && matches!(self.route, PageRoute::Home | PageRoute::Radio);
-        let head_w = if show_ne_hb_entry {
-            (w - 134.0).max(120.0)
-        } else {
-            w
-        };
         r.draw_text(
             heading,
-            RectF::new(x0, y, head_w, 40.0),
+            RectF::new(x0, y, w, 40.0),
             30.0,
             700,
             Theme::text_primary(),
@@ -2230,9 +2213,6 @@ impl AppUi {
             true,
             false,
         );
-        if show_ne_hb_entry {
-            self.draw_netease_heartbeat_header_pill(r, x0, y + 3.0, w);
-        }
         y += 52.0;
 
         // Non-blocking Guest Browsing CTA banner for unauthenticated Spotify users
@@ -3287,44 +3267,6 @@ impl AppUi {
         y
     }
 
-    pub(in crate::app_ui) fn draw_netease_heartbeat_header_pill(&mut self, r: &mut D2DRenderer, x0: f32, y: f32, w: f32) {
-        let btn_w = 118.0f32.min((w * 0.36).max(96.0));
-        let hb_btn = RectF::new(x0 + w - btn_w, y, btn_w, 34.0);
-        let hov = self.mouse_pos.1 >= TOP_BAR_GUARD_H
-            && hb_btn.contains(self.mouse_pos.0, self.mouse_pos.1);
-        r.draw_liquid_glass_button(
-            hb_btn,
-            17.0,
-            GlassBtnVariant::Tinted(PlaybackBackend::NetEase.accent_color()),
-            hov,
-            self.mouse_down,
-            self.mouse_pos,
-            self.glass_off(),
-        );
-        r.draw_icon(
-            SfIcon::Heartbeat,
-            RectF::new(hb_btn.x + 13.0, hb_btn.y + 9.0, 16.0, 16.0),
-            Color::rgb(255, 255, 255),
-        );
-        r.draw_text(
-            "心动模式",
-            RectF::new(hb_btn.x + 33.0, hb_btn.y, hb_btn.w - 41.0, hb_btn.h),
-            13.2,
-            600,
-            Color::rgb(255, 255, 255),
-            TextAlign::Left,
-            true,
-            false,
-        );
-        self.hit_regions.push(HitRegion {
-            rect: hb_btn,
-            action: UiAction::StartNetEaseHeartbeatMode {
-                song_id: None,
-                playlist_id: None,
-            },
-        });
-    }
-
     pub(in crate::app_ui) fn draw_playlists_refresh_header_pill(
         &mut self,
         r: &mut D2DRenderer,
@@ -3376,16 +3318,9 @@ impl AppUi {
         w: f32,
         heading: &str,
     ) -> f32 {
-        let show_ne_hb_entry = self.settings.playback_backend == PlaybackBackend::NetEase
-            && self.route == PageRoute::Home;
-        let head_w = if show_ne_hb_entry {
-            (w - 134.0).max(120.0)
-        } else {
-            w
-        };
         r.draw_text(
             heading,
-            RectF::new(x0, y, head_w, 38.0),
+            RectF::new(x0, y, w, 38.0),
             28.0,
             700,
             Theme::text_primary(),
@@ -3393,9 +3328,6 @@ impl AppUi {
             true,
             false,
         );
-        if show_ne_hb_entry {
-            self.draw_netease_heartbeat_header_pill(r, x0, y + 2.0, w);
-        }
         y += 48.0;
 
         if self.home_albums.is_empty() && self.home_playlists.is_empty() {
@@ -3834,8 +3766,6 @@ impl AppUi {
         cards: &[MediaCardItem],
         requires_token: bool,
     ) -> f32 {
-        let show_ne_hb_entry = self.settings.playback_backend == PlaybackBackend::NetEase
-            && self.route == PageRoute::Radio;
         let show_pl_refresh = self.route == PageRoute::LibPlaylists
             && self.has_sidebar_playlist_credentials(self.settings.playback_backend);
         let pl_refresh_w = if show_pl_refresh {
@@ -3845,9 +3775,7 @@ impl AppUi {
         } else {
             0.0
         };
-        let head_w = if show_ne_hb_entry {
-            (w - 134.0).max(120.0)
-        } else if show_pl_refresh {
+        let head_w = if show_pl_refresh {
             (w - pl_refresh_w - 16.0).max(120.0)
         } else {
             w
@@ -3862,9 +3790,7 @@ impl AppUi {
             true,
             false,
         );
-        if show_ne_hb_entry {
-            self.draw_netease_heartbeat_header_pill(r, x0, y + 2.0, w);
-        } else if show_pl_refresh {
+        if show_pl_refresh {
             self.draw_playlists_refresh_header_pill(r, x0, y + 2.0, w, pl_refresh_w);
         }
         y += 48.0;

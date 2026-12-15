@@ -260,6 +260,37 @@ impl AppUi {
             && self.lib_cards.get("albums").is_some_and(|c| !c.is_empty())
     }
 
+    pub(in crate::app_ui) fn playlist_cover_flow_items(&self) -> Vec<MediaCardItem> {
+        let base: &[MediaCardItem] = match self.lib_cards.get("playlists") {
+            Some(v) if !v.is_empty() => v.as_slice(),
+            _ => self.sidebar_playlists.as_slice(),
+        };
+        let mut out = base.to_vec();
+        out.extend(self.sidebar_virtual_playlist_extras(base));
+        out
+    }
+
+    #[inline]
+    pub(in crate::app_ui) fn playlist_cover_flow_count(&self) -> usize {
+        let base: &[MediaCardItem] = match self.lib_cards.get("playlists") {
+            Some(v) if !v.is_empty() => v.as_slice(),
+            _ => self.sidebar_playlists.as_slice(),
+        };
+        base.len() + self.sidebar_virtual_playlist_extras(base).len()
+    }
+
+    #[inline]
+    pub(in crate::app_ui) fn is_playlists_cover_flow_active(&self) -> bool {
+        self.route == PageRoute::LibPlaylists
+            && self.playlists_cover_flow
+            && self.playlist_cover_flow_count() > 0
+    }
+
+    #[inline]
+    pub(in crate::app_ui) fn is_any_cover_flow_active(&self) -> bool {
+        self.is_albums_cover_flow_active() || self.is_playlists_cover_flow_active()
+    }
+
     // ========================================================================
     // Content Layer Router (Home, Browse, Radio, Detail, Search, Library, Visualizer, Settings)
     // ========================================================================
@@ -274,8 +305,10 @@ impl AppUi {
         self.last_detail_hero_rect = None;
         self.last_detail_dots_btn_rect = None;
         self.local_filter_rect = RectF::default();
+        self.detail_desc_rect = RectF::default();
+        self.detail_desc_max_scroll_y = 0.0;
         self.alpha_index.visible = false;
-        let cover_flow_active = self.is_albums_cover_flow_active();
+        let cover_flow_active = self.is_any_cover_flow_active();
         // Nonlinear quintic ease-out page transition (`1 - (1 - t)^4`) across ALL routes!
         // Keep `art_rect` / destination cards rock-steady during Hero Cover Launch or Cover Return flights!
         let has_hero_launch = self.cover_launch_anim.is_some()
@@ -562,19 +595,35 @@ impl AppUi {
             }
             PageRoute::LibPlaylists => {
                 let mut c = self.lib_cards.remove("playlists").unwrap_or_default();
+                let had_lib_playlists = !c.is_empty();
+                if !had_lib_playlists && self.playlists_cover_flow && !self.sidebar_playlists.is_empty() {
+                    c = self.sidebar_playlists.clone();
+                }
                 // Zero-copy: temporarily append local AM virtual playlists to the owned list and
                 // truncate afterwards instead of deep-cloning every playlist card each frame.
                 let base_len = c.len();
                 let extras = self.sidebar_virtual_playlist_extras(&c);
                 c.extend(extras);
-                let heading = if c.is_empty() {
-                    "所有播放列表".to_string()
+                let out_y = if self.playlists_cover_flow && !c.is_empty() {
+                    self.draw_items_cover_flow_page(
+                        r,
+                        area,
+                        win_rect,
+                        drew_custom_bg,
+                        "所有播放列表",
+                        &c,
+                        true,
+                    )
                 } else {
-                    format!("所有播放列表 · {}", c.len())
+                    let heading = if c.is_empty() {
+                        "所有播放列表".to_string()
+                    } else {
+                        format!("所有播放列表 · {}", c.len())
+                    };
+                    self.draw_cards_page(r, x0, start_y, inner_w, &heading, &c, true)
                 };
-                let out_y = self.draw_cards_page(r, x0, start_y, inner_w, &heading, &c, true);
-                c.truncate(base_len);
-                if !c.is_empty() {
+                if had_lib_playlists {
+                    c.truncate(base_len);
                     self.lib_cards.insert("playlists".to_string(), std::mem::take(&mut c));
                 }
                 out_y
@@ -610,7 +659,7 @@ impl AppUi {
     }
 
     // ========================================================================
-    // Full-Window Cover Flow Albums View (adapts live center & HUD to sidebar state)
+    // Full-Window Cover Flow View (Albums & All Playlists, adapts live center & HUD to sidebar state)
     // ========================================================================
     pub(in crate::app_ui) fn draw_albums_cover_flow_page(
         &mut self,
@@ -620,15 +669,35 @@ impl AppUi {
         drew_custom_bg: bool,
         albums: &[MediaCardItem],
     ) -> f32 {
+        self.draw_items_cover_flow_page(r, area, win_rect, drew_custom_bg, "专辑", albums, false)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::app_ui) fn draw_items_cover_flow_page(
+        &mut self,
+        r: &mut D2DRenderer,
+        area: RectF,
+        win_rect: RectF,
+        drew_custom_bg: bool,
+        heading: &str,
+        albums: &[MediaCardItem],
+        is_playlists: bool,
+    ) -> f32 {
         let count = albums.len();
         if count == 0 {
             return area.y;
         }
         let max_i = (count - 1) as i32;
-        self.cover_flow_target = self.cover_flow_target.clamp(0, max_i);
-        self.cover_flow_index = self.cover_flow_index.clamp(0.0, max_i as f32);
-
-        let cur_f = self.cover_flow_index;
+        let cur_f = if is_playlists {
+            self.playlists_cover_flow_target = self.playlists_cover_flow_target.clamp(0, max_i);
+            self.playlists_cover_flow_index =
+                self.playlists_cover_flow_index.clamp(0.0, max_i as f32);
+            self.playlists_cover_flow_index
+        } else {
+            self.cover_flow_target = self.cover_flow_target.clamp(0, max_i);
+            self.cover_flow_index = self.cover_flow_index.clamp(0.0, max_i as f32);
+            self.cover_flow_index
+        };
         let center_idx = (cur_f.round() as i32).clamp(0, max_i);
         let cur_album = &albums[center_idx as usize];
         let is_light = Theme::is_light();
@@ -891,8 +960,8 @@ impl AppUi {
 
         // 3. Minimal HUD header inside `area` (below `TOP_BAR_GUARD_H`, no easter-egg badge)
         r.draw_text(
-            "专辑",
-            RectF::new(area.x + 28.0, safe_top, 140.0, 32.0),
+            heading,
+            RectF::new(area.x + 28.0, safe_top, 260.0, 32.0),
             24.0,
             700,
             Theme::text_primary(),
@@ -1563,17 +1632,52 @@ impl AppUi {
         }
 
         if !detail.description.is_empty() {
+            let desc_w = rw.min(560.0);
             let desc_h = (art_rect.bottom() - 50.0 - desc_y).clamp(24.0, 62.0);
-            r.draw_text(
-                &detail.description,
-                RectF::new(rx, desc_y, rw.min(560.0), desc_h),
-                13.5,
-                400,
-                Theme::text_secondary(),
-                TextAlign::Left,
-                false,
-                true,
-            );
+            let desc_rect = RectF::new(rx, desc_y, desc_w, desc_h);
+            let full_h = r.measure_wrapped_text_height(&detail.description, desc_w, 13.5, 400);
+            let max_sc = (full_h - desc_h + 2.0).max(0.0);
+            self.detail_desc_max_scroll_y = max_sc;
+            if max_sc > 1.0 {
+                self.detail_desc_rect = desc_rect;
+                self.detail_desc_scroll_target_y =
+                    self.detail_desc_scroll_target_y.clamp(0.0, max_sc);
+                self.detail_desc_scroll_y = self.detail_desc_scroll_y.clamp(0.0, max_sc);
+                let sc = self.detail_desc_scroll_y;
+                let top_fade = (sc * 1.1).clamp(0.0, 13.0);
+                let bot_fade = ((max_sc - sc) * 1.1).clamp(0.0, 15.0);
+                r.push_clip(desc_rect);
+                let pushed_fade = (top_fade > 0.2 || bot_fade > 0.2)
+                    && r.push_scroll_box_fade_layer(desc_rect, top_fade, bot_fade);
+                r.draw_text(
+                    &detail.description,
+                    RectF::new(rx, desc_y - sc, desc_w, full_h + 8.0),
+                    13.5,
+                    400,
+                    Theme::text_secondary(),
+                    TextAlign::Left,
+                    false,
+                    true,
+                );
+                if pushed_fade {
+                    r.pop_layer();
+                }
+                r.pop_clip();
+            } else {
+                self.detail_desc_scroll_y = 0.0;
+                self.detail_desc_scroll_target_y = 0.0;
+                self.detail_desc_scroll_vel_y = 0.0;
+                r.draw_text(
+                    &detail.description,
+                    desc_rect,
+                    13.5,
+                    400,
+                    Theme::text_secondary(),
+                    TextAlign::Left,
+                    false,
+                    true,
+                );
+            }
         }
 
         // Hero Action Row: [Shuffle] [▶ 播放] [+ 资料库] [↻] [•••]
@@ -1699,57 +1803,6 @@ impl AppUi {
             },
         });
 
-        let is_ne_liked_playlist = (detail.kind == "ne-playlist"
-            || (self.settings.playback_backend == PlaybackBackend::NetEase
-                && detail.kind.contains("playlist")))
-            && netease_api::is_liked_music_playlist(&detail.title, None);
-        if is_ne_liked_playlist {
-            let hb_tr = i18n::translate_ui_text("心动模式");
-            let hb_text_w = r.measure_single_line_text_width(&hb_tr, 14.0, 700);
-            let hb_icon_w = 16.0f32;
-            let hb_gap = 5.0f32;
-            let hb_btn_w = 124.0f32
-                .max((hb_icon_w + hb_gap + hb_text_w + 28.0).ceil())
-                .min(rw.max(124.0));
-            let hb_btn = place_hero_btn(hb_btn_w, 10.0);
-            let hb_hov = allow_page_hov && hb_btn.contains(self.mouse_pos.0, self.mouse_pos.1);
-            r.draw_liquid_glass_button(
-                hb_btn,
-                21.0,
-                GlassBtnVariant::Tinted(PlaybackBackend::NetEase.accent_color()),
-                hb_hov,
-                self.mouse_down,
-                self.mouse_pos,
-                self.glass_off(),
-            );
-            let (hb_icon_r, hb_text_draw_r, hb_text_ink_r) = compute_centered_icon_label_layout(
-                hb_btn,
-                hb_icon_w,
-                16.0,
-                hb_gap,
-                hb_text_w,
-                12.0,
-            );
-            self.last_detail_hb_pill_layout = Some((hb_btn, hb_icon_r, hb_text_ink_r));
-            r.draw_icon(SfIcon::Heartbeat, hb_icon_r, Color::rgb(255, 255, 255));
-            r.draw_text(
-                "心动模式",
-                hb_text_draw_r,
-                14.0,
-                700,
-                Color::rgb(255, 255, 255),
-                TextAlign::Left,
-                true,
-                false,
-            );
-            self.hit_regions.push(HitRegion {
-                rect: hb_btn,
-                action: UiAction::StartNetEaseHeartbeatMode {
-                    song_id: detail.tracks.first().map(|t| t.effective_adam_id()),
-                    playlist_id: Some(detail.id.clone()),
-                },
-            });
-        }
         let is_virtual_pl =
             detail.kind == "am-virtual-playlist" || am_import::is_virtual_playlist_id(&detail.id);
         if !detail.kind.starts_with("library-")
@@ -1972,7 +2025,23 @@ impl AppUi {
         }
 
         let tracks_top_y = y;
-        let mut out_y = self.draw_tracklist_rows(r, x0, y, w, &hybrid_tracks, TrackListSource::DetailTracks);
+        let album_fallback_art = if detail.kind.contains("album") {
+            detail
+                .artwork_url
+                .clone()
+                .or_else(|| fallback_pending_art.clone())
+        } else {
+            None
+        };
+        let mut out_y = self.draw_tracklist_rows_with_fallback(
+            r,
+            x0,
+            y,
+            w,
+            &hybrid_tracks,
+            TrackListSource::DetailTracks,
+            album_fallback_art.as_deref(),
+        );
 
         if self.detail_load_fx.loader_exit_t < 0.999 && !self.settings.reduce_motion {
             draw_detail_loading_dots(
@@ -2190,6 +2259,53 @@ impl AppUi {
         mouse_pos: (f32, f32),
         glass_off: bool,
     ) {
+        Self::render_track_row_visuals_with_fallback(
+            r,
+            x0,
+            ry,
+            w,
+            track_num,
+            tr,
+            None,
+            is_cur,
+            is_row_loading,
+            is_playing_now,
+            hov_t,
+            bars5,
+            show_source_badge,
+            reserve_upload_col,
+            show_quick_download,
+            upload_hov_t,
+            dots_hov_t,
+            mouse_down,
+            mouse_pos,
+            glass_off,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::app_ui) fn render_track_row_visuals_with_fallback(
+        r: &mut D2DRenderer,
+        x0: f32,
+        ry: f32,
+        w: f32,
+        track_num: usize,
+        tr: &AgentTrackInput,
+        fallback_art: Option<&str>,
+        is_cur: bool,
+        is_row_loading: bool,
+        is_playing_now: bool,
+        hov_t: f32,
+        bars5: [f32; 5],
+        show_source_badge: bool,
+        reserve_upload_col: bool,
+        show_quick_download: bool,
+        upload_hov_t: f32,
+        dots_hov_t: f32,
+        mouse_down: bool,
+        mouse_pos: (f32, f32),
+        glass_off: bool,
+    ) {
         let row_h = Theme::TRACK_ROW_HEIGHT;
         let ne_acc = netease_api::inspect_ne_track_access(tr);
         let is_pending_sync = tr.audio_traits.iter().any(|t| t == "am-pending-sync")
@@ -2220,10 +2336,18 @@ impl AppUi {
         }
 
         let thumb = RectF::new(x0, ry + 7.0, 42.0, 42.0);
-        let mut drew_art = false;
-        if let Some(ref u) = tr.artwork_url {
-            drew_art = r.draw_rounded_artwork(u, false, thumb, 6.0, 1.0);
-        }
+        let drew_art = if tr.artwork_url.is_some() || fallback_art.is_some() {
+            r.draw_rounded_artwork_with_underlay(
+                tr.artwork_url.as_deref(),
+                fallback_art,
+                false,
+                thumb,
+                6.0,
+                1.0,
+            )
+        } else {
+            false
+        };
         if !drew_art {
             r.fill_rounded_rect(thumb, 6.0, Theme::bg_elevated());
             r.draw_mono_text(
@@ -2558,6 +2682,20 @@ impl AppUi {
         tracks: &[AgentTrackInput],
         source: TrackListSource,
     ) -> f32 {
+        self.draw_tracklist_rows_with_fallback(r, x0, y, w, tracks, source, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::app_ui) fn draw_tracklist_rows_with_fallback(
+        &mut self,
+        r: &mut D2DRenderer,
+        x0: f32,
+        y: f32,
+        w: f32,
+        tracks: &[AgentTrackInput],
+        source: TrackListSource,
+        fallback_art: Option<&str>,
+    ) -> f32 {
         let win_h = r.logical_height();
         let row_h = Theme::TRACK_ROW_HEIGHT;
         let pre_top = if self.scroll_vel_y < -40.0 { -960.0 } else { -360.0 };
@@ -2651,13 +2789,14 @@ impl AppUi {
                         let hov_t = self.eval_hover_alpha(hov_key, is_hov);
                         let dots_hov_t =
                             self.eval_hover_alpha(hov_key ^ 0x444F_5453_u64, dots_hov);
-                        Self::render_track_row_visuals(
+                        Self::render_track_row_visuals_with_fallback(
                             r,
                             x0,
                             ry,
                             w,
                             new_idx + 1,
                             tr,
+                            fallback_art,
                             is_cur,
                             is_row_loading,
                             is_playing_now,
@@ -2815,13 +2954,14 @@ impl AppUi {
             } else {
                 false
             };
-            Self::render_track_row_visuals(
+            Self::render_track_row_visuals_with_fallback(
                 r,
                 x0,
                 draw_ry,
                 w,
                 idx + 1,
                 tr,
+                fallback_art,
                 is_cur,
                 is_row_loading,
                 is_playing_now,

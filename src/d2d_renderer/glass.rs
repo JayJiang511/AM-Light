@@ -62,10 +62,9 @@ impl D2DRenderer {
         (base * role_scale + hover_lift).clamp(0.10, 0.97)
     }
 
-    /// Computes D2D Gaussian blur standard deviation in the resolution-scaled frosted target:
-    /// `0.25` keeps a broad, coarse low-res frost (~10.4 DIP world sigma in 1/4-res buffer),
-    /// `0.50` delivers balanced frost (~8.2 DIP in 1/2-res buffer), and `1.00` renders crisp
-    /// fine-grain full-resolution frosted glass (~3.8 DIP in 1:1 buffer).
+    /// Computes D2D Gaussian blur standard deviation in the resolution-scaled frosted target,
+    /// keeping perceptual world-space blur sigma invariant (`16.0 DIP * dpi_scale`) across all
+    /// `frosted_glass_resolution` settings (`0.25..=1.00`) so fineness changes without altering blur radius.
     #[inline]
     pub(in crate::d2d_renderer) fn frosted_d2d_sigma_scaled(&self, dpi_scale: f32) -> f32 {
         let s = if dpi_scale.is_finite() {
@@ -74,11 +73,8 @@ impl D2DRenderer {
             1.0
         };
         let res = self.frosted_glass_resolution_clamped();
-        let t_res = ((res - MIN_FROSTED_GLASS_RESOLUTION)
-            / (MAX_FROSTED_GLASS_RESOLUTION - MIN_FROSTED_GLASS_RESOLUTION))
-            .clamp(0.0, 1.0);
-        let world_sigma = (10.4 - 6.6 * t_res) * s;
-        (world_sigma * res).clamp(1.6, 12.0)
+        let world_sigma = 16.0 * s;
+        (world_sigma * res).clamp(2.4, 48.0)
     }
 
     /// Draws the hover border highlight for a floating `FrostedGlass` or `Solid` container
@@ -360,22 +356,30 @@ impl D2DRenderer {
                 }
             }
             self.fill_rounded_rect(r, rad, fill.with_alpha(fill.a * op));
-            // Subtle inner bevel hairline so frosted/solid surfaces stay crisp against dark/light canvases
-            let ir = r.inset(1.0, 1.0);
-            if ir.w > 4.0 && ir.h > 4.0 {
-                let inner_col = if self.light_mode {
-                    Color::rgba(255, 255, 255, (if is_frosted { 0.52 } else { 0.44 }) * op)
-                } else {
-                    Color::rgba(255, 255, 255, (if is_frosted { 0.11 } else { 0.08 }) * op)
-                };
-                self.stroke_rounded_rect(ir, (rad - 1.0).max(0.0), inner_col, 1.0);
-            }
-            // Crisp dark outer perimeter rim border (`rgba(0,0,0,0.42)` Dark / `rgba(15,23,42,0.22)` Light)
-            self.stroke_rounded_rect(r, rad, self.frosted_outer_rim_color(op), 1.1);
-            // FrostedGlass uses strictly non-directional uniform hover highlight; Solid keeps gradient rim.
             if is_frosted {
+                // Single-layer inset perimeter border for FrostedGlass (eliminating 2-layer white+black collision)
+                let br = r.inset(0.5, 0.5);
+                if br.w > 2.0 && br.h > 2.0 {
+                    self.stroke_rounded_rect(
+                        br,
+                        (rad - 0.5).max(0.0),
+                        self.frosted_outer_rim_color(op),
+                        1.0,
+                    );
+                }
                 self.draw_uniform_frosted_hover_highlight(r, rad, hover_t * op, press_t * op, false);
             } else {
+                // Solid keeps its crisp inner bevel + outer perimeter rim + directional hover gradient.
+                let ir = r.inset(1.0, 1.0);
+                if ir.w > 4.0 && ir.h > 4.0 {
+                    let inner_col = if self.light_mode {
+                        Color::rgba(255, 255, 255, 0.44 * op)
+                    } else {
+                        Color::rgba(255, 255, 255, 0.08 * op)
+                    };
+                    self.stroke_rounded_rect(ir, (rad - 1.0).max(0.0), inner_col, 1.0);
+                }
+                self.stroke_rounded_rect(r, rad, self.frosted_outer_rim_color(op), 1.1);
                 self.draw_hover_border_gradient_highlight(r, rad, hover_t * op, press_t * op, caustic_pt);
             }
         } else {
@@ -952,6 +956,16 @@ impl D2DRenderer {
                 M32: 0.0,
             };
             bg_scale.SetInput(0, blurred_top, true);
+            let interp_b = if self.surface_style == UiSurfaceStyle::FrostedGlass {
+                (D2D1_2DAFFINETRANSFORM_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC.0 as u32).to_le_bytes()
+            } else {
+                (D2D1_2DAFFINETRANSFORM_INTERPOLATION_MODE_LINEAR.0 as u32).to_le_bytes()
+            };
+            let _ = bg_scale.SetValue(
+                D2D1_2DAFFINETRANSFORM_PROP_INTERPOLATION_MODE.0 as u32,
+                D2D1_PROPERTY_TYPE_ENUM,
+                &interp_b,
+            );
             let xf_b = mat3x2_bytes(up_xf);
             let _ = bg_scale.SetValue(
                 D2D1_2DAFFINETRANSFORM_PROP_TRANSFORM_MATRIX.0 as u32,
@@ -1022,6 +1036,16 @@ impl D2DRenderer {
                 M32: self.glass_copy_bot_px as f32,
             };
             bg_scale.SetInput(0, blurred_bot, true);
+            let interp_b = if self.surface_style == UiSurfaceStyle::FrostedGlass {
+                (D2D1_2DAFFINETRANSFORM_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC.0 as u32).to_le_bytes()
+            } else {
+                (D2D1_2DAFFINETRANSFORM_INTERPOLATION_MODE_LINEAR.0 as u32).to_le_bytes()
+            };
+            let _ = bg_scale.SetValue(
+                D2D1_2DAFFINETRANSFORM_PROP_INTERPOLATION_MODE.0 as u32,
+                D2D1_PROPERTY_TYPE_ENUM,
+                &interp_b,
+            );
             let xf_b = mat3x2_bytes(up_xf);
             let _ = bg_scale.SetValue(
                 D2D1_2DAFFINETRANSFORM_PROP_TRANSFORM_MATRIX.0 as u32,
@@ -1089,6 +1113,16 @@ impl D2DRenderer {
                 M32: 0.0,
             };
             bg_scale.SetInput(0, blurred_snap, true);
+            let interp_b = if self.surface_style == UiSurfaceStyle::FrostedGlass {
+                (D2D1_2DAFFINETRANSFORM_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC.0 as u32).to_le_bytes()
+            } else {
+                (D2D1_2DAFFINETRANSFORM_INTERPOLATION_MODE_LINEAR.0 as u32).to_le_bytes()
+            };
+            let _ = bg_scale.SetValue(
+                D2D1_2DAFFINETRANSFORM_PROP_INTERPOLATION_MODE.0 as u32,
+                D2D1_PROPERTY_TYPE_ENUM,
+                &interp_b,
+            );
             let xf_b = mat3x2_bytes(up_xf);
             let _ = bg_scale.SetValue(
                 D2D1_2DAFFINETRANSFORM_PROP_TRANSFORM_MATRIX.0 as u32,
@@ -1374,6 +1408,7 @@ impl D2DRenderer {
             let mut gpu_ok = true;
             let mut did_pyramid = false;
             if let Some(ref mut gpu) = self.liquid_glass_gpu {
+                gpu.set_dpi_scale(s);
                 if use_strips {
                     if draw_top {
                         if gpu.capture_and_build_pyramid_ex(
@@ -2707,6 +2742,14 @@ impl D2DRenderer {
                     M32: 0.0,
                 });
                 loc_scale.SetInput(0, hblur, true);
+                let cubic_b =
+                    (D2D1_2DAFFINETRANSFORM_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC.0 as u32)
+                        .to_le_bytes();
+                let _ = loc_scale.SetValue(
+                    D2D1_2DAFFINETRANSFORM_PROP_INTERPOLATION_MODE.0 as u32,
+                    D2D1_PROPERTY_TYPE_ENUM,
+                    &cubic_b,
+                );
                 let _ = loc_scale.SetValue(
                     D2D1_2DAFFINETRANSFORM_PROP_TRANSFORM_MATRIX.0 as u32,
                     D2D1_PROPERTY_TYPE_MATRIX_3X2,
@@ -3515,6 +3558,7 @@ impl D2DRenderer {
             self.glass_local_fallback_pending_flush.set(false);
             self.bump_stat(|st| st.glass_snapshot_flushes += 1);
             let ok = if let Some(ref mut gpu) = self.liquid_glass_gpu {
+                gpu.set_dpi_scale(s);
                 gpu.capture_and_build_pyramid_ex(
                     GlassBackdropSlot::LocalRegion,
                     &active_tgt,
@@ -3784,16 +3828,15 @@ impl D2DRenderer {
                 None => glaze_base,
             };
             self.fill_rounded_rect(rect, rad, glaze);
-            let ir = rect.inset(1.0, 1.0);
-            if ir.w > 4.0 && ir.h > 4.0 {
-                let inner_col = if self.light_mode {
-                    Color::rgba(255, 255, 255, 0.56 * fade_op)
-                } else {
-                    Color::rgba(255, 255, 255, 0.12 * fade_op)
-                };
-                self.stroke_rounded_rect(ir, (rad - 1.0).max(0.0), inner_col, 1.0);
+            let br = rect.inset(0.5, 0.5);
+            if br.w > 2.0 && br.h > 2.0 {
+                self.stroke_rounded_rect(
+                    br,
+                    (rad - 0.5).max(0.0),
+                    self.frosted_outer_rim_color(fade_op),
+                    1.0,
+                );
             }
-            self.stroke_rounded_rect(rect, rad, self.frosted_outer_rim_color(fade_op), 1.1);
             return;
         }
 
@@ -4252,12 +4295,11 @@ impl D2DRenderer {
         };
         let res = self.frosted_glass_resolution_clamped();
         let rel = res / DEFAULT_FROSTED_GLASS_RESOLUTION;
-        let down_div = (base_div / rel).clamp(1.5, 16.0);
-        let t_res = ((res - MIN_FROSTED_GLASS_RESOLUTION)
-            / (MAX_FROSTED_GLASS_RESOLUTION - MIN_FROSTED_GLASS_RESOLUTION))
-            .clamp(0.0, 1.0);
-        let world_sigma = (64.0 - 28.0 * t_res) * s;
-        let sigma_down = (world_sigma / down_div).clamp(3.0, 22.0);
+        let down_div = (base_div / rel).clamp(1.25, 16.0);
+        // Keep perceptual world-space sidebar blur radius constant (~54 DIP) while `down_div`
+        // controls internal frosted buffer fineness.
+        let world_sigma = 54.0 * s;
+        let sigma_down = (world_sigma / down_div).clamp(3.0, 32.0);
         let opt = if res >= 0.75 {
             D2D1_GAUSSIANBLUR_OPTIMIZATION_BALANCED.0 as u32
         } else {
@@ -4961,7 +5003,7 @@ impl D2DRenderer {
                                 &baked_bmp,
                                 Some(&dst_rc),
                                 refl_draw_op,
-                                D2D1_INTERPOLATION_MODE_LINEAR,
+                                D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
                                 None,
                                 None,
                             );
@@ -4974,7 +5016,7 @@ impl D2DRenderer {
                             &baked_bmp,
                             Some(&dst_rc),
                             refl_draw_op,
-                            D2D1_INTERPOLATION_MODE_LINEAR,
+                            D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
                             None,
                             None,
                         );
@@ -5297,7 +5339,7 @@ impl D2DRenderer {
                                         &cap_bmp,
                                         Some(&down_rc),
                                         1.0,
-                                        D2D1_INTERPOLATION_MODE_LINEAR,
+                                        D2D1_INTERPOLATION_MODE_MULTI_SAMPLE_LINEAR,
                                         Some(&cap_src_rc),
                                         None,
                                     );
@@ -5385,7 +5427,7 @@ impl D2DRenderer {
                                             &baked_bmp,
                                             Some(&dst_rc),
                                             1.0,
-                                            D2D1_INTERPOLATION_MODE_LINEAR,
+                                            D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
                                             None,
                                             None,
                                         );

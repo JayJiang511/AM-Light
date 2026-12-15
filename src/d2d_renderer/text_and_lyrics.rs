@@ -1774,6 +1774,104 @@ impl D2DRenderer {
         }
     }
 
+    /// Pushes an `ID2D1Layer` with a cached smooth cubic vertical alpha-gradient mask for an
+    /// overflowing scrollable text box (e.g. Album / Artist hero description):
+    /// - `top_fade_dip <= 0.1`: top starts at exact `alpha = 1.0` (first line stays crisp at `scroll == 0`).
+    /// - `bot_fade_dip <= 0.1`: bottom ends at exact `alpha = 1.0` (last line stays crisp at `scroll == max`).
+    pub fn push_scroll_box_fade_layer(
+        &mut self,
+        rect: RectF,
+        top_fade_dip: f32,
+        bot_fade_dip: f32,
+    ) -> bool {
+        if rect.w <= 2.0 || rect.h <= 8.0 || (top_fade_dip <= 0.1 && bot_fade_dip <= 0.1) {
+            return false;
+        }
+        let key = (
+            (rect.x * 2.0).round() as i32,
+            (rect.y * 2.0).round() as i32,
+            (rect.w * 2.0).round() as i32,
+            (rect.h * 2.0).round() as i32,
+            ((top_fade_dip * 2.0).round() as i32) | 0x4000_0000,
+            (bot_fade_dip * 2.0).round() as i32,
+        );
+        unsafe {
+            if self.fade_mask_key != Some(key) || self.fade_mask_brush.is_none() {
+                let stop = |pos: f32, a: f32| D2D1_GRADIENT_STOP {
+                    position: pos.clamp(0.0, 1.0),
+                    color: D2D1_COLOR_F {
+                        r: 1.0,
+                        g: 1.0,
+                        b: 1.0,
+                        a,
+                    },
+                };
+                let t_end = if top_fade_dip > 0.1 {
+                    (top_fade_dip / rect.h).clamp(0.04, 0.36)
+                } else {
+                    0.0
+                };
+                let b_start = if bot_fade_dip > 0.1 {
+                    (1.0 - (bot_fade_dip / rect.h)).clamp((t_end + 0.08).min(0.92), 0.96)
+                } else {
+                    1.0
+                };
+                let mut stops = Vec::with_capacity(10);
+                if t_end > 0.0 {
+                    stops.push(stop(0.0, 0.0));
+                    stops.push(stop(t_end * 0.25, 0.15625));
+                    stops.push(stop(t_end * 0.50, 0.5));
+                    stops.push(stop(t_end * 0.75, 0.84375));
+                    stops.push(stop(t_end, 1.0));
+                } else {
+                    stops.push(stop(0.0, 1.0));
+                }
+                if b_start < 1.0 {
+                    let b_span = 1.0 - b_start;
+                    stops.push(stop(b_start, 1.0));
+                    stops.push(stop(b_start + b_span * 0.25, 0.84375));
+                    stops.push(stop(b_start + b_span * 0.50, 0.5));
+                    stops.push(stop(b_start + b_span * 0.75, 0.15625));
+                    stops.push(stop(1.0, 0.0));
+                } else {
+                    stops.push(stop(1.0, 1.0));
+                }
+                let Ok(coll) = ID2D1RenderTarget::CreateGradientStopCollection(
+                    &self.dc,
+                    &stops,
+                    D2D1_GAMMA_1_0,
+                    D2D1_EXTEND_MODE_CLAMP,
+                ) else {
+                    return false;
+                };
+                let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                    startPoint: pt2(rect.x, rect.y),
+                    endPoint: pt2(rect.x, rect.bottom()),
+                };
+                let Ok(mask_brush) = self.dc.CreateLinearGradientBrush(&props, None, &coll) else {
+                    return false;
+                };
+                self.fade_mask_brush = Some(mask_brush);
+                self.fade_mask_key = Some(key);
+            }
+            let Some(ref mask_brush) = self.fade_mask_brush else {
+                return false;
+            };
+            let layer_params = D2D1_LAYER_PARAMETERS1 {
+                contentBounds: to_d2d_rect(rect),
+                geometricMask: std::mem::ManuallyDrop::new(None),
+                maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                maskTransform: Matrix3x2::identity(),
+                opacity: 1.0,
+                opacityBrush: std::mem::ManuallyDrop::new(Some(mask_brush.cast().unwrap())),
+                layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+            };
+            self.dc.PushLayer(&layer_params, None);
+            let _ = std::mem::ManuallyDrop::into_inner(layer_params.opacityBrush);
+            true
+        }
+    }
+
     pub fn push_opacity_layer(&self, bounds: RectF, opacity: f32) -> bool {
         let a = opacity.clamp(0.0, 1.0);
         if bounds.w <= 1.0 || bounds.h <= 1.0 {
@@ -1975,7 +2073,14 @@ impl D2DRenderer {
             self.lyrics_bmp_cache.trim_to(18);
         }
         if self.aggressive_memory_release {
-            self.seen_art_stems.clear();
+            // Never wipe `seen_art_stems` on route-switch trims: forgetting already-displayed
+            // stems causes re-fetched album track covers to flash `BG_ELEVATED` black and fade in twice!
+            if self.seen_art_stems.len() > 2048 {
+                let tc = &self.thumb_cache;
+                let hc = &self.hero_cache;
+                self.seen_art_stems
+                    .retain(|s| tc.contains_key(s) || hc.contains_key(s));
+            }
             self.glass_capture_bmp = None;
             self.glass_cap_w = 0;
             self.glass_cap_h = 0;

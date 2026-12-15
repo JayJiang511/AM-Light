@@ -184,10 +184,10 @@ impl PageScrollbarState {
 
 /// Returns `true` when `route` should display the floating right-edge scrollbar (when scrollable).
 #[inline]
-pub fn route_supports_page_scrollbar(route: &PageRoute, albums_cover_flow: bool) -> bool {
+pub fn route_supports_page_scrollbar(route: &PageRoute, cover_flow_active: bool) -> bool {
     match route {
         PageRoute::Visualizer => false,
-        PageRoute::LibAlbums => !albums_cover_flow,
+        PageRoute::LibAlbums | PageRoute::LibPlaylists => !cover_flow_active,
         PageRoute::Home
         | PageRoute::Browse
         | PageRoute::Radio
@@ -198,7 +198,6 @@ pub fn route_supports_page_scrollbar(route: &PageRoute, albums_cover_flow: bool)
         | PageRoute::LibArtists
         | PageRoute::LibSongs
         | PageRoute::LibForYou
-        | PageRoute::LibPlaylists
         | PageRoute::LibDownloads
         | PageRoute::Settings => true,
     }
@@ -317,7 +316,7 @@ impl AppUi {
     ) {
         if self.show_lyrics_overlay
             || self.minimal_mode
-            || !route_supports_page_scrollbar(&self.route, self.albums_cover_flow)
+            || !route_supports_page_scrollbar(&self.route, self.is_any_cover_flow_active())
         {
             self.page_scrollbar.last_hit_rect = RectF::default();
             return;

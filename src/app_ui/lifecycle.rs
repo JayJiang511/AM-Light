@@ -571,9 +571,17 @@ impl AppUi {
             settings_scroll_to_local_nas: false,
             settings_nav: settings_nav::SettingsNavState::new(),
             detail_req_seq: 0,
+            detail_desc_scroll_y: 0.0,
+            detail_desc_scroll_target_y: 0.0,
+            detail_desc_scroll_vel_y: 0.0,
+            detail_desc_max_scroll_y: 0.0,
+            detail_desc_rect: RectF::default(),
             albums_cover_flow: false,
             cover_flow_index: 0.0,
             cover_flow_target: 0,
+            playlists_cover_flow: false,
+            playlists_cover_flow_index: 0.0,
+            playlists_cover_flow_target: 0,
             cover_launch_anim: None,
             cover_return_anim: None,
             win_max_trans: 1.0,
@@ -1380,6 +1388,8 @@ impl AppUi {
             || self.sidebar_scroll_vel_y.abs() > 1.5
             || (self.local_master_scroll_y - self.local_master_scroll_target_y).abs() > 0.25
             || self.local_master_scroll_vel_y.abs() > 1.5
+            || (self.detail_desc_scroll_y - self.detail_desc_scroll_target_y).abs() > 0.25
+            || self.detail_desc_scroll_vel_y.abs() > 1.5
             || self.has_active_queue_popover_scroll()
             || self.has_active_listen_together_scroll()
             || self.lyrics_view.has_active_queue_scroll()
@@ -2158,52 +2168,101 @@ impl AppUi {
 
     pub fn on_cover_flow_key(&mut self, vk: u16) -> bool {
         self.note_user_interaction();
-        if self.route != PageRoute::LibAlbums || !self.albums_cover_flow {
-            return false;
-        }
-        let count = self.lib_cards.get("albums").map(|v| v.len()).unwrap_or(0);
-        if count == 0 {
-            return false;
-        }
-        let max_i = (count - 1) as i32;
-        match vk {
-            0x25 => {
-                // VK_LEFT
-                self.cover_flow_target = (self.cover_flow_target - 1).clamp(0, max_i);
-                if self.settings.reduce_motion {
-                    self.cover_flow_index = self.cover_flow_target as f32;
-                }
-                true
+        if self.route == PageRoute::LibAlbums && self.albums_cover_flow {
+            let count = self.lib_cards.get("albums").map(|v| v.len()).unwrap_or(0);
+            if count == 0 {
+                return false;
             }
-            0x27 => {
-                // VK_RIGHT
-                self.cover_flow_target = (self.cover_flow_target + 1).clamp(0, max_i);
-                if self.settings.reduce_motion {
-                    self.cover_flow_index = self.cover_flow_target as f32;
+            let max_i = (count - 1) as i32;
+            return match vk {
+                0x25 => {
+                    self.cover_flow_target = (self.cover_flow_target - 1).clamp(0, max_i);
+                    if self.settings.reduce_motion {
+                        self.cover_flow_index = self.cover_flow_target as f32;
+                    }
+                    true
                 }
-                true
-            }
-            0x0D => {
-                // VK_RETURN: open currently centered album
-                let idx = (self.cover_flow_target.clamp(0, max_i)) as usize;
-                if let Some(item) = self.lib_cards.get("albums").and_then(|v| v.get(idx)).cloned() {
-                    let cx = (self.last_win_w * 0.5).max(320.0);
-                    let hero_r = RectF::new(cx - 120.0, 210.0, 240.0, 240.0);
-                    self.execute_action(UiAction::OpenContainerFromCard {
-                        kind: item.kind,
-                        id: item.id,
-                        title_hint: item.title,
-                        artwork_url: item.artwork_url,
-                        motion_video_url: None,
-                        card_rect: hero_r,
-                        card_radius: 12.0,
-                    });
-                    return true;
+                0x27 => {
+                    self.cover_flow_target = (self.cover_flow_target + 1).clamp(0, max_i);
+                    if self.settings.reduce_motion {
+                        self.cover_flow_index = self.cover_flow_target as f32;
+                    }
+                    true
                 }
-                false
-            }
-            _ => false,
+                0x0D => {
+                    let idx = (self.cover_flow_target.clamp(0, max_i)) as usize;
+                    if let Some(item) = self
+                        .lib_cards
+                        .get("albums")
+                        .and_then(|v| v.get(idx))
+                        .cloned()
+                    {
+                        let cx = (self.last_win_w * 0.5).max(320.0);
+                        let hero_r = RectF::new(cx - 120.0, 210.0, 240.0, 240.0);
+                        self.execute_action(UiAction::OpenContainerFromCard {
+                            kind: item.kind,
+                            id: item.id,
+                            title_hint: item.title,
+                            artwork_url: item.artwork_url,
+                            motion_video_url: None,
+                            card_rect: hero_r,
+                            card_radius: 12.0,
+                        });
+                        return true;
+                    }
+                    false
+                }
+                _ => false,
+            };
         }
+        if self.route == PageRoute::LibPlaylists && self.playlists_cover_flow {
+            let items = self.playlist_cover_flow_items();
+            let count = items.len();
+            if count == 0 {
+                return false;
+            }
+            let max_i = (count - 1) as i32;
+            return match vk {
+                0x25 => {
+                    self.playlists_cover_flow_target =
+                        (self.playlists_cover_flow_target - 1).clamp(0, max_i);
+                    if self.settings.reduce_motion {
+                        self.playlists_cover_flow_index =
+                            self.playlists_cover_flow_target as f32;
+                    }
+                    true
+                }
+                0x27 => {
+                    self.playlists_cover_flow_target =
+                        (self.playlists_cover_flow_target + 1).clamp(0, max_i);
+                    if self.settings.reduce_motion {
+                        self.playlists_cover_flow_index =
+                            self.playlists_cover_flow_target as f32;
+                    }
+                    true
+                }
+                0x0D => {
+                    let idx = (self.playlists_cover_flow_target.clamp(0, max_i)) as usize;
+                    if let Some(item) = items.get(idx).cloned() {
+                        let cx = (self.last_win_w * 0.5).max(320.0);
+                        let hero_r = RectF::new(cx - 120.0, 210.0, 240.0, 240.0);
+                        self.execute_action(UiAction::OpenContainerFromCard {
+                            kind: item.kind,
+                            id: item.id,
+                            title_hint: item.title,
+                            artwork_url: item.artwork_url,
+                            motion_video_url: None,
+                            card_rect: hero_r,
+                            card_radius: 12.0,
+                        });
+                        return true;
+                    }
+                    false
+                }
+                _ => false,
+            };
+        }
+        false
     }
 
     /// Snappy hover enter time constant (`45ms`).
@@ -2775,6 +2834,7 @@ impl AppUi {
                 kind.hash(&mut rh);
                 title_hint.hash(&mut rh);
                 self.artist_release_tab.hash(&mut rh);
+                self.detail_desc_scroll_y.to_bits().hash(&mut rh);
             }
             PageRoute::Search => {
                 self.search_query.hash(&mut rh);
@@ -2806,6 +2866,10 @@ impl AppUi {
             PageRoute::LibAlbums => {
                 self.albums_cover_flow.hash(&mut rh);
                 self.cover_flow_index.to_bits().hash(&mut rh);
+            }
+            PageRoute::LibPlaylists => {
+                self.playlists_cover_flow.hash(&mut rh);
+                self.playlists_cover_flow_index.to_bits().hash(&mut rh);
             }
             _ => {}
         }
@@ -2872,6 +2936,7 @@ impl AppUi {
             PageRoute::ContainerDetail { .. } => {
                 self.detail_data_rev.hash(&mut ch);
                 self.artist_release_tab.hash(&mut ch);
+                self.detail_desc_scroll_y.to_bits().hash(&mut ch);
                 if self.detail_loading {
                     self.pending_detail_id.hash(&mut ch);
                     self.pending_detail_title.hash(&mut ch);
@@ -4540,6 +4605,8 @@ impl AppUi {
             || self.sidebar_scroll_vel_y.abs() > 1.5
             || (self.local_master_scroll_y - self.local_master_scroll_target_y).abs() > 0.25
             || self.local_master_scroll_vel_y.abs() > 1.5
+            || (self.detail_desc_scroll_y - self.detail_desc_scroll_target_y).abs() > 0.25
+            || self.detail_desc_scroll_vel_y.abs() > 1.5
         {
             return true;
         }
@@ -4571,9 +4638,14 @@ impl AppUi {
         {
             return true;
         }
-        if self.route == PageRoute::LibAlbums
+        if (self.route == PageRoute::LibAlbums
             && self.albums_cover_flow
-            && (self.cover_flow_index - (self.cover_flow_target as f32)).abs() > 0.004
+            && (self.cover_flow_index - (self.cover_flow_target as f32)).abs() > 0.004)
+            || (self.route == PageRoute::LibPlaylists
+                && self.playlists_cover_flow
+                && (self.playlists_cover_flow_index - (self.playlists_cover_flow_target as f32))
+                    .abs()
+                    > 0.004)
         {
             return true;
         }
@@ -4785,6 +4857,8 @@ impl AppUi {
             || self.sidebar_scroll_vel_y.abs() > 1.5
             || (self.local_master_scroll_y - self.local_master_scroll_target_y).abs() > 0.25
             || self.local_master_scroll_vel_y.abs() > 1.5
+            || (self.detail_desc_scroll_y - self.detail_desc_scroll_target_y).abs() > 0.25
+            || self.detail_desc_scroll_vel_y.abs() > 1.5
         {
             return true;
         }
@@ -4852,9 +4926,14 @@ impl AppUi {
         {
             return true;
         }
-        if self.route == PageRoute::LibAlbums
+        if (self.route == PageRoute::LibAlbums
             && self.albums_cover_flow
-            && (self.cover_flow_index - (self.cover_flow_target as f32)).abs() > 0.004
+            && (self.cover_flow_index - (self.cover_flow_target as f32)).abs() > 0.004)
+            || (self.route == PageRoute::LibPlaylists
+                && self.playlists_cover_flow
+                && (self.playlists_cover_flow_index - (self.playlists_cover_flow_target as f32))
+                    .abs()
+                    > 0.004)
         {
             return true;
         }

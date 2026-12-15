@@ -17100,20 +17100,26 @@ fn playlist_detail_ux_play_centering_refresh_anim_and_more_menu() {
                 "play pill content clipped for {lang:?} start={start_idx:?} loading={loading}"
             );
 
-            let (hb_pill, hb_icon_r, hb_text_ink_r) = ui
-                .last_detail_hb_pill_layout
-                .expect("heartbeat pill layout must be recorded on liked playlist");
-            let hb_cx =
-                (hb_icon_r.x.min(hb_text_ink_r.x) + hb_icon_r.right().max(hb_text_ink_r.right()))
-                    * 0.5;
             assert!(
-                (hb_cx - hb_pill.center_x()).abs() <= 1.5,
-                "heartbeat pill off-center for {lang:?}: hb_cx={hb_cx} pill_cx={}",
-                hb_pill.center_x()
+                ui.last_detail_hb_pill_layout.is_none(),
+                "heartbeat pill must no longer appear inside playlist detail hero row"
             );
+            let lt_hr = ui
+                .hit_regions
+                .iter()
+                .find(|h| matches!(h.action, UiAction::OpenListenTogetherModal))
+                .expect("top-bar Listen Together button must exist on NetEase");
+            let hb_hr = ui
+                .hit_regions
+                .iter()
+                .find(|h| matches!(h.action, UiAction::StartNetEaseHeartbeatMode { .. }))
+                .expect("top-bar NetEase Heartbeat button must exist on NetEase");
             assert!(
-                hb_icon_r.x >= hb_pill.x + 8.0 && hb_text_ink_r.right() <= hb_pill.right() - 8.0,
-                "heartbeat pill content clipped for {lang:?}"
+                (hb_hr.rect.right() + 8.0 - lt_hr.rect.x).abs() <= 0.5
+                    && (hb_hr.rect.y - lt_hr.rect.y).abs() <= 0.5,
+                "NetEase Heartbeat button ({:?}) must sit immediately left of Listen Together ({:?})",
+                hb_hr.rect,
+                lt_hr.rect
             );
         }
     }
@@ -17910,26 +17916,30 @@ fn frosted_glass_resolution_pixel_and_cache_invalidation_proof() {
     let (cap_diff, cap_g25, cap_g100) =
         region_diff_and_contrast(&px_25, &px_100, RectF::new(360.0, 80.0, 520.0, 80.0));
     assert!(
-        cap_diff > 500_000,
-        "FrostedGlass capsule at 25% vs 100% must visibly differ (diff={cap_diff})"
+        cap_diff > 5_000,
+        "FrostedGlass capsule at 25% vs 100% backing fineness must produce distinct reconstructed texels (diff={cap_diff})"
     );
+    // Crucial: 100% fineness must keep perceptual blur radius constant (smooth frosted diffusion, NOT unblurred sharp squares!)
+    let ratio_cap = (cap_g100 / cap_g25.max(1.0)).clamp(0.0, 10.0);
     assert!(
-        cap_g100 > cap_g25 * 1.35,
-        "100% frosted resolution must preserve sharper fine-grain detail than 25% (grad25={cap_g25:.0}, grad100={cap_g100:.0})"
+        (0.65..=1.45).contains(&ratio_cap),
+        "100% frosted fineness must keep world blur radius invariant relative to 25% (grad25={cap_g25:.0}, grad100={cap_g100:.0}, ratio={ratio_cap:.2})"
     );
 
     let (pop_diff, pop_g25, pop_g100) =
         region_diff_and_contrast(&px_25, &px_100, RectF::new(360.0, 340.0, 520.0, 120.0));
+    let ratio_pop = (pop_g100 / pop_g25.max(1.0)).clamp(0.0, 10.0);
     assert!(
-        pop_diff > 500_000 && pop_g100 > pop_g25 * 1.35,
-        "Local FrostedGlass popover at 25% vs 100% must differ and sharpen (diff={pop_diff}, g25={pop_g25:.0}, g100={pop_g100:.0})"
+        pop_diff > 5_000 && (0.65..=1.45).contains(&ratio_pop),
+        "Local FrostedGlass popover at 25% vs 100% must scale backing fineness while keeping blur radius constant (diff={pop_diff}, g25={pop_g25:.0}, g100={pop_g100:.0})"
     );
 
     let (sb_diff, sb_g25, sb_g100) =
         region_diff_and_contrast(&px_25, &px_100, RectF::new(24.0, 80.0, 210.0, 660.0));
+    let ratio_sb = (sb_g100 / sb_g25.max(1.0)).clamp(0.0, 10.0);
     assert!(
-        sb_diff > 10_000 && sb_g100 > sb_g25,
-        "Custom-bg frosted sidebar at 25% vs 100% must differ and sharpen (diff={sb_diff}, g25={sb_g25:.0}, g100={sb_g100:.0})"
+        sb_diff > 2_000 && (0.65..=1.45).contains(&ratio_sb),
+        "Custom-bg frosted sidebar at 25% vs 100% must scale backing fineness while keeping blur radius constant (diff={sb_diff}, g25={sb_g25:.0}, g100={sb_g100:.0})"
     );
 
     if let Ok(dir) = std::env::var("AM_LIGHT_SAVE_W3_GLASS_PROOF_DIR") {
@@ -18286,6 +18296,303 @@ fn sidebar_reflection_continuous_during_album_open_settled_and_close() {
         }
         drop(ui);
     }
+
+    assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+    Theme::set_light_mode(prev_light);
+    drop(renderer);
+    destroy_offscreen_test_window(hwnd, com_init);
+}
+
+#[test]
+fn round5_frosted_fineness_heartbeat_desc_scroll_no_black_flash_and_playlists_coverflow() {
+    let prev_light = Theme::is_light();
+    Theme::reset_custom_palettes();
+    let (hwnd, com_init, mut renderer) =
+        create_offscreen_test_renderer(windows::core::w!("AMLightRound5Verification"));
+    renderer.resize(1280, 820, 1.0);
+
+    let proof_dir = std::env::var("AM_LIGHT_SAVE_ROUND5_PROOF_DIR")
+        .ok()
+        .map(std::path::PathBuf::from);
+    if let Some(ref d) = proof_dir {
+        let _ = std::fs::create_dir_all(d);
+    }
+
+    let make_art = |c0: (u8, u8, u8), c1: (u8, u8, u8)| -> crate::d2d_renderer::DecodedArtworkCpu {
+        let mut pixels = vec![0u8; 64 * 64 * 4];
+        for y in 0..64usize {
+            let fy = y as f32 / 63.0;
+            for x in 0..64usize {
+                let fx = x as f32 / 63.0;
+                let t = (fx * 0.55 + fy * 0.45).clamp(0.0, 1.0);
+                let i = (y * 64 + x) * 4;
+                pixels[i] = (c0.2 as f32 * (1.0 - t) + c1.2 as f32 * t).round() as u8;
+                pixels[i + 1] = (c0.1 as f32 * (1.0 - t) + c1.1 as f32 * t).round() as u8;
+                pixels[i + 2] = (c0.0 as f32 * (1.0 - t) + c1.0 as f32 * t).round() as u8;
+                pixels[i + 3] = 255;
+            }
+        }
+        let col0 = Color::rgb(c0.0, c0.1, c0.2);
+        let col1 = Color::rgb(c1.0, c1.1, c1.2);
+        crate::d2d_renderer::DecodedArtworkCpu {
+            pixels,
+            width: 64,
+            height: 64,
+            palette: [col0, col1, col0.lerp(col1, 0.5), col1],
+        }
+    };
+
+    // ------------------------------------------------------------------------
+    // 1. NetEase Top-Bar Heartbeat Mode Left of Listen Together + Scrollable Description
+    //    + Zero Black Flash on Album Track Thumbnails
+    // ------------------------------------------------------------------------
+    let album_card_url = "https://p1.example.test/round5_album_card.jpg".to_string();
+    let track_new_stem_url = "https://p2.example.test/round5_track_alt_cdn.jpg".to_string();
+    assert!(renderer.upload_decoded_artwork(
+        album_card_url.clone(),
+        make_art((238, 72, 96), (188, 38, 82)),
+        false,
+    ));
+    assert!(renderer.upload_decoded_artwork(
+        album_card_url.clone(),
+        make_art((238, 72, 96), (188, 38, 82)),
+        true,
+    ));
+    std::thread::sleep(std::time::Duration::from_millis(210));
+
+    let mut ui = AppUi::new(0);
+    ui.settings.playback_backend = PlaybackBackend::NetEase;
+    ui.settings.theme_mode = AppThemeMode::Dark;
+    ui.settings.set_surface_style(UiSurfaceStyle::FrostedGlass);
+    ui.settings.frosted_glass_resolution = 1.00;
+    ui.settings.frosted_glass_opacity = 0.56;
+    ui.settings.reduce_motion = false;
+    ui.sidebar_open_spring.snap(1.0);
+    ui.route_trans = 1.0;
+
+    let long_desc = "这是一张跨越十年的概念录音室专辑简介测试文本，包含多行详细介绍与幕后制作故事。\n\
+第二行：弦乐编制由伦敦交响乐团现场同期录制，保留了细腻的空间残响与动态层次。\n\
+第三行：母带工程采用全模拟磁带链路完成，人声与原声吉他在低频段呈现出温暖厚实的质感。\n\
+第四行：当鼠标悬停在简介区域滚动滚轮时，简介内容可独立平滑上下滚动，不会带动外部页面跳动。\n\
+第五行：滚动过程中顶部与底部自动生成柔和的立方渐变淡出过渡区域，抵达首尾边界时自动恢复完全清晰。\n\
+第六行：收尾段落用于验证滚动到底部时最后一行文字完整可读且无生硬截断。";
+
+    let mut tracks: Vec<AgentTrackInput> = (1..=6)
+        .map(|i| {
+            let mut t = test_track(
+                &format!("ne-tr-{i}"),
+                &format!("星河旅途 Track {i}"),
+                "Aurora Ensemble",
+            );
+            // Track points to an uncached secondary CDN stem initially!
+            t.artwork_url = Some(track_new_stem_url.clone());
+            t
+        })
+        .collect();
+
+    ui.pending_detail_id = "alb-r5".to_string();
+    ui.pending_detail_artwork = Some(album_card_url.clone());
+    ui.route = PageRoute::ContainerDetail {
+        kind: "ne-album".to_string(),
+        id: "alb-r5".to_string(),
+        title_hint: "星河旅途 · 十周年纪念版".to_string(),
+    };
+    ui.detail_loading = false;
+    ui.detail_data = Some(ContainerDetailData {
+        id: "alb-r5".to_string(),
+        kind: "ne-album".to_string(),
+        title: "星河旅途 · 十周年纪念版".to_string(),
+        subtitle: "Aurora Ensemble · 2026".to_string(),
+        description: long_desc.to_string(),
+        artwork_url: Some(album_card_url.clone()),
+        motion_video_url: None,
+        tracks: tracks.clone(),
+        related_albums: Vec::new(),
+        release_sections: Vec::new(),
+    });
+
+    ui.step_and_render_ex(&mut renderer, 0.016, false);
+
+    // Check 1A: NetEase Heartbeat sits in top bar immediately left of Listen Together (and zero hero pill)
+    let lt_hr = ui
+        .hit_regions
+        .iter()
+        .find(|h| matches!(h.action, UiAction::OpenListenTogetherModal))
+        .expect("NetEase top-bar Listen Together must exist")
+        .rect;
+    let hb_rects: Vec<RectF> = ui
+        .hit_regions
+        .iter()
+        .filter(|h| matches!(h.action, UiAction::StartNetEaseHeartbeatMode { .. }))
+        .map(|h| h.rect)
+        .collect();
+    assert_eq!(
+        hb_rects.len(),
+        1,
+        "NetEase must render exactly one Heartbeat button (in top bar)"
+    );
+    assert!(
+        (hb_rects[0].right() + 8.0 - lt_hr.x).abs() <= 0.5
+            && (hb_rects[0].y - lt_hr.y).abs() <= 0.5
+            && hb_rects[0].y < TOP_BAR_GUARD_H,
+        "Heartbeat ({:?}) must sit in top bar 8px left of Listen Together ({:?})",
+        hb_rects[0],
+        lt_hr
+    );
+
+    if let Some(ref d) = proof_dir {
+        renderer
+            .save_backbuffer_to_png(&d.join("round5_02_top_bar_heartbeat_left_of_lt_1280x820.png"))
+            .expect("save round5_02");
+    }
+
+    // Check 1B: Track row #1 thumbnail already shows bright crimson fallback cover (never dark BG_ELEVATED!),
+    // AND stays bright with zero black dip when `track_new_stem_url` uploads as brand-new AND after aggressive memory trim!
+    let sample_row1_thumb_red = |r: &mut D2DRenderer| -> u8 {
+        let (_, _, px) = r.readback_backbuffer_bgra().expect("readback");
+        let tx = (Theme::SIDEBAR_WIDTH + 32.0 + 21.0) as usize;
+        let mut best_r = 0u8;
+        for y in 360..480usize {
+            let i = (y * 1280 + tx) * 4;
+            best_r = best_r.max(px[i + 2]);
+        }
+        best_r
+    };
+    let r_before_upload = sample_row1_thumb_red(&mut renderer);
+    assert!(
+        r_before_upload > 160,
+        "Track row thumb must immediately display cached album cover fallback instead of black box (red={r_before_upload})"
+    );
+
+    // Upload brand-new secondary-stem track cover (inside 180ms fade_in_start window!)
+    assert!(renderer.upload_decoded_artwork(
+        track_new_stem_url.clone(),
+        make_art((242, 80, 102), (196, 42, 86)),
+        false,
+    ));
+    ui.step_and_render_ex(&mut renderer, 0.004, false);
+    let r_during_fade = sample_row1_thumb_red(&mut renderer);
+    assert!(
+        r_during_fade > 160,
+        "Track row thumb must crossfade over cached album cover with ZERO black dip during fade_in_start (red={r_during_fade})"
+    );
+
+    // Simulate aggressive route memory trim (`seen_art_stems` must remember already-seen covers!)
+    renderer.set_aggressive_memory_release(true);
+    renderer.perform_aggressive_memory_trim(false);
+    let _ = renderer.remove_cached_thumb_for_test(&track_new_stem_url);
+    assert!(renderer.upload_decoded_artwork(
+        track_new_stem_url.clone(),
+        make_art((242, 80, 102), (196, 42, 86)),
+        false,
+    ));
+    assert!(
+        !renderer.is_thumb_fading_for_test(&track_new_stem_url),
+        "Re-uploading an already-seen track cover after aggressive route trim must NOT reset fade_in_start to black!"
+    );
+    renderer.set_aggressive_memory_release(false);
+    tracks[0].artwork_url = None;
+    if let Some(mut reloaded) = ui.detail_data.clone() {
+        reloaded.tracks = tracks;
+        ui.apply_loaded_container_detail(reloaded);
+    }
+    assert_eq!(
+        ui.detail_data.as_ref().unwrap().tracks[0].artwork_url.as_deref(),
+        Some(track_new_stem_url.as_str()),
+        "SWR detail reload must preserve existing track artwork_url if incoming track has None"
+    );
+
+    // Check 1C: Scrollable Album & Artist Description + Top/Bottom Fade-Out
+    assert!(
+        ui.detail_desc_max_scroll_y > 30.0 && ui.detail_desc_rect.w > 200.0,
+        "Overflowing album description must expose scrollable box (max_sc={}, rect={:?})",
+        ui.detail_desc_max_scroll_y,
+        ui.detail_desc_rect
+    );
+    let desc_center = (ui.detail_desc_rect.center_x(), ui.detail_desc_rect.center_y());
+    ui.on_mouse_move(desc_center.0, desc_center.1);
+    ui.on_wheel(-1.5);
+    for _ in 0..18 {
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+    }
+    assert!(
+        ui.detail_desc_scroll_y > 12.0 && ui.scroll_y.abs() < 0.01,
+        "Wheel inside description must scroll detail_desc_scroll_y ({}) without scrolling outer page ({})",
+        ui.detail_desc_scroll_y,
+        ui.scroll_y
+    );
+    if let Some(ref d) = proof_dir {
+        renderer
+            .save_backbuffer_to_png(&d.join("round5_03_scrollable_desc_fade_1280x820.png"))
+            .expect("save round5_03");
+    }
+
+    // ------------------------------------------------------------------------
+    // 2. Double-Clicking "所有播放列表" Enters Full-Window Adaptive Playlists Cover Flow
+    // ------------------------------------------------------------------------
+    let palette_pairs = [
+        ((244, 63, 94), (159, 18, 57)),
+        ((56, 189, 248), (3, 105, 161)),
+        ((168, 85, 247), (107, 33, 168)),
+        ((16, 185, 129), (4, 120, 87)),
+        ((251, 146, 60), (194, 65, 12)),
+        ((99, 102, 241), (55, 48, 163)),
+        ((236, 72, 153), (157, 23, 77)),
+        ((34, 211, 238), (14, 116, 144)),
+        ((250, 204, 21), (161, 98, 7)),
+    ];
+    let mut pl_cards = Vec::new();
+    for (idx, (c0, c1)) in palette_pairs.iter().enumerate() {
+        let u = format!("https://example.test/r5_pl_{idx}.jpg");
+        assert!(renderer.upload_decoded_artwork(u.clone(), make_art(*c0, *c1), false));
+        assert!(renderer.upload_decoded_artwork(u.clone(), make_art(*c0, *c1), true));
+        pl_cards.push(MediaCardItem {
+            id: format!("pl-cf-{idx}"),
+            kind: "ne-playlist".to_string(),
+            title: format!("精选歌单 Vol.{}", idx + 1),
+            subtitle: format!("{} 首歌曲", 18 + idx * 3),
+            description: String::new(),
+            artwork_url: Some(u),
+            badge: None,
+            track_input: None,
+        });
+    }
+    std::thread::sleep(std::time::Duration::from_millis(210));
+    ui.sidebar_playlists = pl_cards.clone();
+    ui.lib_cards.insert("playlists".to_string(), pl_cards);
+    ui.banner_text = None;
+
+    // Simulate double-click on "所有播放列表" from ContainerDetail:
+    // Click 1 -> navigates to LibPlaylists (grid); Click 2 -> enters Playlists Cover Flow!
+    ui.execute_action(UiAction::Navigate(PageRoute::LibPlaylists));
+    assert_eq!(ui.route, PageRoute::LibPlaylists);
+    assert!(!ui.playlists_cover_flow);
+    ui.execute_action(UiAction::Navigate(PageRoute::LibPlaylists));
+    assert!(
+        ui.playlists_cover_flow && ui.is_playlists_cover_flow_active(),
+        "Double-clicking All Playlists must enter Playlists Cover Flow"
+    );
+    assert!(
+        ui.banner_text.is_none(),
+        "Entering Playlists Cover Flow must produce zero easter-egg toast"
+    );
+
+    ui.playlists_cover_flow_target = 4;
+    ui.playlists_cover_flow_index = 4.0;
+    ui.route_trans = 1.0;
+    ui.step_and_render_ex(&mut renderer, 0.016, false);
+
+    if let Some(ref d) = proof_dir {
+        renderer
+            .save_backbuffer_to_png(&d.join("round5_04_playlists_coverflow_1280x820.png"))
+            .expect("save round5_04");
+    }
+
+    // Verify wheel / arrow / Esc / ToggleAlbumsCoverFlow work cleanly on Playlists Cover Flow
+    assert!(ui.on_cover_flow_key(0x27));
+    assert_eq!(ui.playlists_cover_flow_target, 5);
+    assert!(ui.handle_escape_key());
+    assert!(!ui.playlists_cover_flow);
 
     assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
     Theme::set_light_mode(prev_light);

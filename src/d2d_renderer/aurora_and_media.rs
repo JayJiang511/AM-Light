@@ -997,6 +997,21 @@ impl D2DRenderer {
             .is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(200))
     }
 
+    #[cfg(test)]
+    pub fn remove_cached_thumb_for_test(&mut self, key: &str) -> bool {
+        let stem = crate::viz_support::artwork_canonical_stem(key);
+        self.thumb_cache.remove(&stem).is_some()
+    }
+
+    #[cfg(test)]
+    pub fn is_thumb_fading_for_test(&self, key: &str) -> bool {
+        let stem = crate::viz_support::artwork_canonical_stem(key);
+        self.thumb_cache
+            .get(&stem)
+            .and_then(|c| c.fade_in_start)
+            .is_some()
+    }
+
     #[inline]
     pub fn artwork_upload_gen(&self) -> u64 {
         self.art_upload_gen
@@ -1045,8 +1060,11 @@ impl D2DRenderer {
             self.thumb_cache.contains_key(&stem) || self.hero_cache.contains_key(&stem);
         self.art_upload_gen = self.art_upload_gen.wrapping_add(1);
         let is_brand_new = self.seen_art_stems.insert(stem.clone()) && !already_visible;
-        if self.seen_art_stems.len() > 2048 {
-            self.seen_art_stems.clear();
+        if self.seen_art_stems.len() > 4096 {
+            let tc = &self.thumb_cache;
+            let hc = &self.hero_cache;
+            self.seen_art_stems
+                .retain(|s| tc.contains_key(s) || hc.contains_key(s));
         }
 
         let stride = decoded_cpu.width * 4;
@@ -1575,7 +1593,12 @@ impl D2DRenderer {
         // Smooth 180ms cubic ease-out fade-in ONLY on brand-new unseen covers;
         // already-cached or resolution-upgraded covers render at full opacity with ZERO black frame!
         let fade_mul = if let Some(fm) = Self::artwork_fade_mul(art) {
-            self.fill_rounded_rect(rect, radius, Theme::BG_ELEVATED);
+            let placeholder_bg = if self.light_mode {
+                Theme::LIGHT_BG_ELEVATED
+            } else {
+                Theme::BG_ELEVATED
+            };
+            self.fill_rounded_rect(rect, radius, placeholder_bg);
             fm
         } else {
             1.0
@@ -1622,7 +1645,12 @@ impl D2DRenderer {
                         return true;
                     }
                 }
-                self.fill_rounded_rect(rect, radius, Theme::BG_ELEVATED);
+                let placeholder_bg = if self.light_mode {
+                    Theme::LIGHT_BG_ELEVATED
+                } else {
+                    Theme::BG_ELEVATED
+                };
+                self.fill_rounded_rect(rect, radius, placeholder_bg);
                 self.paint_cached_artwork_entry(p_art, rect, radius, opacity * fade_mul);
             } else {
                 self.paint_cached_artwork_entry(p_art, rect, radius, opacity);
@@ -1636,7 +1664,12 @@ impl D2DRenderer {
                 return true;
             }
             let fade_mul = if let Some(fm) = Self::artwork_fade_mul(fb_art) {
-                self.fill_rounded_rect(rect, radius, Theme::BG_ELEVATED);
+                let placeholder_bg = if self.light_mode {
+                    Theme::LIGHT_BG_ELEVATED
+                } else {
+                    Theme::BG_ELEVATED
+                };
+                self.fill_rounded_rect(rect, radius, placeholder_bg);
                 fm
             } else {
                 1.0

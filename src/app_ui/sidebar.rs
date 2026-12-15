@@ -448,7 +448,7 @@ impl AppUi {
             || self.has_active_album_bg_motion()
             || !self.sidebar_open_spring.is_settled_norm()
             || (self.route_trans - 1.0).abs() > 0.002
-            || (self.route == PageRoute::LibAlbums && self.albums_cover_flow)
+            || self.is_any_cover_flow_active()
             || self.has_settling_toggle
         {
             return None;
@@ -571,7 +571,7 @@ impl AppUi {
                 is_solid,
                 allow_live_glass,
             );
-        } else if !skip_backdrop && self.is_albums_cover_flow_active() {
+        } else if !skip_backdrop && self.is_any_cover_flow_active() {
             let sb_base = self.sidebar_frosted_base_tint();
             r.draw_frosted_custom_bg_sidebar(
                 sb,
@@ -3692,6 +3692,50 @@ impl AppUi {
             self.hit_regions.push(HitRegion {
                 rect: lt_r,
                 action: UiAction::OpenListenTogetherModal,
+            });
+
+            // NetEase Heartbeat Mode ("心动模式") button placed immediately left of Listen Together ("一起听")
+            let hb_r = RectF::new(lt_r.x - 8.0 - bh, ty, bh, bh);
+            let hb_hov = hb_r.contains(self.mouse_pos.0, self.mouse_pos.1);
+            let hb_hov_t = self.eval_hover_alpha(fnv1a_hover_key("tb_fn", "ne_hb"), hb_hov);
+            r.draw_liquid_glass_floating_button(
+                hb_r,
+                br,
+                GlassBtnVariant::Regular,
+                hb_hov,
+                self.mouse_down,
+                self.mouse_pos,
+                self.glass_off(),
+            );
+            r.draw_icon(
+                SfIcon::Heartbeat,
+                hb_r.inset(8.5, 8.5),
+                Theme::text_secondary().lerp(Theme::text_primary(), hb_hov_t),
+            );
+            let (seed_song, seed_playlist) = if matches!(self.route, PageRoute::ContainerDetail { .. }) {
+                if let Some(ref det) = self.detail_data {
+                    if (det.kind == "ne-playlist" || det.kind.contains("playlist"))
+                        && netease_api::is_liked_music_playlist(&det.title, None)
+                    {
+                        (
+                            det.tracks.first().map(|t| t.effective_adam_id()),
+                            Some(det.id.clone()),
+                        )
+                    } else {
+                        (None, None)
+                    }
+                } else {
+                    (None, None)
+                }
+            } else {
+                (None, None)
+            };
+            self.hit_regions.push(HitRegion {
+                rect: hb_r,
+                action: UiAction::StartNetEaseHeartbeatMode {
+                    song_id: seed_song,
+                    playlist_id: seed_playlist,
+                },
             });
         }
         {
