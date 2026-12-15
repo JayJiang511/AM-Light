@@ -1185,10 +1185,81 @@ impl D2DRenderer {
         self.upload_decoded_artwork(key, decoded, hero_res)
     }
 
-    /// Draws a classic Apple Cover Flow 2.5D tilted album sleeve with subtle side shading
-    /// and a glossy inverted mirror reflection fading cleanly into the dark floor.
+    /// Returns a cached vertical alpha-fade linear gradient brush (`1.0 -> 0.0` with smooth
+    /// falloff in `D2D1_GAMMA_1_0` + `CLAMP`) used as a `PushLayer` `opacityBrush` for Cover Flow
+    /// mirror reflections (`0` COM allocations per frame after warm-up).
+    pub(in crate::d2d_renderer) fn get_or_create_cover_flow_refl_mask(
+        &self,
+        x0: f32,
+        y0: f32,
+        x1: f32,
+        y1: f32,
+    ) -> Option<ID2D1LinearGradientBrush> {
+        const KEY: (u8, u64) = (2u8, 0);
+        unsafe {
+            if let Some(brush) = self.linear_grad_cache.borrow_mut().get_touch(&KEY).cloned() {
+                brush.SetStartPoint(pt2(x0, y0));
+                brush.SetEndPoint(pt2(x1, y1));
+                brush.SetOpacity(1.0);
+                brush.SetTransform(&Matrix3x2::identity());
+                return Some(brush);
+            }
+            let stop = |position: f32, a: f32| D2D1_GRADIENT_STOP {
+                position,
+                color: D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a,
+                },
+            };
+            let stops = [
+                stop(0.00, 1.00),
+                stop(0.24, 0.56),
+                stop(0.54, 0.20),
+                stop(0.82, 0.04),
+                stop(1.00, 0.00),
+            ];
+            let coll = ID2D1RenderTarget::CreateGradientStopCollection(
+                &self.dc,
+                &stops,
+                D2D1_GAMMA_1_0,
+                D2D1_EXTEND_MODE_CLAMP,
+            )
+            .ok()?;
+            let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                startPoint: pt2(x0, y0),
+                endPoint: pt2(x1, y1),
+            };
+            let grad = self.dc.CreateLinearGradientBrush(&props, None, &coll).ok()?;
+            self.linear_grad_cache
+                .borrow_mut()
+                .insert(KEY, grad.clone(), LINEAR_GRAD_CACHE_CAP);
+            Some(grad)
+        }
+    }
+
+    #[inline]
+    fn cover_flow_sleeve_transform(rect: RectF, tilt_skew_y: f32, scale_x: f32) -> Matrix3x2 {
+        let cx = rect.center_x();
+        let sx = scale_x.clamp(0.35, 1.25);
+        let sk = tilt_skew_y.clamp(-0.42, 0.42);
+        Matrix3x2 {
+            M11: sx,
+            M12: sk,
+            M21: 0.0,
+            M22: 1.0,
+            M31: cx * (1.0 - sx),
+            M32: -cx * sk,
+        }
+    }
+
+    /// Draws only the glossy inverted mirror reflection of a Cover Flow sleeve (Pass 1 of 2-pass
+    /// Cover Flow rendering so translucent reflections never paint over adjacent opaque sleeves).
+    /// Fades strictly to true transparency (`alpha -> 0.0`) via a `PushLayer` `opacityBrush` tilted
+    /// parallel to the sleeve's bottom edge — zero opaque background-colored fade rectangles.
     #[allow(clippy::too_many_arguments)]
-    pub fn draw_cover_flow_sleeve(
+    pub fn draw_cover_flow_sleeve_reflection(
         &self,
         art_url: Option<&str>,
         rect: RectF,
@@ -1201,100 +1272,158 @@ impl D2DRenderer {
         if rect.w <= 2.0 || rect.h <= 2.0 {
             return;
         }
-        let cx = rect.center_x();
-        let cy = rect.center_y();
-        let sx = scale_x.clamp(0.35, 1.25);
-        let sk = tilt_skew_y.clamp(-0.42, 0.42);
-        let sleeve_xf = Matrix3x2 {
-            M11: sx,
-            M12: sk,
-            M21: 0.0,
-            M22: 1.0,
-            M31: cx * (1.0 - sx),
-            M32: -cx * sk,
-        };
+        let refl_peak =
+            (reflection_alpha * if self.light_mode { 0.34 } else { 0.46 }).clamp(0.0, 0.58);
+        if refl_peak <= 0.015 {
+            return;
+        }
         let radius = if is_center { 12.0 } else { 9.0 };
+        let sleeve_xf = Self::cover_flow_sleeve_transform(rect, tilt_skew_y, scale_x);
         let mut saved_xf = Matrix3x2::identity();
         unsafe {
             self.dc.GetTransform(&mut saved_xf);
         }
         let composed_sleeve_xf = mat3x2_mul(&sleeve_xf, &saved_xf);
 
-        // 1. Glossy inverted mirror reflection beneath the sleeve (exact parallel tilt with bottom edge)
-        if reflection_alpha > 0.02 {
-            let refl_h = (rect.h * 0.46).max(24.0);
-            let floor_y = rect.bottom() + 2.0;
-            // Flip vertically around `floor_y` while preserving identical `+sk` vertical shear so
-            // the reflected top edge stays parallel and 4 DIP below the tilted sleeve bottom edge.
-            let refl_xf = Matrix3x2 {
-                M11: sx,
-                M12: sk,
-                M21: 0.0,
-                M22: -1.0,
-                M31: cx * (1.0 - sx),
-                M32: floor_y * 2.0 - cx * sk,
-            };
-            let composed_refl_xf = mat3x2_mul(&refl_xf, &saved_xf);
-            unsafe {
-                self.dc.SetTransform(&composed_refl_xf);
-            }
-            let refl_clip = RectF::new(
-                rect.x - 2.0,
-                rect.bottom() - refl_h,
-                rect.w + 4.0,
-                refl_h + 2.0,
-            );
-            self.push_clip(refl_clip);
-            let drew_ref = art_url
-                .filter(|u| !u.is_empty())
-                .is_some_and(|u| self.draw_rounded_artwork(u, is_center, rect, radius, reflection_alpha * 0.42));
-            if !drew_ref {
-                self.fill_rounded_rect(
-                    rect,
-                    radius,
-                    Theme::bg_elevated().with_alpha(reflection_alpha * 0.35),
-                );
-            }
-            self.pop_clip();
-            unsafe {
-                self.dc.SetTransform(&composed_sleeve_xf);
-            }
-            let fade_r = RectF::new(rect.x - 4.0, floor_y, rect.w + 8.0, refl_h + 10.0);
-            let floor_base = if self.light_mode {
-                Theme::LIGHT_BG_PRIMARY
-            } else {
-                Color::rgb(14, 14, 18)
-            };
-            self.fill_linear_gradient_rect(
-                fade_r,
-                0.0,
-                fade_r.x,
-                fade_r.y,
-                fade_r.x,
-                fade_r.bottom(),
-                floor_base.with_alpha(0.30),
-                floor_base.with_alpha(1.0),
-            );
-        }
-
-        // 2. Main 2.5D Album Sleeve
+        let refl_gap = 1.5;
+        let refl_top = rect.bottom() + refl_gap;
+        let refl_h = (rect.h * 0.42).clamp(24.0, rect.h);
+        let refl_full_rect = RectF::new(rect.x, refl_top, rect.w, rect.h);
+        let refl_bounds = RectF::new(rect.x - 1.0, refl_top - 1.0, rect.w + 2.0, refl_h + 2.0);
         unsafe {
             self.dc.SetTransform(&composed_sleeve_xf);
         }
-        let shadow_off = if is_center { 12.0 } else { 6.0 };
+        if let Some(mask_brush) = self.get_or_create_cover_flow_refl_mask(
+            rect.x,
+            refl_top,
+            rect.x,
+            refl_top + refl_h,
+        ) {
+            if let Ok(opacity_brush) = mask_brush.cast() {
+                let cached_art = art_url
+                    .filter(|u| !u.is_empty())
+                    .and_then(|u| self.lookup_cached_artwork(u, is_center));
+                let art_fade_mul = cached_art
+                    .as_ref()
+                    .and_then(|(_, art)| Self::artwork_fade_mul(art))
+                    .unwrap_or(1.0);
+                let layer_opacity = (refl_peak * art_fade_mul).clamp(0.0, 1.0);
+                if layer_opacity > 0.005 {
+                    unsafe {
+                        let lp = D2D1_LAYER_PARAMETERS1 {
+                            contentBounds: to_d2d_rect(refl_bounds),
+                            geometricMask: std::mem::ManuallyDrop::new(None),
+                            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                            maskTransform: Matrix3x2::identity(),
+                            opacity: layer_opacity,
+                            opacityBrush: std::mem::ManuallyDrop::new(Some(opacity_brush)),
+                            layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+                        };
+                        self.dc.PushLayer(&lp, None);
+
+                        if let Some((_, art)) = cached_art {
+                            self.touch_art_entry(art);
+                            let fw = (art.width as f32).max(1.0);
+                            let fh = (art.height as f32).max(1.0);
+                            let scale = (rect.w / fw).max(rect.h / fh);
+                            let draw_w = fw * scale;
+                            let draw_h = fh * scale;
+                            let tx = rect.x + (rect.w - draw_w) * 0.5;
+                            // Flip vertically so the exact bottom of the center-cropped cover
+                            // aligns flush at `refl_top` right below the sleeve bottom edge.
+                            let ty_refl = refl_top + (rect.h + draw_h) * 0.5;
+                            art.brush.SetOpacity(1.0);
+                            art.brush.SetTransform(&Matrix3x2 {
+                                M11: scale,
+                                M12: 0.0,
+                                M21: 0.0,
+                                M22: -scale,
+                                M31: tx,
+                                M32: ty_refl,
+                            });
+                            self.fill_continuous_rounded_rect_with_brush(
+                                refl_full_rect,
+                                radius,
+                                &art.brush,
+                            );
+                        } else {
+                            self.fill_rounded_rect(refl_full_rect, radius, Theme::bg_elevated());
+                        }
+                        if dim_alpha > 0.01 {
+                            self.fill_rounded_rect(
+                                refl_full_rect,
+                                radius,
+                                if self.light_mode {
+                                    Color::rgba(
+                                        255,
+                                        255,
+                                        255,
+                                        (dim_alpha * 0.45).clamp(0.0, 0.50),
+                                    )
+                                } else {
+                                    Color::rgba(6, 6, 10, (dim_alpha * 0.85).clamp(0.0, 0.80))
+                                },
+                            );
+                        }
+                        self.dc.PopLayer();
+                        let _ = std::mem::ManuallyDrop::into_inner(lp.opacityBrush);
+                    }
+                }
+            }
+        }
+        unsafe {
+            self.dc.SetTransform(&saved_xf);
+        }
+    }
+
+    /// Draws only the opaque 2.5D tilted album sleeve body (Pass 2 of 2-pass Cover Flow rendering).
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_cover_flow_sleeve_body(
+        &self,
+        art_url: Option<&str>,
+        rect: RectF,
+        tilt_skew_y: f32,
+        scale_x: f32,
+        dim_alpha: f32,
+        is_center: bool,
+    ) {
+        if rect.w <= 2.0 || rect.h <= 2.0 {
+            return;
+        }
+        let radius = if is_center { 12.0 } else { 9.0 };
+        let sleeve_xf = Self::cover_flow_sleeve_transform(rect, tilt_skew_y, scale_x);
+        let mut saved_xf = Matrix3x2::identity();
+        unsafe {
+            self.dc.GetTransform(&mut saved_xf);
+            let composed_sleeve_xf = mat3x2_mul(&sleeve_xf, &saved_xf);
+            self.dc.SetTransform(&composed_sleeve_xf);
+        }
+        let shadow_dx = if tilt_skew_y.abs() < 0.02 {
+            0.0
+        } else if tilt_skew_y > 0.0 {
+            3.0
+        } else {
+            -3.0
+        };
+        let shadow_off = if is_center { 3.0 } else { 2.0 };
         self.fill_rounded_rect(
-            RectF::new(rect.x + 2.0, rect.y + shadow_off, rect.w - 4.0, rect.h),
-            radius,
+            RectF::new(
+                rect.x + shadow_dx - if is_center { 2.0 } else { 1.0 },
+                rect.y + shadow_off,
+                rect.w + if is_center { 4.0 } else { 2.0 },
+                rect.h,
+            ),
+            radius + 1.0,
             Color::rgba(
                 0,
                 0,
                 0,
                 if self.light_mode {
-                    if is_center { 0.22 } else { 0.14 }
+                    if is_center { 0.16 } else { 0.10 }
                 } else if is_center {
-                    0.52
+                    0.42
                 } else {
-                    0.36
+                    0.28
                 },
             ),
         );
@@ -1336,10 +1465,34 @@ impl D2DRenderer {
             },
             if is_center { 1.3 } else { 1.0 },
         );
-        let _ = cy;
         unsafe {
             self.dc.SetTransform(&saved_xf);
         }
+    }
+
+    /// Draws a classic Apple Cover Flow 2.5D tilted album sleeve with subtle side shading
+    /// and a glossy inverted mirror reflection fading cleanly to true transparency (`alpha -> 0.0`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_cover_flow_sleeve(
+        &self,
+        art_url: Option<&str>,
+        rect: RectF,
+        tilt_skew_y: f32,
+        scale_x: f32,
+        dim_alpha: f32,
+        reflection_alpha: f32,
+        is_center: bool,
+    ) {
+        self.draw_cover_flow_sleeve_reflection(
+            art_url,
+            rect,
+            tilt_skew_y,
+            scale_x,
+            dim_alpha,
+            reflection_alpha,
+            is_center,
+        );
+        self.draw_cover_flow_sleeve_body(art_url, rect, tilt_skew_y, scale_x, dim_alpha, is_center);
     }
 
     pub(in crate::d2d_renderer) fn lookup_cached_artwork(&self, key: &str, hero_res: bool) -> Option<(String, &CachedArtwork)> {

@@ -161,6 +161,9 @@ impl AppUi {
             return;
         }
         if self.route == PageRoute::LibAlbums && self.albums_cover_flow {
+            if self.mouse_pos.0 > 0.0 && self.mouse_pos.0 < self.last_sb_right_x {
+                return;
+            }
             let count = self.lib_cards.get("albums").map(|v| v.len()).unwrap_or(0);
             if count > 0 {
                 let step = if delta_notches > 0.0 { -1 } else { 1 };
