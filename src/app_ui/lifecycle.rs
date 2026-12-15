@@ -866,6 +866,86 @@ impl AppUi {
             self.scan_local_library(false);
         }
         self.sync_desktop_lyrics();
+        self.sync_companion_gateway();
+    }
+
+    pub(in crate::app_ui) fn resolve_or_create_companion_token(
+        &mut self,
+    ) -> Result<(String, bool), String> {
+        use crate::plugins::companion_gateway as gw;
+        if let Some(enc) = self.settings.companion_gateway_token_enc.as_deref() {
+            if let Ok(tok) = gw::unprotect_token(enc) {
+                if !tok.trim().is_empty() {
+                    self.plugins_ui.companion_token_masked = Some(gw::mask_token(&tok));
+                    return Ok((tok, false));
+                }
+            }
+        }
+        let tok = gw::generate_token();
+        let enc = gw::protect_token(&tok)?;
+        self.settings.companion_gateway_token_enc = Some(enc);
+        self.plugins_ui.companion_token_masked = Some(gw::mask_token(&tok));
+        Ok((tok, true))
+    }
+
+    pub(in crate::app_ui) fn sync_companion_gateway(&mut self) {
+        use crate::plugins::companion_gateway as gw;
+        if self.wake_hwnd == 0 || crate::paths::is_test_sandbox() || self.plugins_ui.test_only {
+            return;
+        }
+        if !self.settings.companion_gateway_enabled {
+            gw::stop();
+            self.plugins_ui.companion_error = None;
+            if self.plugins_ui.companion_token_masked.is_none() {
+                if let Some(enc) = self.settings.companion_gateway_token_enc.as_deref() {
+                    if let Ok(mut tok) = gw::unprotect_token(enc) {
+                        self.plugins_ui.companion_token_masked = Some(gw::mask_token(&tok));
+                        unsafe {
+                            crate::plugins::secret_store::zeroize_bytes(tok.as_bytes_mut());
+                        }
+                    }
+                }
+            }
+            self.plugins_ui.bump_rev();
+            return;
+        }
+        let (tok, created) = match self.resolve_or_create_companion_token() {
+            Ok(v) => v,
+            Err(err) => {
+                self.plugins_ui.companion_error = Some(err);
+                self.plugins_ui.bump_rev();
+                return;
+            }
+        };
+        if created {
+            self.save_settings();
+        }
+        let port = if self.settings.companion_gateway_port == 0 {
+            gw::DEFAULT_COMPANION_PORT
+        } else {
+            self.settings.companion_gateway_port
+        };
+        match gw::start_with_handle(self.rt.handle(), port, tok) {
+            Ok(_addr) => {
+                self.plugins_ui.companion_error = None;
+                let playing = self.smtc.active && self.smtc.status == "Playing";
+                let paused = self.smtc.active && self.smtc.status == "Paused";
+                gw::publish_playback_if_running(
+                    &self.smtc.title,
+                    &self.smtc.artist,
+                    &self.smtc.album,
+                    playing,
+                    paused,
+                    self.smtc.position_sec,
+                    self.smtc.duration_sec,
+                    &self.smtc.backend_mode,
+                );
+            }
+            Err(err) => {
+                self.plugins_ui.companion_error = Some(format!("端口 {port} 启动失败：{err}"));
+            }
+        }
+        self.plugins_ui.bump_rev();
     }
 
     #[inline]
@@ -1050,6 +1130,7 @@ impl AppUi {
         local_media::stop_watcher();
         self.lyrics_webview_host.unmount();
         crate::plugins::bridge::shutdown_rpc_plugins();
+        crate::plugins::companion_gateway::stop();
     }
 
     pub fn cancel_am_library_sync(&mut self, show_banner: bool) {
@@ -3271,6 +3352,8 @@ impl AppUi {
                     seg_fold ^= k.rotate_left((q & 31) as u32) ^ (q << 36);
                 }
                 seg_fold.hash(&mut ch);
+                self.settings.companion_gateway_enabled.hash(&mut ch);
+                self.settings.companion_gateway_port.hash(&mut ch);
                 self.plugins_ui.hash_fingerprint(&mut ch);
             }
             PageRoute::Visualizer => {}

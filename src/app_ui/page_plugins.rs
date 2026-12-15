@@ -9,6 +9,7 @@
 //! eliminating cross-row collision and oscillation by construction.
 
 use super::settings_nav::SettingsSectionId;
+use super::settings_widgets::SettingsToggleId;
 use super::*;
 use crate::plugins::{
     PluginCapability, PluginKind, PluginRegistry, PluginRuntimeStatus, PluginSummary,
@@ -93,6 +94,10 @@ pub struct PluginsUiState {
     pub test_only: bool,
     /// Optional isolated registry (e.g. opened under `ScopedTestDataDir`).
     pub registry_override: Option<Arc<PluginRegistry>>,
+    /// Display-safe masked companion gateway Bearer token (never stores plaintext).
+    pub companion_token_masked: Option<String>,
+    /// Last companion gateway startup/DPAPI error message, if any.
+    pub companion_error: Option<String>,
     #[cfg(test)]
     pub(crate) seen_toggle_keys_this_frame: HashSet<String>,
 }
@@ -259,6 +264,10 @@ impl PluginsUiState {
         self.url_input.len().hash(state);
         self.active_slider_drag.is_some().hash(state);
         self.status_msg.hash(state);
+        self.companion_token_masked.hash(state);
+        self.companion_error.hash(state);
+        crate::plugins::companion_gateway::is_running().hash(state);
+        crate::plugins::companion_gateway::active_client_count().hash(state);
         let sm = self.effective_safe_mode();
         sm.active.hash(state);
         std::mem::discriminant(&sm.reason).hash(state);
@@ -3152,9 +3161,8 @@ impl AppUi {
                     false,
                 );
             }
-            return y + empty_h + 18.0;
-        }
-
+            y += empty_h + 18.0;
+        } else {
         let inner_w = (cw - 36.0).max(160.0);
         let desc_col = if is_light {
             Theme::text_secondary()
@@ -3485,8 +3493,204 @@ impl AppUi {
 
             y += card_h + 12.0;
         }
+        y += 8.0;
+        }
 
-        y + 8.0
+        self.draw_companion_gateway_card(r, cx, y, cw, view_h)
+    }
+
+    /// Renders the compact `"外部挂件与直播接口"` inset-grouped card at the bottom of the
+    /// Settings -> Plugins & Extensions sub-page.
+    fn draw_companion_gateway_card(
+        &mut self,
+        r: &mut D2DRenderer,
+        cx: f32,
+        y: f32,
+        cw: f32,
+        view_h: f32,
+    ) -> f32 {
+        use crate::plugins::companion_gateway as gw;
+        let is_light = Theme::is_light();
+        let row1_h = 56.0f32;
+        let row2_h = 42.0f32;
+        let row3_h = 48.0f32;
+        let card_h = row1_h + row2_h + row3_h;
+        let footer_text = self
+            .plugins_ui
+            .companion_error
+            .clone()
+            .unwrap_or_else(|| {
+                "默认关闭且零后台开销。令牌使用 Windows DPAPI 加密保存，仅接受本机 Host 与 Origin 请求。"
+                    .to_string()
+            });
+        let foot_lines =
+            estimate_wrapped_lines(r, &footer_text, 11.8, 400, (cw - 36.0).max(160.0), 3);
+        let foot_h = (foot_lines as f32) * 16.5;
+        let sec_h = 27.0 + card_h + 6.0 + foot_h + 14.0;
+
+        if y + sec_h >= -60.0 && y <= view_h + 60.0 {
+            let cy = Self::draw_ipad_section_header(r, cx, y, cw, "外部挂件与直播接口");
+            let card = RectF::new(cx, cy, cw, card_h);
+            Self::draw_ipad_card_box(r, card, false);
+
+            // Row 1: Default-OFF toggle
+            self.draw_ipad_toggle_row(
+                r,
+                RectF::new(cx, cy, cw, row1_h),
+                SettingsToggleId::CompanionGateway,
+                "启用本地挂件网关",
+                "仅监听 127.0.0.1，用于 OBS 浏览器源与桌面挂件",
+                self.settings.companion_gateway_enabled,
+                UiAction::ToggleCompanionGateway,
+            );
+
+            // Row 2: Listen address & live client / telemetry lease count
+            let r2_y = cy + row1_h;
+            Self::draw_ipad_divider(r, cx, cw, r2_y);
+            let running = gw::is_running();
+            let clients = gw::active_client_count();
+            let has_err = self.plugins_ui.companion_error.is_some();
+            let port = if self.settings.companion_gateway_port == 0 {
+                gw::DEFAULT_COMPANION_PORT
+            } else {
+                self.settings.companion_gateway_port
+            };
+            let addr_str = gw::bound_addr()
+                .map(|a| a.to_string())
+                .unwrap_or_else(|| format!("127.0.0.1:{port}"));
+            let (dot_col, state_lbl) = if has_err {
+                let c = if is_light {
+                    Color::rgb(220, 38, 38)
+                } else {
+                    Color::rgb(248, 113, 113)
+                };
+                (c, "启动失败")
+            } else if running {
+                (Theme::signal_green(), "运行中")
+            } else if self.settings.companion_gateway_enabled {
+                (Theme::signal_amber(), "等待启动")
+            } else {
+                (Theme::text_muted(), "已关闭")
+            };
+            let clients_txt = if running {
+                if clients > 0 {
+                    format!("WS 连接 {clients} · 60Hz 遥测中")
+                } else {
+                    "WS 连接 0 · 遥测休眠".to_string()
+                }
+            } else {
+                "WS 连接 0 · 租约 0".to_string()
+            };
+            let right_w = (r.measure_single_line_text_width(&clients_txt, 11.8, 500) + 6.0)
+                .clamp(90.0, (cw * 0.48).max(90.0));
+            let dot_y = r2_y + row2_h * 0.5;
+            r.fill_circle(cx + 23.0, dot_y, 3.5, dot_col);
+            let status_line = format!("{addr_str} · {state_lbl}");
+            let left_x = cx + 34.0;
+            let left_w = (cw - 52.0 - right_w - 8.0).max(80.0);
+            r.draw_mono_text(
+                &status_line,
+                RectF::new(left_x, r2_y, left_w, row2_h),
+                12.2,
+                500,
+                Theme::text_primary(),
+                TextAlign::Left,
+                true,
+            );
+            r.draw_text(
+                &clients_txt,
+                RectF::new(cx + cw - 18.0 - right_w, r2_y, right_w, row2_h),
+                11.8,
+                500,
+                if running && clients > 0 {
+                    Theme::signal_green()
+                } else {
+                    Theme::text_muted()
+                },
+                TextAlign::Right,
+                true,
+                false,
+            );
+
+            // Row 3: Masked OBS Browser Source token + Copy / Reset buttons
+            let r3_y = r2_y + row2_h;
+            Self::draw_ipad_divider(r, cx, cw, r3_y);
+            let gap = 7.0f32;
+            let bh = 28.0f32;
+            let by = r3_y + (row3_h - bh) * 0.5;
+            let reset_w = pill_btn_width(r, "重置令牌", 76.0, 116.0);
+            let copy_w = pill_btn_width(r, "复制令牌", 76.0, 116.0);
+            let reset_x = cx + cw - 18.0 - reset_w;
+            let copy_x = reset_x - gap - copy_w;
+            self.draw_ipad_pill_btn(
+                r,
+                RectF::new(copy_x, by, copy_w, bh),
+                "复制令牌",
+                None,
+                false,
+                Some(UiAction::CopyCompanionToken),
+            );
+            self.draw_ipad_pill_btn(
+                r,
+                RectF::new(reset_x, by, reset_w, bh),
+                "重置令牌",
+                None,
+                true,
+                Some(UiAction::ResetCompanionToken),
+            );
+
+            let lbl_text = "访问令牌";
+            let lbl_tr = i18n::translate_ui_text(lbl_text);
+            let lbl_w = (r.measure_single_line_text_width(&lbl_tr, 13.0, 500) + 8.0).clamp(54.0, 110.0);
+            r.draw_text(
+                lbl_text,
+                RectF::new(cx + 18.0, r3_y, lbl_w, row3_h),
+                13.0,
+                500,
+                Theme::text_secondary(),
+                TextAlign::Left,
+                true,
+                false,
+            );
+            let masked_display = self
+                .plugins_ui
+                .companion_token_masked
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(if self.settings.companion_gateway_token_enc.is_some() {
+                    "••••••••••••"
+                } else {
+                    "未生成"
+                });
+            let pill_x = cx + 18.0 + lbl_w + 6.0;
+            let pill_max_w = (copy_x - 10.0 - pill_x).max(60.0);
+            let pill_w = (r.measure_single_line_text_width(masked_display, 11.8, 500) + 18.0)
+                .clamp(60.0, pill_max_w);
+            let pill_r = RectF::new(pill_x, by, pill_w, bh);
+            r.fill_rounded_rect(
+                pill_r,
+                8.0,
+                if is_light {
+                    Color::rgba(118, 118, 128, 0.095)
+                } else {
+                    Color::rgba(255, 255, 255, 0.065)
+                },
+            );
+            r.stroke_rounded_rect(pill_r, 8.0, Theme::card_border(), 0.9);
+            r.draw_mono_text(
+                masked_display,
+                pill_r.inset(9.0, 0.0),
+                11.8,
+                500,
+                Theme::text_primary(),
+                TextAlign::Left,
+                true,
+            );
+
+            Self::draw_ipad_section_footer(r, cx, cy + card_h, cw, &footer_text, foot_h);
+        }
+
+        y + sec_h
     }
 }
 

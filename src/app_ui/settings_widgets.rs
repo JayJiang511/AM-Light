@@ -60,6 +60,8 @@ pub(in crate::app_ui) enum SettingsToggleId {
     BackendNetEaseScrobble = 801,
     BackendBiliPreferDolby = 802,
     BackendBiliSyncHistory = 803,
+
+    CompanionGateway = 901,
 }
 
 impl AppUi {

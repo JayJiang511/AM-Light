@@ -1874,6 +1874,14 @@ mod win {
                             }
 
                             let (corr, width_pct) = engine.process_stereo_block(&mut work_buf);
+                            if crate::plugins::audio_dsp::is_chain_active() && !work_buf.is_empty()
+                            {
+                                crate::plugins::audio_dsp::process_binaural_pcm(
+                                    work_buf.as_flattened_mut(),
+                                    dst_sr,
+                                    2,
+                                );
+                            }
                             if !ren.write_stereo(&work_buf) {
                                 break;
                             }

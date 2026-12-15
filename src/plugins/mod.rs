@@ -7,7 +7,13 @@
 pub mod viz_plugin;
 
 #[cfg(feature = "full-app")]
+pub mod audio_dsp;
+#[cfg(feature = "full-app")]
 pub mod bridge;
+#[cfg(feature = "full-app")]
+pub mod clock_shm;
+#[cfg(feature = "full-app")]
+pub mod companion_gateway;
 #[cfg(feature = "full-app")]
 pub mod crash_guard;
 #[cfg(feature = "full-app")]
@@ -1002,6 +1008,9 @@ pub fn init_boot_crash_guard(cli_safe_mode: bool) -> SafeModePolicy {
         BootCrashGuard::default_guard().record_startup_and_evaluate(cli_safe_mode)
     };
     set_safe_mode_policy(policy.clone());
+    if policy.bypass_native_dsp {
+        let _ = crate::plugins::audio_dsp::DspHost::apply_safe_mode_policy(&policy);
+    }
     policy
 }
 

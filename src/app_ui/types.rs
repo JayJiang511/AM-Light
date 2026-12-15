@@ -1370,6 +1370,10 @@ pub enum UiAction {
         key: String,
     },
     SelectPluginBackend(backends::BackendId),
+    // --- Phase 5 Companion Gateway ---
+    ToggleCompanionGateway,
+    CopyCompanionToken,
+    ResetCompanionToken,
     // Settings actions
     SettingsJumpSection(settings_nav::SettingsSectionId),
     SettingsNavigateRoot,

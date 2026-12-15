@@ -407,7 +407,7 @@ impl SharedSnapshot {
         let position_is_calibrated = !self.awaiting_audio_onset
             && !self.scrubber_indeterminate
             && (self.status != "Playing" || self.anchor_instant.is_some());
-        SmtcState {
+        let state = SmtcState {
             active: self.active,
             app_id: "AMPLibraryAgent".to_string(),
             title: self.title.clone(),
@@ -435,7 +435,12 @@ impl SharedSnapshot {
             },
             timeline_updated_univ: 0,
             position_is_calibrated,
+        };
+        if state.active {
+            crate::plugins::clock_shm::publish_live_anchor(true, state.status == "Playing" && position_is_calibrated, state.status == "Paused", state.position_sec, state.duration_sec, 0.0, self.resolved_epoch);
+            crate::plugins::companion_gateway::publish_playback_if_running(&state.title, &state.artist, &state.album, state.status == "Playing" && position_is_calibrated, state.status == "Paused", state.position_sec, state.duration_sec, &state.backend_mode);
         }
+        state
     }
 
     pub(in crate::am_agent) fn compat_report_snapshot(&self) -> crate::amp_compat::AmpCompatReport {

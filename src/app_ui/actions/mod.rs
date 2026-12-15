@@ -853,6 +853,84 @@ impl AppUi {
             | UiAction::SelectPluginBackend(_)) => {
                 self.execute_plugin_action(act);
             }
+            UiAction::ToggleCompanionGateway => {
+                self.settings.companion_gateway_enabled = !self.settings.companion_gateway_enabled;
+                if self.is_plugins_live_io_allowed() {
+                    self.sync_companion_gateway();
+                    self.save_settings();
+                } else {
+                    self.plugins_ui.bump_rev();
+                }
+                let (msg, is_err) = if let Some(ref err) = self.plugins_ui.companion_error {
+                    (err.clone(), true)
+                } else if self.settings.companion_gateway_enabled {
+                    let port = if self.settings.companion_gateway_port == 0 {
+                        crate::plugins::companion_gateway::DEFAULT_COMPANION_PORT
+                    } else {
+                        self.settings.companion_gateway_port
+                    };
+                    (format!("已开启本地挂件网关 (127.0.0.1:{port})"), false)
+                } else {
+                    ("已关闭本地挂件网关".to_string(), false)
+                };
+                self.set_banner(msg, is_err);
+            }
+            UiAction::CopyCompanionToken => {
+                if self.is_plugins_live_io_allowed() {
+                    match self.resolve_or_create_companion_token() {
+                        Ok((mut tok, created)) => {
+                            if created {
+                                self.save_settings();
+                            }
+                            let copied = write_clipboard_unicode_text(&tok);
+                            unsafe {
+                                crate::plugins::secret_store::zeroize_bytes(tok.as_bytes_mut());
+                            }
+                            self.plugins_ui.bump_rev();
+                            if copied {
+                                self.set_banner("已复制本地挂件访问令牌".to_string(), false);
+                            } else {
+                                self.set_banner("写入剪贴板失败".to_string(), true);
+                            }
+                        }
+                        Err(err) => {
+                            self.plugins_ui.companion_error = Some(err.clone());
+                            self.plugins_ui.bump_rev();
+                            self.set_banner(err, true);
+                        }
+                    }
+                }
+            }
+            UiAction::ResetCompanionToken => {
+                if self.is_plugins_live_io_allowed() {
+                    use crate::plugins::companion_gateway as gw;
+                    let mut tok = gw::generate_token();
+                    match gw::protect_token(&tok) {
+                        Ok(enc) => {
+                            self.settings.companion_gateway_token_enc = Some(enc);
+                            self.plugins_ui.companion_token_masked = Some(gw::mask_token(&tok));
+                            self.plugins_ui.companion_error = None;
+                            if self.settings.companion_gateway_enabled && gw::is_running() {
+                                gw::reset_token_with(tok.clone());
+                            }
+                            unsafe {
+                                crate::plugins::secret_store::zeroize_bytes(tok.as_bytes_mut());
+                            }
+                            self.save_settings();
+                            self.plugins_ui.bump_rev();
+                            self.set_banner("已重置访问令牌，现有挂件连接已断开".to_string(), false);
+                        }
+                        Err(err) => {
+                            unsafe {
+                                crate::plugins::secret_store::zeroize_bytes(tok.as_bytes_mut());
+                            }
+                            self.plugins_ui.companion_error = Some(err.clone());
+                            self.plugins_ui.bump_rev();
+                            self.set_banner(err, true);
+                        }
+                    }
+                }
+            }
             UiAction::CustomSourceImportUrl => {
                 let url = self.custom_source_ui.url_input.trim().to_string();
                 if url.is_empty() {

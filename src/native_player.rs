@@ -5924,6 +5924,8 @@ fn sync_audible_clock_to_player_ex(
         let _ = settled_epoch;
     }
     publish_ui_snapshot(rev, &st);
+    crate::plugins::clock_shm::publish_live_anchor(st.active, st.active && !expect_paused && arm_extrapolation, st.active && expect_paused, clamped_pos, st.duration_sec, crate::binaural_dsp::fast_binaural_latency_sec(), settled_epoch.max(0) as u64);
+    crate::plugins::companion_gateway::publish_playback_if_running(&st.title, &st.artist, &st.album, st.active && !expect_paused && arm_extrapolation, st.active && expect_paused, clamped_pos, st.duration_sec, &st.backend_mode);
     if should_wake {
         wake_ui();
     }
@@ -7107,6 +7109,11 @@ fn render_audio_source_loop(
                                             }
                                         }
                                     }
+                                    if crate::plugins::audio_dsp::is_chain_active() {
+                                        crate::plugins::audio_dsp::process_native_pcm(
+                                            out_slice, s.out_sr, out_ch,
+                                        );
+                                    }
                                     if s.render.ReleaseBuffer(prefill, 0).is_ok() {
                                         prefilled_frames = prefill as u64;
                                     } else {
@@ -7234,6 +7241,9 @@ fn render_audio_source_loop(
                         out_slice[base + c] = 0.0;
                     }
                 }
+            }
+            if crate::plugins::audio_dsp::is_chain_active() {
+                crate::plugins::audio_dsp::process_native_pcm(out_slice, s.out_sr, out_ch);
             }
             if s.render.ReleaseBuffer(avail, 0).is_err() {
                 let _ = s.client.Stop();

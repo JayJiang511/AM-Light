@@ -141,6 +141,10 @@ pub(in crate::app_ui) fn default_custom_fps() -> u32 {
     120
 }
 
+pub(in crate::app_ui) fn default_companion_port() -> u16 {
+    crate::plugins::companion_gateway::DEFAULT_COMPANION_PORT
+}
+
 pub(in crate::app_ui) fn default_vsync_cap() -> FpsCap {
     FpsCap::VSync
 }
@@ -1020,6 +1024,15 @@ pub struct AppSettings {
     /// Optional Solid-surface card RGB override supplied by a `.amtheme.json` v2 pack.
     #[serde(default)]
     pub custom_solid_card_rgb: Option<[u8; 3]>,
+    /// Enable the local-only `127.0.0.1` companion HTTP/WebSocket gateway for OBS / widgets (default OFF).
+    #[serde(default)]
+    pub companion_gateway_enabled: bool,
+    /// TCP port on `127.0.0.1` for the companion gateway (default `17890`).
+    #[serde(default = "default_companion_port")]
+    pub companion_gateway_port: u16,
+    /// DPAPI-encrypted (base64) 256-bit Bearer token for the companion gateway.
+    #[serde(default)]
+    pub companion_gateway_token_enc: Option<String>,
 }
 
 impl serde::Serialize for AppSettings {
@@ -1228,6 +1241,9 @@ impl Default for AppSettings {
             custom_theme_extended_dark: crate::theme::ExtendedThemeTokens::default(),
             custom_theme_extended_light: crate::theme::ExtendedThemeTokens::default(),
             custom_solid_card_rgb: None,
+            companion_gateway_enabled: false,
+            companion_gateway_port: default_companion_port(),
+            companion_gateway_token_enc: None,
         }
     }
 }

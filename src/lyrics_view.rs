@@ -2441,11 +2441,8 @@ impl LyricsViewState {
     fn live_acoustic_latency_sec(raw_playhead_sec: f64) -> f64 {
         if raw_playhead_sec > 0.0 {
             let bin_lat = crate::binaural_dsp::fast_binaural_latency_sec();
-            if bin_lat > 0.0 {
-                bin_lat
-            } else {
-                0.010
-            }
+            let base = if bin_lat > 0.0 { bin_lat } else { 0.010 };
+            base + crate::plugins::audio_dsp::total_latency_sec()
         } else {
             0.0
         }

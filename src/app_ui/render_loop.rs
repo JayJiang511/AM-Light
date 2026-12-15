@@ -2827,7 +2827,8 @@ impl AppUi {
                                         anchor_pos_ms: synced_pos.max(0.0) * 1000.0,
                                         playing: is_playing,
                                         paused: !is_playing,
-                                        acoustic_latency_ms: 0.0,
+                                        acoustic_latency_ms:
+                                            crate::plugins::audio_dsp::total_latency_sec() * 1000.0,
                                         duration_ms: self.smtc.duration_sec.max(0.0) * 1000.0,
                                         playback_rate: 1.0,
                                         ..WebViewClockState::default()
