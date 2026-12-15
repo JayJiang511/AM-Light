@@ -2,16 +2,25 @@
 
 use crate::audio_viz::{AudioOutputDevice, LiveVisualizerSnapshot, StreamAudioSpecs};
 use crate::d2d_renderer::{D2DRenderer, GlassBtnVariant, GpuShaderDrawOutcome, TextAlign};
+use crate::plugins::viz_plugin::{
+    discover_viz_plugins, VizHotReloadWatcher, VizPluginDescriptor, MAX_VIZ_USER_PARAMS,
+};
 use crate::theme::{Color, RectF, Theme};
-use crate::viz_audiolink_gpu::{AudioLinkBus, AudioLinkDemo, CurvedStageBg};
+use crate::viz_audiolink_gpu::{
+    AudioLinkBus, AudioLinkDemo, AudioLinkGpu, CurvedStageBg, CustomVizRenderOutcome,
+};
+use crate::viz_shader_cache::{ShaderCacheStatus, ShaderProfile};
 use crate::viz_shaders_gpu::{
     palette_from_accent, CloudyBackdropPreset, OsuLazerParams, VizBackdropParams,
 };
 use crate::viz_support::{AudioPrefs, VizTrackMeta};
 use crate::viz_wmp::{WmpAlchemyEngine, WmpAlchemyPreset};
+use std::collections::HashMap;
 use std::f32::consts::{FRAC_1_SQRT_2, PI, TAU};
+use std::path::PathBuf;
 use std::sync::OnceLock;
-use std::time::Instant;
+use std::time::{Duration, Instant};
+use windows::Win32::Graphics::Direct3D11::ID3D11ShaderResourceView;
 
 const SLOT_SOUNDSTAGE: usize = 0;
 const SLOT_WMP_ALCHEMY: usize = 2;
@@ -1508,6 +1517,55 @@ pub struct VisualizerState {
     scratch_pts_a: Vec<(f32, f32)>,
     scratch_pts_b: Vec<(f32, f32)>,
     pub hit_zones: Vec<VizHitZone>,
+
+    // Phase 3 `.amviz` custom HLSL shader plugins (strictly lazy-allocated)
+    custom_viz_plugins_dir_override: Option<PathBuf>,
+    custom_viz_guard_dir_override: Option<PathBuf>,
+    custom_viz_plugins: Vec<VizPluginDescriptor>,
+    custom_viz_scanned: bool,
+    custom_viz_last_scan: Option<Instant>,
+    active_custom_viz_id: Option<String>,
+    custom_viz_source_cache: Option<(String, String, u64)>,
+    custom_viz_param_values: HashMap<String, [f32; MAX_VIZ_USER_PARAMS]>,
+    custom_viz_gpu: Option<AudioLinkGpu>,
+    custom_viz_gpu_failed: bool,
+    custom_viz_watcher: Option<VizHotReloadWatcher>,
+    custom_viz_cover_srv: Option<ID3D11ShaderResourceView>,
+    custom_viz_banner: Option<(String, CustomVizBanner)>,
+    custom_viz_drawer_expanded: bool,
+    custom_viz_controls: Vec<(RectF, CustomVizControl)>,
+    custom_viz_dragging_param: Option<(usize, RectF)>,
+    custom_viz_prev_mouse_down: bool,
+    custom_viz_last_hover: (f32, f32),
+    custom_viz_consume_next_click: bool,
+}
+
+#[derive(Clone, Debug)]
+enum CustomVizControl {
+    SelectPlugin(String),
+    ParamSlider { param_idx: usize, track_rect: RectF },
+    ResetParams,
+    ResetQuarantine(String),
+    ToggleDrawer,
+    PanelBody,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum CustomVizBanner {
+    Error(String),
+    Quarantined(String),
+}
+
+#[inline]
+fn is_custom_viz_safe_mode_bypassed() -> bool {
+    #[cfg(feature = "full-app")]
+    {
+        crate::plugins::safe_mode_policy().bypass_custom_shaders
+    }
+    #[cfg(not(feature = "full-app"))]
+    {
+        false
+    }
 }
 
 fn build_reactor_rods() -> Vec<ReactorRod> {
@@ -1755,6 +1813,25 @@ impl Default for VisualizerState {
             scratch_pts_a: Vec::with_capacity(256),
             scratch_pts_b: Vec::with_capacity(256),
             hit_zones: Vec::with_capacity(24),
+            custom_viz_plugins_dir_override: None,
+            custom_viz_guard_dir_override: None,
+            custom_viz_plugins: Vec::new(),
+            custom_viz_scanned: false,
+            custom_viz_last_scan: None,
+            active_custom_viz_id: None,
+            custom_viz_source_cache: None,
+            custom_viz_param_values: HashMap::new(),
+            custom_viz_gpu: None,
+            custom_viz_gpu_failed: false,
+            custom_viz_watcher: None,
+            custom_viz_cover_srv: None,
+            custom_viz_banner: None,
+            custom_viz_drawer_expanded: true,
+            custom_viz_controls: Vec::new(),
+            custom_viz_dragging_param: None,
+            custom_viz_prev_mouse_down: false,
+            custom_viz_last_hover: (-1.0, -1.0),
+            custom_viz_consume_next_click: false,
         }
     }
 }
@@ -1931,21 +2008,35 @@ impl VisualizerState {
                 true
             }
             VizHitAction::CycleAudioLinkDemo => {
+                if self.try_handle_custom_viz_action_click() {
+                    return true;
+                }
+                self.active_custom_viz_id = None;
                 self.audiolink_demo = self.audiolink_demo.next();
                 self.release_inactive_audiolink_demo_resources();
                 true
             }
             VizHitAction::SelectAudioLinkDemo(demo) => {
+                if self.try_handle_custom_viz_action_click() {
+                    return true;
+                }
+                self.active_custom_viz_id = None;
                 self.audiolink_demo = demo;
                 self.release_inactive_audiolink_demo_resources();
                 true
             }
             VizHitAction::CycleCurvedStageBg => {
+                if self.try_handle_custom_viz_action_click() {
+                    return true;
+                }
                 let next = self.curved_stage_bg.next();
                 self.set_curved_stage_bg(next);
                 true
             }
             VizHitAction::ToggleReactorSubStyle => {
+                if self.try_handle_custom_viz_action_click() {
+                    return true;
+                }
                 self.reactor_sub_style = (self.reactor_sub_style + 1) % 2;
                 true
             }
@@ -1991,6 +2082,7 @@ impl VisualizerState {
     }
 
     pub fn set_audiolink_demo(&mut self, demo: AudioLinkDemo) {
+        self.active_custom_viz_id = None;
         self.audiolink_demo = demo;
         self.release_inactive_audiolink_demo_resources();
     }
@@ -2067,27 +2159,44 @@ impl VisualizerState {
     /// Drops inactive AudioLink sub-demo CPU buffers immediately on demo switch (e.g. frees the
     /// 5.51 MB `WmpAlchemyEngine` as soon as the user leaves WMP Alchemy).
     pub fn release_inactive_audiolink_demo_resources(&mut self) {
-        if self.audiolink_demo != AudioLinkDemo::WmpAlchemy {
+        let custom_active = self.active_custom_viz_id.is_some();
+        if custom_active || self.audiolink_demo != AudioLinkDemo::WmpAlchemy {
             self.wmp_alchemy = None;
         }
-        if self.audiolink_demo != AudioLinkDemo::ReactorCore {
+        if custom_active || self.audiolink_demo != AudioLinkDemo::ReactorCore {
             self.rods = Vec::new();
             self.matrix_pillars = Vec::new();
             self.elena_ring_cache = (0, 0, 0, 0, Vec::new());
         }
-        if self.audiolink_demo != AudioLinkDemo::StageLights {
+        if custom_active || self.audiolink_demo != AudioLinkDemo::StageLights {
             self.lumiere_motes = Vec::new();
             self.lumiere_cubes = Vec::new();
             self.stage_sparks = Vec::new();
         }
-        if self.audiolink_demo != AudioLinkDemo::ClockworkOrbit {
+        if custom_active || self.audiolink_demo != AudioLinkDemo::ClockworkOrbit {
             self.pendolo_stars = Vec::new();
         }
+        if !custom_active {
+            self.drop_custom_viz_runtime_resources();
+        }
+    }
+
+    fn drop_custom_viz_runtime_resources(&mut self) {
+        if let Some(ref mut gpu) = self.custom_viz_gpu {
+            gpu.release_custom_resources();
+        }
+        self.custom_viz_gpu = None;
+        self.custom_viz_watcher = None;
+        self.custom_viz_source_cache = None;
+        self.custom_viz_banner = None;
+        self.custom_viz_dragging_param = None;
     }
 
     /// Releases all AudioLink-owned CPU allocations when leaving AudioLink mode.
     /// Keeps `audiolink_bus` only while `OsuCircle` actively reads its 4-band bus.
     pub fn release_audiolink_resources(&mut self) {
+        self.drop_custom_viz_runtime_resources();
+        self.custom_viz_controls.clear();
         self.wmp_alchemy = None;
         self.rods = Vec::new();
         self.matrix_pillars = Vec::new();
@@ -2109,6 +2218,8 @@ impl VisualizerState {
     /// Releases all AudioLink & Visualizer CPU state on leaving `PageRoute::Visualizer`,
     /// opening Lyrics overlay, entering Minimal Mode, or minimizing the window.
     pub fn release_all_resources(&mut self) {
+        self.drop_custom_viz_runtime_resources();
+        self.custom_viz_controls.clear();
         self.wmp_alchemy = None;
         self.audiolink_bus = None;
         self.rods = Vec::new();
@@ -2140,6 +2251,8 @@ impl VisualizerState {
             || !self.lumiere_motes.is_empty()
             || !self.lumiere_cubes.is_empty()
             || !self.stage_sparks.is_empty()
+            || self.custom_viz_gpu.is_some()
+            || self.custom_viz_watcher.is_some()
     }
 
     /// Returns `true` if the 5.51 MB WMP Alchemy CPU buffer is currently allocated.
@@ -2500,7 +2613,15 @@ impl VisualizerState {
                     || self.osu_stage_bursts.iter().any(|p| p.active)
             }
             VizStyle::AudioLink => {
-                if self.audiolink_demo == AudioLinkDemo::ReactorCore {
+                if self.active_custom_viz_id.is_some() {
+                    self.custom_viz_watcher
+                        .as_ref()
+                        .is_some_and(|w| w.has_pending_dirty())
+                        || self.shader_compiling_active
+                        || self.inertia_bass > 0.006
+                        || self.inertia_mid > 0.006
+                        || self.inertia_high > 0.006
+                } else if self.audiolink_demo == AudioLinkDemo::ReactorCore {
                     if self.reactor_sub_style == 0 {
                         self.matrix_pillars
                             .iter()
@@ -2660,22 +2781,30 @@ impl VisualizerState {
         let run_osu = step_all_styles || self.style == VizStyle::OsuCircle;
         let run_audiolink_bus =
             step_all_styles || self.style == VizStyle::AudioLink || self.style == VizStyle::OsuCircle;
+        let has_custom_viz = self.style == VizStyle::AudioLink
+            && self.active_custom_viz_id.is_some()
+            && !is_custom_viz_safe_mode_bypassed();
         let run_stage_lights = step_all_styles
             || (self.style == VizStyle::AudioLink
+                && !has_custom_viz
                 && self.audiolink_demo == AudioLinkDemo::StageLights);
         let run_clockwork = step_all_styles
             || (self.style == VizStyle::AudioLink
+                && !has_custom_viz
                 && self.audiolink_demo == AudioLinkDemo::ClockworkOrbit);
         let run_reactor = step_all_styles
             || (self.style == VizStyle::AudioLink
+                && !has_custom_viz
                 && self.audiolink_demo == AudioLinkDemo::ReactorCore);
         let run_matrix = step_all_styles || (run_reactor && self.reactor_sub_style == 0);
         let run_rods = step_all_styles || (run_reactor && self.reactor_sub_style != 0);
         let run_wmp_alchemy = step_all_styles
             || (self.style == VizStyle::AudioLink
+                && !has_custom_viz
                 && self.audiolink_demo == AudioLinkDemo::WmpAlchemy);
         let run_cloudy_backdrop = step_all_styles
             || (self.style == VizStyle::AudioLink
+                && !has_custom_viz
                 && self.audiolink_demo == AudioLinkDemo::SilkBackdrop);
 
         if run_inspector {
@@ -3997,6 +4126,7 @@ impl VisualizerState {
                     );
                 }
                 VizStyle::AudioLink => {
+                    self.process_custom_viz_pointer(hovered_pt, mouse_down);
                     self.draw_audiolink_style(r, full_canvas, snap, track, artwork_key, hovered_pt);
                 }
                 VizStyle::AudioInspector | VizStyle::SoundfieldLab => {}
@@ -4057,11 +4187,27 @@ impl VisualizerState {
                 // Gate HUD hit regions when faded out / nearly invisible so hidden pills cannot be clicked.
                 if hud_alpha <= 0.20 {
                     self.hit_zones.truncate(hud_hit_start);
+                    self.custom_viz_controls.clear();
                 }
 
                 if pushed_hud {
                     r.pop_layer();
                 }
+            }
+            if self.style == VizStyle::AudioLink && self.active_custom_viz_id.is_some() {
+                let bottom_safe_y = area.bottom() - 96.0;
+                if hud_alpha <= 0.02 {
+                    self.custom_viz_controls.clear();
+                }
+                self.draw_custom_viz_error_overlay(
+                    r,
+                    area,
+                    pad,
+                    bottom_safe_y,
+                    hovered_pt,
+                    mouse_down,
+                    reduce_transparency,
+                );
             }
             return;
         }
@@ -6940,6 +7086,21 @@ impl VisualizerState {
     ) {
         let cur_bg = self.curved_stage_bg;
         self.ensure_audiolink_bus_mut().set_curved_stage_bg(cur_bg);
+        self.sync_custom_viz_discovery_and_hot_reload();
+
+        let accent = artwork_key
+            .filter(|k| !k.is_empty())
+            .and_then(|k| r.get_artwork_palette(k))
+            .map(|p| p[0])
+            .unwrap_or(Color::rgb(255, 62, 118));
+        self.audiolink_last_accent = accent;
+
+        if self.active_custom_viz_id.is_some() && !is_custom_viz_safe_mode_bypassed() {
+            if self.draw_custom_viz_plugin_stage(r, stage, snap, accent) {
+                return;
+            }
+        }
+
         let stage_click_action = match self.audiolink_demo {
             AudioLinkDemo::CurvedStage => VizHitAction::CycleCurvedStageBg,
             AudioLinkDemo::ReactorCore => VizHitAction::ToggleReactorSubStyle,
@@ -6956,13 +7117,6 @@ impl VisualizerState {
         );
         self.hit_zones
             .push(VizHitZone::stage_backdrop(stage_hit, stage_click_action));
-
-        let accent = artwork_key
-            .filter(|k| !k.is_empty())
-            .and_then(|k| r.get_artwork_palette(k))
-            .map(|p| p[0])
-            .unwrap_or(Color::rgb(255, 62, 118));
-        self.audiolink_last_accent = accent;
 
         if self.audiolink_demo.is_gpu_shader() {
             let requested_demo = self.audiolink_demo;
@@ -7300,7 +7454,7 @@ impl VisualizerState {
                               ir: RectF,
                               demo: AudioLinkDemo,
                               fs: f32| {
-            let is_sel = this.audiolink_demo == demo;
+            let is_sel = this.active_custom_viz_id.is_none() && this.audiolink_demo == demo;
             let is_hov = ir.contains(hovered_pt.0, hovered_pt.1);
             let rad = ir.h * 0.5;
             if is_sel {
@@ -7417,6 +7571,33 @@ impl VisualizerState {
             row2.bottom()
         };
 
+        self.custom_viz_controls.clear();
+        let mode_bar_bottom = self.draw_custom_viz_selector_row(
+            r,
+            area,
+            pad,
+            mode_bar_bottom,
+            accent,
+            hovered_pt,
+            mouse_down,
+            reduce_transparency,
+        );
+
+        if self.active_custom_viz_id.is_some() && !is_custom_viz_safe_mode_bypassed() {
+            self.draw_custom_viz_params_drawer(
+                r,
+                area,
+                pad,
+                mode_bar_bottom,
+                bottom_safe_y,
+                accent,
+                hovered_pt,
+                mouse_down,
+                reduce_transparency,
+            );
+            return;
+        }
+
         // Clickable top-right sub-mode pill below the AudioLink bar for CurvedStage / ReactorCore / SilkBackdrop / WmpAlchemy
         let sub_preset_pill: Option<(&'static str, VizHitAction, f32)> = match self.audiolink_demo {
             AudioLinkDemo::CurvedStage
@@ -7481,7 +7662,7 @@ impl VisualizerState {
             self.hit_zones.push(VizHitZone::control(pill, action));
         }
 
-        if self.audiolink_demo == AudioLinkDemo::ReactorCore {
+        if self.active_custom_viz_id.is_none() && self.audiolink_demo == AudioLinkDemo::ReactorCore {
             let (caption, cap_col) = if self.reactor_sub_style == 0 {
                 (
                     "立体发光堆芯 · 点击画面切换控制棒视图",
@@ -7505,7 +7686,7 @@ impl VisualizerState {
             );
         }
 
-        if self.audiolink_demo == AudioLinkDemo::ClockworkOrbit {
+        if self.active_custom_viz_id.is_none() && self.audiolink_demo == AudioLinkDemo::ClockworkOrbit {
             let silver = Color::rgb(206, 222, 244);
             let title_str = if track.title.is_empty() {
                 "CLOCKWORK ORBIT · AUDIOLINK"
@@ -7532,6 +7713,1074 @@ impl VisualizerState {
                 false,
             );
         }
+    }
+
+    // ========================================================================
+    // Phase 3: `.amviz` Custom HLSL Shader Plugins (Selector, Sliders, Overlay)
+    // ========================================================================
+
+    fn resolved_custom_viz_plugins_dir(&self) -> PathBuf {
+        self.custom_viz_plugins_dir_override
+            .clone()
+            .unwrap_or_else(crate::paths::plugins_dir)
+    }
+
+    fn resolved_custom_viz_guard_dir(&self) -> PathBuf {
+        self.custom_viz_guard_dir_override
+            .clone()
+            .unwrap_or_else(crate::paths::plugin_configs_dir)
+    }
+
+    /// Overrides the directory scanned and watched for `.amviz` plugins (useful for tests/sandboxes).
+    pub fn set_custom_viz_plugins_dir(&mut self, dir: Option<PathBuf>) {
+        self.custom_viz_plugins_dir_override = dir;
+        self.custom_viz_scanned = false;
+        self.custom_viz_last_scan = None;
+        self.custom_viz_watcher = None;
+    }
+
+    /// Overrides the directory used for `viz_guard.lock` and `viz_quarantine.json`.
+    pub fn set_custom_viz_guard_dir(&mut self, dir: Option<PathBuf>) {
+        self.custom_viz_guard_dir_override = dir;
+    }
+
+    /// Supplies an optional album/motion cover texture SRV bound to `register(t1)` when `uses_cover` is true.
+    pub fn set_custom_viz_cover_srv(&mut self, srv: Option<ID3D11ShaderResourceView>) {
+        self.custom_viz_cover_srv = srv;
+    }
+
+    #[inline]
+    pub fn custom_viz_plugins(&self) -> &[VizPluginDescriptor] {
+        &self.custom_viz_plugins
+    }
+
+    #[inline]
+    pub fn active_custom_viz_plugin_id(&self) -> Option<&str> {
+        self.active_custom_viz_id.as_deref()
+    }
+
+    #[inline]
+    pub fn has_active_custom_viz_watcher(&self) -> bool {
+        self.custom_viz_watcher.is_some()
+    }
+
+    #[inline]
+    pub fn has_allocated_custom_viz_gpu(&self) -> bool {
+        self.custom_viz_gpu.is_some()
+    }
+
+    /// Returns the last compile-error or GPU-quarantine message shown in the corner overlay.
+    pub fn custom_viz_last_error(&self) -> Option<&str> {
+        self.custom_viz_banner.as_ref().map(|(_, b)| match b {
+            CustomVizBanner::Error(s) | CustomVizBanner::Quarantined(s) => s.as_str(),
+        })
+    }
+
+    /// Returns the current 16-float `user_params` array for `plugin_id` (defaults if untouched).
+    pub fn custom_viz_params(&self, plugin_id: &str) -> [f32; MAX_VIZ_USER_PARAMS] {
+        if let Some(vals) = self.custom_viz_param_values.get(plugin_id) {
+            return *vals;
+        }
+        self.custom_viz_plugins
+            .iter()
+            .find(|p| p.id == plugin_id)
+            .map(VizPluginDescriptor::default_param_values)
+            .unwrap_or([0.0; MAX_VIZ_USER_PARAMS])
+    }
+
+    /// Updates a single `user_params[index]` slot for `plugin_id`, clamped/quantized to its spec.
+    pub fn set_custom_viz_param(&mut self, plugin_id: &str, index: usize, value: f32) -> bool {
+        if index >= MAX_VIZ_USER_PARAMS {
+            return false;
+        }
+        let Some(desc) = self
+            .custom_viz_plugins
+            .iter()
+            .find(|p| p.id == plugin_id)
+            .cloned()
+        else {
+            return false;
+        };
+        let entry = self
+            .custom_viz_param_values
+            .entry(plugin_id.to_string())
+            .or_insert_with(|| desc.default_param_values());
+        let next = if let Some(spec) = desc.user_params.get(index) {
+            spec.clamp_and_quantize(value)
+        } else if value.is_finite() {
+            value
+        } else {
+            0.0
+        };
+        entry[index] = next;
+        true
+    }
+
+    /// Restores all `user_params` for `plugin_id` back to their manifest defaults.
+    pub fn reset_custom_viz_params(&mut self, plugin_id: &str) {
+        if let Some(desc) = self.custom_viz_plugins.iter().find(|p| p.id == plugin_id) {
+            self.custom_viz_param_values
+                .insert(plugin_id.to_string(), desc.default_param_values());
+        }
+    }
+
+    /// Rescans discovered `.amviz` shader plugins (cleared immediately when Safe Mode bypasses shaders).
+    pub fn refresh_custom_viz_plugins(&mut self) {
+        self.custom_viz_scanned = true;
+        self.custom_viz_last_scan = Some(Instant::now());
+        if is_custom_viz_safe_mode_bypassed() {
+            self.custom_viz_plugins.clear();
+            self.clear_custom_viz_plugin();
+            return;
+        }
+        let dir = self.resolved_custom_viz_plugins_dir();
+        let list = discover_viz_plugins(&dir);
+        if let Some(ref active_id) = self.active_custom_viz_id {
+            if !list.iter().any(|p| p.id == *active_id) {
+                self.active_custom_viz_id = None;
+                self.drop_custom_viz_runtime_resources();
+            }
+        }
+        for desc in &list {
+            let vals = self
+                .custom_viz_param_values
+                .entry(desc.id.clone())
+                .or_insert_with(|| desc.default_param_values());
+            for (i, spec) in desc.user_params.iter().take(MAX_VIZ_USER_PARAMS).enumerate() {
+                vals[i] = spec.clamp_and_quantize(vals[i]);
+            }
+        }
+        self.custom_viz_plugins = list;
+    }
+
+    /// Selects an installed `.amviz` plugin by `plugin_id` (returns `false` in Safe Mode or if missing).
+    pub fn select_custom_viz_plugin(&mut self, plugin_id: &str) -> bool {
+        if is_custom_viz_safe_mode_bypassed() {
+            return false;
+        }
+        if !self.custom_viz_scanned {
+            self.refresh_custom_viz_plugins();
+        }
+        let Some(desc) = self
+            .custom_viz_plugins
+            .iter()
+            .find(|p| p.id == plugin_id)
+            .cloned()
+        else {
+            return false;
+        };
+        self.style = VizStyle::AudioLink;
+        self.active_custom_viz_id = Some(desc.id.clone());
+        self.custom_viz_source_cache = None;
+        self.custom_viz_banner = None;
+        self.custom_viz_dragging_param = None;
+        self.custom_viz_param_values
+            .entry(desc.id.clone())
+            .or_insert_with(|| desc.default_param_values());
+        self.release_inactive_audiolink_demo_resources();
+        true
+    }
+
+    /// Deactivates the active `.amviz` plugin and releases its GPU resources and hot-reload watcher.
+    pub fn clear_custom_viz_plugin(&mut self) {
+        self.active_custom_viz_id = None;
+        self.drop_custom_viz_runtime_resources();
+    }
+
+    /// Forces the active `.amviz` shader source to be re-read from disk on the next frame.
+    pub fn reload_active_custom_viz_source(&mut self) {
+        self.custom_viz_source_cache = None;
+        self.custom_viz_banner = None;
+    }
+
+    /// Clears persisted GPU TDR quarantine for `plugin_id` and requests recompilation.
+    pub fn reset_custom_viz_quarantine(&mut self, plugin_id: &str) -> bool {
+        let guard_dir = self.resolved_custom_viz_guard_dir();
+        let cleared = if let Some(ref mut gpu) = self.custom_viz_gpu {
+            gpu.clear_custom_quarantine(plugin_id, Some(&guard_dir))
+        } else {
+            let mut g = crate::plugins::viz_plugin::VizGuardLock::new(&guard_dir);
+            g.clear_quarantine_for(plugin_id).unwrap_or(false)
+        };
+        if self.active_custom_viz_id.as_deref() == Some(plugin_id) {
+            self.custom_viz_banner = None;
+            self.custom_viz_source_cache = None;
+        }
+        cleared
+    }
+
+    fn sync_custom_viz_discovery_and_hot_reload(&mut self) {
+        if is_custom_viz_safe_mode_bypassed() {
+            if !self.custom_viz_plugins.is_empty() || self.active_custom_viz_id.is_some() {
+                self.custom_viz_plugins.clear();
+                self.clear_custom_viz_plugin();
+            }
+            self.custom_viz_scanned = true;
+            return;
+        }
+        let needs_periodic_scan = self
+            .custom_viz_last_scan
+            .is_none_or(|t| t.elapsed() >= Duration::from_secs(3));
+        if !self.custom_viz_scanned || (self.active_custom_viz_id.is_none() && needs_periodic_scan)
+        {
+            self.refresh_custom_viz_plugins();
+        }
+        if self.active_custom_viz_id.is_some() {
+            let dir = self.resolved_custom_viz_plugins_dir();
+            let need_watcher = match &self.custom_viz_watcher {
+                Some(w) => w.watched_dir() != dir.as_path(),
+                None => true,
+            };
+            if need_watcher && dir.is_dir() {
+                match VizHotReloadWatcher::watch(&dir) {
+                    Ok(w) => self.custom_viz_watcher = Some(w),
+                    Err(err) => {
+                        crate::logger::warn(
+                            "viz_plugin",
+                            &format!("failed to start .amviz hot-reload watcher: {err}"),
+                        );
+                    }
+                }
+            }
+            if let Some(ref watcher) = self.custom_viz_watcher {
+                let dirty = watcher.take_ready_dirty_plugins();
+                if !dirty.is_empty() {
+                    let active_touched = self
+                        .active_custom_viz_id
+                        .as_deref()
+                        .is_some_and(|aid| dirty.iter().any(|d| d == aid));
+                    self.refresh_custom_viz_plugins();
+                    if active_touched {
+                        self.custom_viz_source_cache = None;
+                        self.custom_viz_banner = None;
+                    }
+                }
+            }
+        } else if self.custom_viz_watcher.is_some() {
+            self.custom_viz_watcher = None;
+        }
+    }
+
+    fn process_custom_viz_pointer(&mut self, hovered_pt: (f32, f32), mouse_down: bool) {
+        self.custom_viz_last_hover = hovered_pt;
+        let pressed_edge = mouse_down && !self.custom_viz_prev_mouse_down;
+        self.custom_viz_prev_mouse_down = mouse_down;
+
+        if !mouse_down {
+            self.custom_viz_dragging_param = None;
+            return;
+        }
+
+        if let Some((param_idx, track_rect)) = self.custom_viz_dragging_param {
+            self.apply_custom_viz_slider_x(param_idx, track_rect, hovered_pt.0);
+            self.custom_viz_consume_next_click = true;
+            return;
+        }
+
+        if pressed_edge {
+            let hit = self
+                .custom_viz_controls
+                .iter()
+                .rev()
+                .find(|(rect, _)| rect.contains(hovered_pt.0, hovered_pt.1))
+                .map(|(_, ctrl)| ctrl.clone());
+            if let Some(ctrl) = hit {
+                self.custom_viz_consume_next_click = true;
+                self.execute_custom_viz_control(&ctrl, hovered_pt.0, true);
+            } else {
+                self.custom_viz_consume_next_click = false;
+            }
+        }
+    }
+
+    fn try_handle_custom_viz_action_click(&mut self) -> bool {
+        if self.custom_viz_consume_next_click {
+            self.custom_viz_consume_next_click = false;
+            return true;
+        }
+        let (hx, hy) = self.custom_viz_last_hover;
+        let hit = self
+            .custom_viz_controls
+            .iter()
+            .rev()
+            .find(|(rect, _)| rect.contains(hx, hy))
+            .map(|(_, ctrl)| ctrl.clone());
+        if let Some(ctrl) = hit {
+            self.execute_custom_viz_control(&ctrl, hx, false);
+            return true;
+        }
+        false
+    }
+
+    fn execute_custom_viz_control(
+        &mut self,
+        ctrl: &CustomVizControl,
+        pointer_x: f32,
+        allow_drag_capture: bool,
+    ) {
+        match ctrl {
+            CustomVizControl::SelectPlugin(id) => {
+                let _ = self.select_custom_viz_plugin(id);
+            }
+            CustomVizControl::ParamSlider {
+                param_idx,
+                track_rect,
+            } => {
+                self.apply_custom_viz_slider_x(*param_idx, *track_rect, pointer_x);
+                if allow_drag_capture {
+                    self.custom_viz_dragging_param = Some((*param_idx, *track_rect));
+                }
+            }
+            CustomVizControl::ResetParams => {
+                if let Some(id) = self.active_custom_viz_id.clone() {
+                    self.reset_custom_viz_params(&id);
+                }
+            }
+            CustomVizControl::ResetQuarantine(id) => {
+                let _ = self.reset_custom_viz_quarantine(id);
+            }
+            CustomVizControl::ToggleDrawer => {
+                self.custom_viz_drawer_expanded = !self.custom_viz_drawer_expanded;
+            }
+            CustomVizControl::PanelBody => {}
+        }
+    }
+
+    fn apply_custom_viz_slider_x(&mut self, param_idx: usize, track_rect: RectF, pointer_x: f32) {
+        let Some(active_id) = self.active_custom_viz_id.clone() else {
+            return;
+        };
+        let Some(spec) = self
+            .custom_viz_plugins
+            .iter()
+            .find(|p| p.id == active_id)
+            .and_then(|d| d.user_params.get(param_idx))
+            .cloned()
+        else {
+            return;
+        };
+        let t = if track_rect.w > 1.0 {
+            ((pointer_x - track_rect.x) / track_rect.w).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let next = spec.from_normalized(t);
+        self.set_custom_viz_param(&active_id, param_idx, next);
+    }
+
+    fn draw_custom_viz_plugin_stage(
+        &mut self,
+        r: &mut D2DRenderer,
+        stage: RectF,
+        snap: &LiveVisualizerSnapshot,
+        accent: Color,
+    ) -> bool {
+        let Some(active_id) = self.active_custom_viz_id.clone() else {
+            return false;
+        };
+        let Some(desc) = self
+            .custom_viz_plugins
+            .iter()
+            .find(|p| p.id == active_id)
+            .cloned()
+        else {
+            self.clear_custom_viz_plugin();
+            return false;
+        };
+
+        // Calm dark gradient base so compiling / error overlay never flashes harsh black.
+        r.fill_linear_gradient_rect(
+            stage,
+            0.0,
+            stage.x,
+            stage.y,
+            stage.right(),
+            stage.bottom(),
+            Color::rgb(9, 11, 18),
+            accent.lerp(Color::rgb(6, 8, 14), 0.80),
+        );
+
+        let need_read = self
+            .custom_viz_source_cache
+            .as_ref()
+            .is_none_or(|(pid, _, _)| pid != &desc.id);
+        if need_read {
+            match desc.read_shader_source() {
+                Ok((src, hash)) => {
+                    self.custom_viz_source_cache = Some((desc.id.clone(), src, hash));
+                }
+                Err(err) => {
+                    self.custom_viz_banner =
+                        Some((desc.name.clone(), CustomVizBanner::Error(err)));
+                    self.record_shader_outcome(250, GpuShaderDrawOutcome::Failed);
+                    return true;
+                }
+            }
+        }
+        let Some((_, ref hlsl_source, _)) = self.custom_viz_source_cache else {
+            return true;
+        };
+        let hlsl_source = hlsl_source.clone();
+
+        let Some(d3d) = r.d3d_device() else {
+            self.draw_audiolink_d2d_fallback(r, stage, accent);
+            return true;
+        };
+        if self
+            .custom_viz_gpu
+            .as_ref()
+            .is_some_and(|g| g.is_device_lost() || !g.device_ptr_matches(&d3d))
+        {
+            self.custom_viz_gpu = None;
+            self.custom_viz_gpu_failed = false;
+        }
+        if self.custom_viz_gpu.is_none() && !self.custom_viz_gpu_failed {
+            let fl = unsafe { d3d.GetFeatureLevel() };
+            if !ShaderProfile::supports_sm4(fl) {
+                self.custom_viz_gpu_failed = true;
+                self.draw_audiolink_d2d_fallback(r, stage, accent);
+                return true;
+            }
+            let profile = ShaderProfile::for_feature_level(fl);
+            match AudioLinkGpu::try_get_vs_bytecode_nonblocking_for_profile(profile) {
+                ShaderCacheStatus::Ready(vs_bc) => {
+                    match AudioLinkGpu::new_with_vs_bytecode_and_profile(
+                        &d3d,
+                        r.d2d_dc(),
+                        &vs_bc,
+                        profile,
+                    ) {
+                        Ok(gpu) => self.custom_viz_gpu = Some(gpu),
+                        Err(err) => {
+                            if let Some(fb) = profile.fallback_profile() {
+                                if let ShaderCacheStatus::Ready(fb_bc) =
+                                    AudioLinkGpu::try_get_vs_bytecode_nonblocking_for_profile(fb)
+                                {
+                                    if let Ok(gpu) = AudioLinkGpu::new_with_vs_bytecode_and_profile(
+                                        &d3d,
+                                        r.d2d_dc(),
+                                        &fb_bc,
+                                        fb,
+                                    ) {
+                                        self.custom_viz_gpu = Some(gpu);
+                                    } else {
+                                        self.custom_viz_gpu_failed = true;
+                                    }
+                                } else {
+                                    self.record_shader_outcome(
+                                        250,
+                                        GpuShaderDrawOutcome::Compiling,
+                                    );
+                                    self.draw_shader_loading_pill(r, stage, accent, false);
+                                    return true;
+                                }
+                            } else {
+                                crate::logger::warn(
+                                    "viz_plugin",
+                                    &format!("custom AudioLinkGpu init failed: {err}"),
+                                );
+                                self.custom_viz_gpu_failed = true;
+                            }
+                        }
+                    }
+                }
+                ShaderCacheStatus::Compiling => {
+                    self.record_shader_outcome(250, GpuShaderDrawOutcome::Compiling);
+                    self.draw_shader_loading_pill(r, stage, accent, false);
+                    return true;
+                }
+                ShaderCacheStatus::Failed(err) => {
+                    self.custom_viz_banner =
+                        Some((desc.name.clone(), CustomVizBanner::Error(err)));
+                    self.custom_viz_gpu_failed = true;
+                    return true;
+                }
+            }
+        }
+        if self.custom_viz_gpu.is_none() {
+            self.draw_audiolink_d2d_fallback(r, stage, accent);
+            return true;
+        }
+
+        let dpi = if r.dpi_scale.is_finite() {
+            r.dpi_scale.max(1.0)
+        } else {
+            1.0
+        };
+        let w_px = (stage.w * dpi).round().clamp(64.0, 1280.0) as u32;
+        let h_px = (stage.h * dpi).round().clamp(64.0, 720.0) as u32;
+        let t_sec = if self.last_reduce_motion {
+            0.0
+        } else {
+            self.audiolink_time
+        };
+        let dt = self.last_dt_sec.clamp(0.001, 0.1);
+        let kiai = if snap.chorus_active {
+            snap.chorus_intensity.clamp(0.0, 1.0).max(0.5)
+        } else {
+            snap.chorus_intensity.clamp(0.0, 1.0)
+        };
+        let params = self.custom_viz_params(&desc.id);
+        let guard_dir = self.resolved_custom_viz_guard_dir();
+        let cover_srv = self.custom_viz_cover_srv.clone();
+        let reveal_a = self.current_shader_reveal_alpha(250);
+        let bus = self
+            .audiolink_bus
+            .as_deref()
+            .unwrap_or_else(|| EMPTY_AUDIOLINK_BUS.get_or_init(AudioLinkBus::new));
+        let dc = r.d2d_dc().clone();
+
+        enum DrawResult {
+            Ready(windows::Win32::Graphics::Direct2D::ID2D1Bitmap1),
+            Compiling(Option<windows::Win32::Graphics::Direct2D::ID2D1Bitmap1>),
+            Error(String, Option<windows::Win32::Graphics::Direct2D::ID2D1Bitmap1>),
+            Quarantined(String),
+            Unavailable,
+        }
+
+        let res = {
+            let gpu = self.custom_viz_gpu.as_mut().expect("custom gpu initialized");
+            match gpu.render_custom_shader(
+                &dc,
+                w_px,
+                h_px,
+                &desc,
+                &hlsl_source,
+                bus,
+                t_sec,
+                dt,
+                snap.estimated_bpm,
+                snap.beat_phase,
+                kiai,
+                &params,
+                cover_srv.as_ref(),
+                Some(&guard_dir),
+                false,
+            ) {
+                CustomVizRenderOutcome::Ready(bmp) => DrawResult::Ready(bmp.clone()),
+                CustomVizRenderOutcome::Compiling => {
+                    DrawResult::Compiling(gpu.last_custom_bitmap().cloned())
+                }
+                CustomVizRenderOutcome::Error(msg) => {
+                    DrawResult::Error(msg, gpu.last_custom_bitmap().cloned())
+                }
+                CustomVizRenderOutcome::Quarantined(msg) => DrawResult::Quarantined(msg),
+                CustomVizRenderOutcome::Unavailable => DrawResult::Unavailable,
+            }
+        };
+
+        match res {
+            DrawResult::Ready(bmp) => {
+                self.custom_viz_banner = None;
+                self.record_shader_outcome(250, GpuShaderDrawOutcome::Ready);
+                r.draw_d2d_bitmap(&bmp, stage, 0.0, reveal_a);
+            }
+            DrawResult::Compiling(prev_bmp) => {
+                self.record_shader_outcome(250, GpuShaderDrawOutcome::Compiling);
+                if let Some(bmp) = prev_bmp {
+                    r.draw_d2d_bitmap(&bmp, stage, 0.0, 0.58);
+                }
+                self.draw_shader_loading_pill(r, stage, accent, false);
+            }
+            DrawResult::Error(msg, prev_bmp) => {
+                self.custom_viz_banner =
+                    Some((desc.name.clone(), CustomVizBanner::Error(msg)));
+                self.record_shader_outcome(250, GpuShaderDrawOutcome::Failed);
+                if let Some(bmp) = prev_bmp {
+                    r.draw_d2d_bitmap(&bmp, stage, 0.0, 0.38);
+                }
+            }
+            DrawResult::Quarantined(msg) => {
+                self.custom_viz_banner =
+                    Some((desc.name.clone(), CustomVizBanner::Quarantined(msg)));
+                self.record_shader_outcome(250, GpuShaderDrawOutcome::Failed);
+            }
+            DrawResult::Unavailable => {
+                self.custom_viz_gpu = None;
+                self.record_shader_outcome(250, GpuShaderDrawOutcome::Failed);
+                self.draw_audiolink_d2d_fallback(r, stage, accent);
+            }
+        }
+        true
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_custom_viz_selector_row(
+        &mut self,
+        r: &mut D2DRenderer,
+        area: RectF,
+        pad: f32,
+        mode_bar_bottom: f32,
+        accent: Color,
+        hovered_pt: (f32, f32),
+        mouse_down: bool,
+        reduce_transparency: bool,
+    ) -> f32 {
+        if is_custom_viz_safe_mode_bypassed() || self.custom_viz_plugins.is_empty() {
+            return mode_bar_bottom;
+        }
+        let max_row_w = (area.w - pad * 2.0).max(160.0);
+        let plugins: Vec<(String, String)> = self
+            .custom_viz_plugins
+            .iter()
+            .take(8)
+            .map(|p| (p.id.clone(), p.name.clone()))
+            .collect();
+        let count = plugins.len().max(1);
+        let badge_w = 54.0;
+        let ideal_pill_w = 128.0;
+        let row_w = (badge_w + (count as f32) * ideal_pill_w + 10.0).min(max_row_w);
+        let row_h = 26.0;
+        let row = RectF::new(
+            area.center_x() - row_w * 0.5,
+            mode_bar_bottom + 6.0,
+            row_w,
+            row_h,
+        );
+        r.draw_liquid_glass_button(
+            row,
+            row_h * 0.5,
+            GlassBtnVariant::Subtle,
+            false,
+            false,
+            hovered_pt,
+            reduce_transparency,
+        );
+        r.draw_text(
+            "着色器",
+            RectF::new(row.x + 8.0, row.y, badge_w - 8.0, row_h),
+            10.2,
+            600,
+            Color::rgba(220, 226, 238, 0.68),
+            TextAlign::Center,
+            true,
+            false,
+        );
+        let pill_w = ((row_w - badge_w - 8.0) / (count as f32)).max(64.0);
+        let fs = if pill_w < 86.0 { 10.0 } else { 10.8 };
+        for (idx, (pid, pname)) in plugins.into_iter().enumerate() {
+            let ir = RectF::new(
+                row.x + badge_w + 2.0 + (idx as f32) * pill_w,
+                row.y + 2.5,
+                pill_w,
+                row_h - 5.0,
+            );
+            let is_sel = self.active_custom_viz_id.as_deref() == Some(pid.as_str());
+            let is_hov = ir.contains(hovered_pt.0, hovered_pt.1);
+            if is_sel {
+                r.draw_liquid_glass_button(
+                    ir,
+                    ir.h * 0.5,
+                    GlassBtnVariant::Tinted(accent),
+                    is_hov,
+                    mouse_down,
+                    hovered_pt,
+                    reduce_transparency,
+                );
+            } else if is_hov {
+                r.draw_liquid_glass_button(
+                    ir,
+                    ir.h * 0.5,
+                    GlassBtnVariant::Regular,
+                    true,
+                    mouse_down,
+                    hovered_pt,
+                    reduce_transparency,
+                );
+            }
+            r.draw_text(
+                &pname,
+                ir,
+                fs,
+                if is_sel { 600 } else { 400 },
+                if is_sel || is_hov {
+                    Color::rgba(248, 250, 255, 0.96)
+                } else {
+                    Color::rgba(226, 232, 244, 0.78)
+                },
+                TextAlign::Center,
+                true,
+                false,
+            );
+            self.custom_viz_controls
+                .push((ir, CustomVizControl::SelectPlugin(pid)));
+            self.hit_zones
+                .push(VizHitZone::control(ir, VizHitAction::CycleAudioLinkDemo));
+        }
+        row.bottom()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_custom_viz_params_drawer(
+        &mut self,
+        r: &mut D2DRenderer,
+        area: RectF,
+        pad: f32,
+        mode_bar_bottom: f32,
+        bottom_safe_y: f32,
+        accent: Color,
+        hovered_pt: (f32, f32),
+        mouse_down: bool,
+        reduce_transparency: bool,
+    ) {
+        let Some(active_id) = self.active_custom_viz_id.clone() else {
+            return;
+        };
+        let Some(desc) = self
+            .custom_viz_plugins
+            .iter()
+            .find(|p| p.id == active_id)
+            .cloned()
+        else {
+            return;
+        };
+        let param_count = desc.user_params.len().min(MAX_VIZ_USER_PARAMS);
+        if param_count == 0 {
+            return;
+        }
+        let top_y = mode_bar_bottom + 10.0;
+        let max_h = (bottom_safe_y - top_y - 10.0).max(80.0);
+
+        if !self.custom_viz_drawer_expanded {
+            let pill_w = 104.0;
+            let pill_h = 28.0;
+            let pill = RectF::new(area.right() - pad - pill_w, top_y, pill_w, pill_h);
+            let hov = pill.contains(hovered_pt.0, hovered_pt.1);
+            r.draw_liquid_glass_button(
+                pill,
+                pill_h * 0.5,
+                GlassBtnVariant::Regular,
+                hov,
+                mouse_down,
+                hovered_pt,
+                reduce_transparency,
+            );
+            r.draw_text(
+                &format!("参数 · {param_count}"),
+                pill,
+                11.0,
+                500,
+                Color::rgba(246, 248, 252, 0.94),
+                TextAlign::Center,
+                true,
+                false,
+            );
+            self.custom_viz_controls
+                .push((pill, CustomVizControl::ToggleDrawer));
+            self.hit_zones
+                .push(VizHitZone::control(pill, VizHitAction::CycleAudioLinkDemo));
+            return;
+        }
+
+        let drawer_w = 252.0f32.min((area.w - pad * 2.0).max(180.0));
+        let header_h = 34.0;
+        let inner_pad = 12.0;
+        let row_h = if param_count <= 8 { 36.0 } else { 28.0 };
+        let desired_h = header_h + (param_count as f32) * row_h + inner_pad;
+        let drawer_h = desired_h.min(max_h);
+        let drawer = RectF::new(area.right() - pad - drawer_w, top_y, drawer_w, drawer_h);
+
+        let bg_a = if reduce_transparency { 0.90 } else { 0.72 };
+        r.fill_rounded_rect(drawer, 14.0, Color::rgba(12, 14, 22, bg_a));
+        r.stroke_rounded_rect(drawer, 14.0, Color::rgba(255, 255, 255, 0.16), 1.0);
+        self.custom_viz_controls
+            .push((drawer, CustomVizControl::PanelBody));
+        self.hit_zones
+            .push(VizHitZone::control(drawer, VizHitAction::CycleAudioLinkDemo));
+
+        // Header: plugin title + Reset + Collapse
+        let toggle_rect = RectF::new(drawer.right() - inner_pad - 36.0, drawer.y + 7.0, 36.0, 20.0);
+        let reset_rect = RectF::new(toggle_rect.x - 42.0, drawer.y + 7.0, 36.0, 20.0);
+        let title_rect = RectF::new(
+            drawer.x + inner_pad,
+            drawer.y + 4.0,
+            (reset_rect.x - drawer.x - inner_pad - 6.0).max(40.0),
+            26.0,
+        );
+        r.draw_text(
+            &desc.name,
+            title_rect,
+            11.8,
+            600,
+            Color::rgba(246, 248, 252, 0.95),
+            TextAlign::Left,
+            true,
+            false,
+        );
+
+        let reset_hov = reset_rect.contains(hovered_pt.0, hovered_pt.1);
+        r.fill_rounded_rect(
+            reset_rect,
+            10.0,
+            Color::rgba(255, 255, 255, if reset_hov { 0.20 } else { 0.10 }),
+        );
+        r.draw_text(
+            "重置",
+            reset_rect,
+            10.0,
+            500,
+            Color::rgba(240, 244, 252, 0.88),
+            TextAlign::Center,
+            true,
+            false,
+        );
+        self.custom_viz_controls
+            .push((reset_rect, CustomVizControl::ResetParams));
+
+        let tog_hov = toggle_rect.contains(hovered_pt.0, hovered_pt.1);
+        r.fill_rounded_rect(
+            toggle_rect,
+            10.0,
+            Color::rgba(255, 255, 255, if tog_hov { 0.20 } else { 0.10 }),
+        );
+        r.draw_text(
+            "收起",
+            toggle_rect,
+            10.0,
+            500,
+            Color::rgba(240, 244, 252, 0.88),
+            TextAlign::Center,
+            true,
+            false,
+        );
+        self.custom_viz_controls
+            .push((toggle_rect, CustomVizControl::ToggleDrawer));
+
+        r.draw_line(
+            drawer.x + inner_pad,
+            drawer.y + header_h - 1.0,
+            drawer.right() - inner_pad,
+            drawer.y + header_h - 1.0,
+            Color::rgba(255, 255, 255, 0.10),
+            1.0,
+        );
+
+        let vals = self.custom_viz_params(&desc.id);
+        let track_x = drawer.x + inner_pad;
+        let track_w = (drawer_w - inner_pad * 2.0).max(60.0);
+        let visible_rows = (((drawer_h - header_h - 4.0) / row_h).floor() as usize)
+            .min(param_count);
+
+        r.push_clip(RectF::new(
+            drawer.x,
+            drawer.y + header_h,
+            drawer.w,
+            (drawer.h - header_h - 2.0).max(0.0),
+        ));
+        for idx in 0..visible_rows {
+            let spec = &desc.user_params[idx];
+            let val = vals[idx];
+            let t = spec.normalized(val);
+            let ry = drawer.y + header_h + 2.0 + (idx as f32) * row_h;
+
+            let label_h = if param_count <= 8 { 16.0 } else { 13.0 };
+            let val_w = 54.0;
+            r.draw_text(
+                &spec.label,
+                RectF::new(track_x, ry, (track_w - val_w - 4.0).max(30.0), label_h),
+                if param_count <= 8 { 10.8 } else { 10.0 },
+                500,
+                Color::rgba(232, 236, 244, 0.86),
+                TextAlign::Left,
+                true,
+                false,
+            );
+            let formatted = spec.format_value(val);
+            r.draw_mono_text(
+                &formatted,
+                RectF::new(track_x + track_w - val_w, ry, val_w, label_h),
+                if param_count <= 8 { 10.6 } else { 9.8 },
+                500,
+                Color::rgba(246, 248, 252, 0.94),
+                TextAlign::Right,
+                true,
+            );
+
+            let track_y = ry + label_h + if param_count <= 8 { 7.0 } else { 5.0 };
+            let track_h = 4.0;
+            let track_rect = RectF::new(track_x, track_y, track_w, track_h);
+            let hit_rect = RectF::new(track_x - 4.0, track_y - 8.0, track_w + 8.0, 20.0);
+            let is_drag = self
+                .custom_viz_dragging_param
+                .is_some_and(|(di, _)| di == idx);
+            let is_hov = is_drag || hit_rect.contains(hovered_pt.0, hovered_pt.1);
+
+            r.fill_rounded_rect(track_rect, 2.0, Color::rgba(255, 255, 255, 0.18));
+            let fill_w = (track_w * t).max(0.0);
+            if fill_w > 0.5 {
+                r.fill_rounded_rect(
+                    RectF::new(track_x, track_y, fill_w, track_h),
+                    2.0,
+                    accent.with_alpha(if is_hov { 0.98 } else { 0.86 }),
+                );
+            }
+            let knob_r = if is_drag {
+                6.8
+            } else if is_hov {
+                6.2
+            } else {
+                5.4
+            };
+            let knob_cx = track_x + fill_w;
+            let knob_cy = track_y + track_h * 0.5;
+            let knob_rect = RectF::new(
+                knob_cx - knob_r,
+                knob_cy - knob_r,
+                knob_r * 2.0,
+                knob_r * 2.0,
+            );
+            r.fill_rounded_rect(knob_rect, knob_r, Color::rgba(250, 251, 255, 0.98));
+            r.stroke_rounded_rect(knob_rect, knob_r, accent.with_alpha(0.55), 1.0);
+
+            self.custom_viz_controls.push((
+                hit_rect,
+                CustomVizControl::ParamSlider {
+                    param_idx: idx,
+                    track_rect,
+                },
+            ));
+        }
+        r.pop_clip();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_custom_viz_error_overlay(
+        &mut self,
+        r: &mut D2DRenderer,
+        area: RectF,
+        pad: f32,
+        bottom_safe_y: f32,
+        hovered_pt: (f32, f32),
+        _mouse_down: bool,
+        reduce_transparency: bool,
+    ) {
+        let Some((plugin_name, banner)) = self.custom_viz_banner.clone() else {
+            return;
+        };
+        let (title, msg, dot_col, border_col, is_quarantine) = match banner {
+            CustomVizBanner::Error(m) => (
+                "着色器编译错误",
+                m,
+                Color::rgb(255, 96, 96),
+                Color::rgba(255, 108, 108, 0.58),
+                false,
+            ),
+            CustomVizBanner::Quarantined(m) => (
+                "已触发 GPU 熔断隔离",
+                m,
+                Color::rgb(255, 184, 76),
+                Color::rgba(255, 184, 76, 0.62),
+                true,
+            ),
+        };
+
+        let card_w = (area.w - 310.0)
+            .clamp(320.0, 480.0)
+            .min((area.w - pad * 2.0).max(200.0));
+        let card_h = 148.0f32.min((bottom_safe_y - area.y - 120.0).max(92.0));
+        let card = RectF::new(area.x + pad, bottom_safe_y - card_h - 8.0, card_w, card_h);
+
+        let bg_a = if reduce_transparency { 0.94 } else { 0.84 };
+        r.fill_rounded_rect(card, 12.0, Color::rgba(20, 14, 18, bg_a));
+        r.stroke_rounded_rect(card, 12.0, border_col, 1.0);
+        self.custom_viz_controls
+            .push((card, CustomVizControl::PanelBody));
+        self.hit_zones
+            .push(VizHitZone::control(card, VizHitAction::CycleAudioLinkDemo));
+
+        let dot = RectF::new(card.x + 14.0, card.y + 15.0, 8.0, 8.0);
+        r.fill_rounded_rect(dot, 4.0, dot_col);
+
+        let mut right_edge = card.right() - 14.0;
+        if is_quarantine {
+            if let Some(pid) = self.active_custom_viz_id.clone() {
+                let btn = RectF::new(right_edge - 64.0, card.y + 9.0, 64.0, 20.0);
+                let hov = btn.contains(hovered_pt.0, hovered_pt.1);
+                r.fill_rounded_rect(
+                    btn,
+                    10.0,
+                    Color::rgba(255, 184, 76, if hov { 0.34 } else { 0.22 }),
+                );
+                r.draw_text(
+                    "重置隔离",
+                    btn,
+                    10.0,
+                    600,
+                    Color::rgba(255, 240, 212, 0.96),
+                    TextAlign::Center,
+                    true,
+                    false,
+                );
+                self.custom_viz_controls
+                    .push((btn, CustomVizControl::ResetQuarantine(pid)));
+                right_edge = btn.x - 8.0;
+            }
+        }
+
+        let name_w = 132.0f32.min((right_edge - card.x - 160.0).max(0.0));
+        if name_w > 32.0 {
+            r.draw_text(
+                &plugin_name,
+                RectF::new(right_edge - name_w, card.y + 8.0, name_w, 22.0),
+                10.6,
+                500,
+                Color::rgba(232, 222, 226, 0.72),
+                TextAlign::Right,
+                true,
+                false,
+            );
+            right_edge -= name_w + 8.0;
+        }
+        r.draw_text(
+            title,
+            RectF::new(
+                card.x + 28.0,
+                card.y + 8.0,
+                (right_edge - (card.x + 28.0)).max(60.0),
+                22.0,
+            ),
+            12.0,
+            600,
+            Color::rgba(252, 240, 242, 0.96),
+            TextAlign::Left,
+            true,
+            false,
+        );
+
+        r.draw_line(
+            card.x + 14.0,
+            card.y + 36.0,
+            card.right() - 14.0,
+            card.y + 36.0,
+            Color::rgba(255, 255, 255, 0.10),
+            1.0,
+        );
+
+        let body = RectF::new(
+            card.x + 14.0,
+            card.y + 42.0,
+            (card.w - 28.0).max(80.0),
+            (card.h - 52.0).max(32.0),
+        );
+        let display_msg: String = if msg.chars().count() > 600 {
+            let mut s: String = msg.chars().take(600).collect();
+            s.push('…');
+            s
+        } else {
+            msg
+        };
+        r.push_clip(body);
+        r.draw_text(
+            &display_msg,
+            body,
+            10.6,
+            400,
+            Color::rgba(246, 224, 226, 0.92),
+            TextAlign::Left,
+            false,
+            true,
+        );
+        r.pop_clip();
     }
 
     /// AudioLink Demo 8 (`绘光舞台`): Full-venue concert lighting rig driven by `AudioLinkBus`

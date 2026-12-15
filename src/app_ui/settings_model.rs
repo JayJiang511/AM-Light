@@ -1003,6 +1003,21 @@ pub struct AppSettings {
     /// Preferred audio quality for Custom Audio Sources (`128k` / `320k` / `flac` / `flac24bit`).
     #[serde(default)]
     pub custom_source_quality: crate::custom_sources::CustomSourceQuality,
+    /// Active `.amtheme.json` v2 theme pack ID (`None` when using built-in/manual 4-slot colors).
+    #[serde(default)]
+    pub active_theme_pack_id: Option<String>,
+    /// Display name of the active `.amtheme.json` v2 theme pack.
+    #[serde(default)]
+    pub active_theme_pack_name: Option<String>,
+    /// Optional extended semantic color tokens supplied by a `.amtheme.json` v2 pack for Dark Mode.
+    #[serde(default)]
+    pub custom_theme_extended_dark: crate::theme::ExtendedThemeTokens,
+    /// Optional extended semantic color tokens supplied by a `.amtheme.json` v2 pack for Light Mode.
+    #[serde(default)]
+    pub custom_theme_extended_light: crate::theme::ExtendedThemeTokens,
+    /// Optional Solid-surface card RGB override supplied by a `.amtheme.json` v2 pack.
+    #[serde(default)]
+    pub custom_solid_card_rgb: Option<[u8; 3]>,
 }
 
 impl serde::Serialize for AppSettings {
@@ -1205,6 +1220,11 @@ impl Default for AppSettings {
             desktop_lyrics_above_taskbar: false,
             download_dir: String::new(),
             custom_source_quality: crate::custom_sources::CustomSourceQuality::K320,
+            active_theme_pack_id: None,
+            active_theme_pack_name: None,
+            custom_theme_extended_dark: crate::theme::ExtendedThemeTokens::default(),
+            custom_theme_extended_light: crate::theme::ExtendedThemeTokens::default(),
+            custom_solid_card_rgb: None,
         }
     }
 }
@@ -1268,7 +1288,8 @@ impl AppSettings {
         }
     }
 
-    /// Synchronizes all 4 custom theme slots (Dark & Light) into global atomic `Theme` tokens.
+    /// Synchronizes all 4 custom theme slots (Dark & Light) and any active `.amtheme.json` v2
+    /// extended overrides into global atomic `Theme` tokens.
     #[inline]
     pub fn sync_theme_globals(&self) {
         let mut dark = self.custom_theme_dark;
@@ -1279,7 +1300,65 @@ impl AppSettings {
                 light.accent_rgb = Some(acc);
             }
         }
-        Theme::apply_custom_palettes(&dark, &light);
+        if self.active_theme_pack_id.is_some() {
+            Theme::apply_custom_palettes_exact(&dark, &light);
+        } else {
+            Theme::apply_custom_palettes(&dark, &light);
+        }
+        let solid_card = if self.effective_surface_style() == UiSurfaceStyle::Solid {
+            self.custom_solid_card_rgb
+        } else {
+            None
+        };
+        Theme::apply_extended_theme_tokens(
+            &self.custom_theme_extended_dark,
+            &self.custom_theme_extended_light,
+            solid_card,
+        );
+    }
+
+    /// Clears active `.amtheme.json` v2 pack metadata and extended semantic overrides without
+    /// altering the user's 4-slot palettes.
+    pub fn clear_active_theme_pack_overrides(&mut self) {
+        self.active_theme_pack_id = None;
+        self.active_theme_pack_name = None;
+        self.custom_theme_extended_dark = crate::theme::ExtendedThemeTokens::default();
+        self.custom_theme_extended_light = crate::theme::ExtendedThemeTokens::default();
+        self.custom_solid_card_rgb = None;
+    }
+
+    /// Validates and applies an `.amtheme.json` v2 dual-appearance theme pack, returning
+    /// non-mutating WCAG 2.1 contrast hints while preserving exact author RGB values.
+    pub fn apply_theme_pack_v2(
+        &mut self,
+        pack: &crate::plugins::theme_and_presets::AmThemePackV2,
+    ) -> Result<Vec<crate::plugins::theme_and_presets::ContrastHint>, String> {
+        crate::plugins::theme_and_presets::apply_theme_pack_v2(self, pack)
+    }
+
+    /// Exports current appearance settings into a validated `.amtheme.json` v2 pack.
+    pub fn export_theme_pack_v2(
+        &self,
+        meta: crate::plugins::theme_and_presets::ThemePackMeta,
+    ) -> crate::plugins::theme_and_presets::AmThemePackV2 {
+        crate::plugins::theme_and_presets::export_theme_pack_v2(self, meta)
+    }
+
+    /// Validates and applies an `.amlyrics.json` preset (resolving custom fonts via DirectWrite).
+    pub fn apply_lyrics_preset(
+        &mut self,
+        preset: &crate::plugins::theme_and_presets::AmLyricsPreset,
+        preset_dir: Option<&std::path::Path>,
+    ) -> Result<crate::plugins::theme_and_presets::LyricsPresetApplyOutcome, String> {
+        crate::plugins::theme_and_presets::apply_lyrics_preset(self, preset, preset_dir)
+    }
+
+    /// Exports current main and desktop lyrics settings into an `.amlyrics.json` preset.
+    pub fn export_lyrics_preset(
+        &self,
+        meta: crate::plugins::theme_and_presets::LyricsPresetMeta,
+    ) -> crate::plugins::theme_and_presets::AmLyricsPreset {
+        crate::plugins::theme_and_presets::export_lyrics_preset(self, meta)
     }
 
     #[inline]

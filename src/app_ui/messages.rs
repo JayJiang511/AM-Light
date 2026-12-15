@@ -293,6 +293,37 @@ impl AppUi {
                         );
                     }
                 }
+                // --- Phase 3 Theme & Lyrics Presets ---
+                AsyncMsg::ThemePackImported(res) => match res {
+                    Ok((pack, _path)) => self.apply_loaded_theme_pack(&pack),
+                    Err(e) => self.set_banner(format!("导入主题包失败：{e}"), true),
+                },
+                AsyncMsg::ThemePackExported(res) => match res {
+                    Ok(path) => {
+                        let name = path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| path.display().to_string());
+                        self.set_banner(format!("已导出主题包：{name}"), false);
+                    }
+                    Err(e) => self.set_banner(format!("导出主题包失败：{e}"), true),
+                },
+                AsyncMsg::LyricsPresetImported(res) => match res {
+                    Ok((preset, path)) => {
+                        self.apply_loaded_lyrics_preset(&preset, path.parent(), Some(renderer));
+                    }
+                    Err(e) => self.set_banner(format!("导入歌词预设失败：{e}"), true),
+                },
+                AsyncMsg::LyricsPresetExported(res) => match res {
+                    Ok(path) => {
+                        let name = path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| path.display().to_string());
+                        self.set_banner(format!("已导出歌词预设：{name}"), false);
+                    }
+                    Err(e) => self.set_banner(format!("导出歌词预设失败：{e}"), true),
+                },
                 AsyncMsg::HomeShelvesLoaded(shelves) => {
                     if self.settings.playback_backend.is_apple_music() {
                         self.home_sections = shelves

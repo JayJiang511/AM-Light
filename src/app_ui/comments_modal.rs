@@ -380,46 +380,25 @@ struct CommentsPalette {
 }
 
 fn comments_palette(light: bool) -> CommentsPalette {
-    if light {
-        CommentsPalette {
-            panel_tint: Color::rgba(249, 249, 251, 0.95),
-            panel_rim: Color::rgba(255, 255, 255, 0.85),
-            text_primary: Color::rgb(28, 28, 30),
-            text_secondary: Color::rgba(60, 60, 67, 0.72),
-            text_tertiary: Color::rgba(60, 60, 67, 0.40),
-            card_fill: Color::rgb(255, 255, 255),
-            card_border: Color::rgba(15, 23, 42, 0.13),
-            control_fill: Color::rgba(0, 0, 0, 0.06),
-            control_hover: Color::rgba(0, 0, 0, 0.10),
-            control_border: Color::rgba(15, 23, 42, 0.16),
-            control_border_strong: Color::rgba(28, 28, 30, 0.86),
-            disabled_fill: Color::rgba(0, 0, 0, 0.035),
-            menu_fill: Color::rgb(255, 255, 255),
-            menu_border: Color::rgba(15, 23, 42, 0.08),
-            menu_hover: Color::rgba(0, 0, 0, 0.05),
-            avatar_fallback: Color::rgb(229, 229, 234),
-            scrollbar: Color::rgba(0, 0, 0, 0.22),
-        }
-    } else {
-        CommentsPalette {
-            panel_tint: Color::rgba(30, 30, 34, 0.90),
-            panel_rim: Color::rgba(255, 255, 255, 0.16),
-            text_primary: Color::rgb(245, 245, 247),
-            text_secondary: Color::rgba(235, 235, 245, 0.64),
-            text_tertiary: Color::rgba(235, 235, 245, 0.32),
-            card_fill: Color::rgba(255, 255, 255, 0.05),
-            card_border: Color::rgba(255, 255, 255, 0.10),
-            control_fill: Color::rgba(255, 255, 255, 0.10),
-            control_hover: Color::rgba(255, 255, 255, 0.16),
-            control_border: Color::rgba(255, 255, 255, 0.16),
-            control_border_strong: Color::rgba(255, 255, 255, 0.70),
-            disabled_fill: Color::rgba(255, 255, 255, 0.05),
-            menu_fill: Color::rgb(44, 44, 48),
-            menu_border: Color::rgba(255, 255, 255, 0.12),
-            menu_hover: Color::rgba(255, 255, 255, 0.08),
-            avatar_fallback: Color::rgb(72, 72, 78),
-            scrollbar: Color::rgba(255, 255, 255, 0.26),
-        }
+    let t = Theme::modal_tokens_for(light);
+    CommentsPalette {
+        panel_tint: t.panel_tint,
+        panel_rim: t.panel_rim,
+        text_primary: t.text_primary,
+        text_secondary: t.text_secondary,
+        text_tertiary: t.text_tertiary,
+        card_fill: t.card_fill,
+        card_border: t.card_border,
+        control_fill: t.control_fill,
+        control_hover: t.control_hover,
+        control_border: t.control_border,
+        control_border_strong: t.control_border_strong,
+        disabled_fill: t.disabled_fill,
+        menu_fill: t.menu_fill,
+        menu_border: t.menu_border,
+        menu_hover: t.menu_hover,
+        avatar_fallback: t.avatar_fallback,
+        scrollbar: t.scrollbar,
     }
 }
 

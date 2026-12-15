@@ -26,7 +26,7 @@ use windows::Win32::Graphics::Direct3D11::{
     ID3D11DepthStencilView, ID3D11Device, ID3D11Device1, ID3D11DeviceContext,
     ID3D11DeviceContext1, ID3D11DomainShader, ID3D11GeometryShader, ID3D11HullShader,
     ID3D11InputLayout, ID3D11Multithread, ID3D11PixelShader, ID3D11RasterizerState,
-    ID3D11RenderTargetView, ID3D11ShaderResourceView, ID3D11VertexShader,
+    ID3D11RenderTargetView, ID3D11SamplerState, ID3D11ShaderResourceView, ID3D11VertexShader,
     ID3DDeviceContextState, D3D11_FORMAT_SUPPORT_RENDER_TARGET,
     D3D11_FORMAT_SUPPORT_SHADER_SAMPLE, D3D11_FORMAT_SUPPORT_TEXTURE2D, D3D11_SDK_VERSION,
     D3D11_VIEWPORT,
@@ -175,6 +175,7 @@ struct AsyncShaderJob {
     cache_key: String,
     source: String,
     name_nul: Vec<u8>,
+    entry_nul: Vec<u8>,
     target_nul: Vec<u8>,
     disk_dir: Option<PathBuf>,
 }
@@ -290,6 +291,26 @@ fn compute_shader_hash_with_flags(
     hash
 }
 
+fn compute_shader_hash_with_entry_and_flags(
+    cache_key: &str,
+    target_nul: &[u8],
+    entry_nul: &[u8],
+    source: &str,
+    opt_flags: u32,
+) -> u64 {
+    let mut hash = compute_shader_hash_with_flags(cache_key, target_nul, source, opt_flags);
+    let trimmed = if entry_nul.last() == Some(&0) {
+        &entry_nul[..entry_nul.len().saturating_sub(1)]
+    } else {
+        entry_nul
+    };
+    if !trimmed.is_empty() && trimmed != b"main" {
+        fnv1a_update(&mut hash, &[0xfe]);
+        fnv1a_update(&mut hash, trimmed);
+    }
+    hash
+}
+
 pub fn compute_shader_hash(cache_key: &str, target_nul: &[u8], source: &str) -> u64 {
     compute_shader_hash_with_flags(cache_key, target_nul, source, SHADER_OPT_FLAGS)
 }
@@ -389,14 +410,14 @@ fn write_dxbc_atomic(dir: &Path, file_name: &str, bytecode: &[u8]) {
     }
 }
 
-/// Compiles `source` HLSL with explicit `opt_flags` via the process-cached `D3DCompile` function
-/// pointer and returns `(dxbc_bytecode, compiler_warnings)`.
+/// Compiles `source` HLSL with explicit `entry_nul` and `opt_flags` via the process-cached
+/// `D3DCompile` function pointer and returns `(dxbc_bytecode, compiler_warnings)`.
 ///
-/// Always invokes `D3DCompile` directly without reading or writing the cache so zero-warning
-/// shader tests observe real compiler diagnostics.
-pub fn compile_hlsl_with_warnings_flags(
+/// Always invokes `D3DCompile` directly without reading or writing the cache.
+pub fn compile_hlsl_with_entry_warnings_flags(
     source: &str,
     name_nul: &[u8],
+    entry_nul: &[u8],
     target_nul: &[u8],
     opt_flags: u32,
 ) -> Result<(Vec<u8>, String), String> {
@@ -405,6 +426,7 @@ pub fn compile_hlsl_with_warnings_flags(
     }
     let compile_fn = cached_compile_fn()?;
     let safe_name = ensure_nul_terminated(name_nul, b"shader.hlsl\0");
+    let safe_entry = ensure_nul_terminated(entry_nul, b"main\0");
     let safe_target = ensure_nul_terminated(target_nul, b"\0");
 
     unsafe {
@@ -416,7 +438,7 @@ pub fn compile_hlsl_with_warnings_flags(
             safe_name.as_ptr(),
             std::ptr::null(),
             std::ptr::null(),
-            b"main\0".as_ptr(),
+            safe_entry.as_ptr(),
             safe_target.as_ptr(),
             opt_flags,
             0,
@@ -456,6 +478,20 @@ pub fn compile_hlsl_with_warnings_flags(
     }
 }
 
+/// Compiles `source` HLSL (entry point `"main"`) with explicit `opt_flags` via the process-cached
+/// `D3DCompile` function pointer and returns `(dxbc_bytecode, compiler_warnings)`.
+///
+/// Always invokes `D3DCompile` directly without reading or writing the cache so zero-warning
+/// shader tests observe real compiler diagnostics.
+pub fn compile_hlsl_with_warnings_flags(
+    source: &str,
+    name_nul: &[u8],
+    target_nul: &[u8],
+    opt_flags: u32,
+) -> Result<(Vec<u8>, String), String> {
+    compile_hlsl_with_entry_warnings_flags(source, name_nul, b"main\0", target_nul, opt_flags)
+}
+
 /// Compiles `source` HLSL with `SHADER_OPT_FLAGS` via the process-cached `D3DCompile` function
 /// pointer and returns `(dxbc_bytecode, compiler_warnings)`.
 pub fn compile_hlsl_with_warnings(
@@ -473,15 +509,18 @@ enum CacheOrigin {
     Compiled,
 }
 
-fn get_or_compile_hlsl_with_dir_and_flags(
+fn get_or_compile_hlsl_with_dir_entry_and_flags(
     cache_key: &str,
     source: &str,
     name_nul: &[u8],
+    entry_nul: &[u8],
     target_nul: &[u8],
     disk_dir: Option<&Path>,
     opt_flags: u32,
 ) -> Result<(Vec<u8>, CacheOrigin), String> {
-    let hash = compute_shader_hash_with_flags(cache_key, target_nul, source, opt_flags);
+    let hash = compute_shader_hash_with_entry_and_flags(
+        cache_key, target_nul, entry_nul, source, opt_flags,
+    );
 
     {
         let cache = RAM_CACHE.lock().unwrap_or_else(|e| e.into_inner());
@@ -502,8 +541,9 @@ fn get_or_compile_hlsl_with_dir_and_flags(
         }
     }
 
-    let (bytecode, _warnings) =
-        compile_hlsl_with_warnings_flags(source, name_nul, target_nul, opt_flags)?;
+    let (bytecode, _warnings) = compile_hlsl_with_entry_warnings_flags(
+        source, name_nul, entry_nul, target_nul, opt_flags,
+    )?;
 
     {
         let mut cache = RAM_CACHE.lock().unwrap_or_else(|e| e.into_inner());
@@ -517,6 +557,7 @@ fn get_or_compile_hlsl_with_dir_and_flags(
     Ok((bytecode, CacheOrigin::Compiled))
 }
 
+#[cfg(test)]
 fn get_or_compile_hlsl_with_dir(
     cache_key: &str,
     source: &str,
@@ -524,10 +565,11 @@ fn get_or_compile_hlsl_with_dir(
     target_nul: &[u8],
     disk_dir: Option<&Path>,
 ) -> Result<(Vec<u8>, CacheOrigin), String> {
-    get_or_compile_hlsl_with_dir_and_flags(
+    get_or_compile_hlsl_with_dir_entry_and_flags(
         cache_key,
         source,
         name_nul,
+        b"main\0",
         target_nul,
         disk_dir,
         SHADER_OPT_FLAGS,
@@ -544,13 +586,35 @@ pub fn get_or_compile_hlsl_with_flags(
     opt_flags: u32,
 ) -> Result<Vec<u8>, String> {
     let disk_dir = resolve_disk_cache_dir();
-    get_or_compile_hlsl_with_dir_and_flags(
+    get_or_compile_hlsl_with_dir_entry_and_flags(
         cache_key,
         source,
         name_nul,
+        b"main\0",
         target_nul,
         disk_dir.as_deref(),
         opt_flags,
+    )
+    .map(|(bytecode, _)| bytecode)
+}
+
+/// Returns compiled DXBC bytecode for `source` using a custom HLSL `entry_nul` entry point.
+pub fn get_or_compile_hlsl_with_entry(
+    cache_key: &str,
+    source: &str,
+    name_nul: &[u8],
+    entry_nul: &[u8],
+    target_nul: &[u8],
+) -> Result<Vec<u8>, String> {
+    let disk_dir = resolve_disk_cache_dir();
+    get_or_compile_hlsl_with_dir_entry_and_flags(
+        cache_key,
+        source,
+        name_nul,
+        entry_nul,
+        target_nul,
+        disk_dir.as_deref(),
+        SHADER_OPT_FLAGS,
     )
     .map(|(bytecode, _)| bytecode)
 }
@@ -608,12 +672,14 @@ fn ensure_async_compiler_worker_locked(st: &mut AsyncShaderState) {
                     }
                 };
 
-                let res = get_or_compile_hlsl_with_dir(
+                let res = get_or_compile_hlsl_with_dir_entry_and_flags(
                     &job.cache_key,
                     &job.source,
                     &job.name_nul,
+                    &job.entry_nul,
                     &job.target_nul,
                     job.disk_dir.as_deref(),
+                    SHADER_OPT_FLAGS,
                 );
                 {
                     let mut guard = ASYNC_COMPILER.0.lock().unwrap_or_else(|e| e.into_inner());
@@ -639,14 +705,21 @@ fn ensure_async_compiler_worker_locked(st: &mut AsyncShaderState) {
     }
 }
 
-fn try_get_or_compile_hlsl_async_with_dir(
+fn try_get_or_compile_hlsl_async_with_dir_and_entry(
     cache_key: &str,
     source: &str,
     name_nul: &[u8],
+    entry_nul: &[u8],
     target_nul: &[u8],
     disk_dir: Option<&Path>,
 ) -> ShaderCacheStatus {
-    let hash = compute_shader_hash(cache_key, target_nul, source);
+    let hash = compute_shader_hash_with_entry_and_flags(
+        cache_key,
+        target_nul,
+        entry_nul,
+        source,
+        SHADER_OPT_FLAGS,
+    );
 
     // Tier 1: In-process RAM cache hit (instant, zero D3DCompile)
     {
@@ -681,6 +754,7 @@ fn try_get_or_compile_hlsl_async_with_dir(
             cache_key: cache_key.to_string(),
             source: source.to_string(),
             name_nul: name_nul.to_vec(),
+            entry_nul: ensure_nul_terminated(entry_nul, b"main\0").into_owned(),
             target_nul: target_nul.to_vec(),
             disk_dir: disk_dir.map(Path::to_path_buf),
         });
@@ -689,12 +763,14 @@ fn try_get_or_compile_hlsl_async_with_dir(
             st.in_flight.remove(&hash);
             st.pending.retain(|j| j.hash != hash);
             drop(st);
-            return match get_or_compile_hlsl_with_dir(
+            return match get_or_compile_hlsl_with_dir_entry_and_flags(
                 cache_key,
                 source,
                 name_nul,
+                entry_nul,
                 target_nul,
                 disk_dir,
+                SHADER_OPT_FLAGS,
             ) {
                 Ok((bc, _)) => ShaderCacheStatus::Ready(bc),
                 Err(e) => ShaderCacheStatus::Failed(e),
@@ -703,6 +779,18 @@ fn try_get_or_compile_hlsl_async_with_dir(
         ASYNC_COMPILER.1.notify_one();
     }
     ShaderCacheStatus::Compiling
+}
+
+fn try_get_or_compile_hlsl_async_with_dir(
+    cache_key: &str,
+    source: &str,
+    name_nul: &[u8],
+    target_nul: &[u8],
+    disk_dir: Option<&Path>,
+) -> ShaderCacheStatus {
+    try_get_or_compile_hlsl_async_with_dir_and_entry(
+        cache_key, source, name_nul, b"main\0", target_nul, disk_dir,
+    )
 }
 
 /// Non-blocking shader bytecode lookup backed by RAM cache, `%LOCALAPPDATA%\AM-Light\shader_cache`
@@ -724,6 +812,49 @@ pub fn try_get_or_compile_hlsl_async(
         target_nul,
         disk_dir.as_deref(),
     )
+}
+
+/// Non-blocking shader bytecode lookup for a custom HLSL `entry_nul` entry point, preserving the
+/// full `D3DCompile` error string inside [`ShaderCacheStatus::Failed`] on failure.
+pub fn try_get_or_compile_hlsl_async_with_err(
+    cache_key: &str,
+    source: &str,
+    name_nul: &[u8],
+    entry_nul: &[u8],
+    target_nul: &[u8],
+) -> ShaderCacheStatus {
+    let disk_dir = resolve_disk_cache_dir();
+    try_get_or_compile_hlsl_async_with_dir_and_entry(
+        cache_key,
+        source,
+        name_nul,
+        entry_nul,
+        target_nul,
+        disk_dir.as_deref(),
+    )
+}
+
+/// Removes a cached RAM DXBC blob and any recorded async compilation failure for the given shader.
+pub fn invalidate_cached_shader(
+    cache_key: &str,
+    target_nul: &[u8],
+    entry_nul: &[u8],
+    source: &str,
+) {
+    let hash = compute_shader_hash_with_entry_and_flags(
+        cache_key,
+        target_nul,
+        entry_nul,
+        source,
+        SHADER_OPT_FLAGS,
+    );
+    RAM_CACHE.lock().unwrap_or_else(|e| e.into_inner()).remove(&hash);
+    ASYNC_COMPILER
+        .0
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .failed
+        .remove(&hash);
 }
 
 #[inline]
@@ -974,8 +1105,9 @@ struct ManualD3D11Snapshot {
     topology: D3D_PRIMITIVE_TOPOLOGY,
     vs: Option<ID3D11VertexShader>,
     ps: Option<ID3D11PixelShader>,
-    ps_cb0: [Option<ID3D11Buffer>; 1],
-    ps_srv0: [Option<ID3D11ShaderResourceView>; 1],
+    ps_cb: [Option<ID3D11Buffer>; 2],
+    ps_srv: [Option<ID3D11ShaderResourceView>; 3],
+    ps_samp: [Option<ID3D11SamplerState>; 1],
 }
 
 impl ManualD3D11Snapshot {
@@ -1017,10 +1149,12 @@ impl ManualD3D11Snapshot {
         let mut ps: Option<ID3D11PixelShader> = None;
         ctx.PSGetShader(&mut ps, None, None);
 
-        let mut ps_cb0: [Option<ID3D11Buffer>; 1] = [None];
-        ctx.PSGetConstantBuffers(0, Some(&mut ps_cb0));
-        let mut ps_srv0: [Option<ID3D11ShaderResourceView>; 1] = [None];
-        ctx.PSGetShaderResources(0, Some(&mut ps_srv0));
+        let mut ps_cb: [Option<ID3D11Buffer>; 2] = [None, None];
+        ctx.PSGetConstantBuffers(0, Some(&mut ps_cb));
+        let mut ps_srv: [Option<ID3D11ShaderResourceView>; 3] = [None, None, None];
+        ctx.PSGetShaderResources(0, Some(&mut ps_srv));
+        let mut ps_samp: [Option<ID3D11SamplerState>; 1] = [None];
+        ctx.PSGetSamplers(0, Some(&mut ps_samp));
 
         Self {
             rtvs,
@@ -1039,8 +1173,9 @@ impl ManualD3D11Snapshot {
             topology,
             vs,
             ps,
-            ps_cb0,
-            ps_srv0,
+            ps_cb,
+            ps_srv,
+            ps_samp,
         }
     }
 
@@ -1059,8 +1194,9 @@ impl ManualD3D11Snapshot {
         ctx.IASetPrimitiveTopology(self.topology);
         ctx.VSSetShader(self.vs.as_ref(), None);
         ctx.PSSetShader(self.ps.as_ref(), None);
-        ctx.PSSetConstantBuffers(0, Some(&self.ps_cb0));
-        ctx.PSSetShaderResources(0, Some(&self.ps_srv0));
+        ctx.PSSetConstantBuffers(0, Some(&self.ps_cb));
+        ctx.PSSetShaderResources(0, Some(&self.ps_srv));
+        ctx.PSSetSamplers(0, Some(&self.ps_samp));
     }
 }
 

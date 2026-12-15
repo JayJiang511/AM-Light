@@ -3,7 +3,7 @@
 //! `sidebars.md`, `buttons.md`)
 
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 /// User-selectable application appearance mode persisted in `AppSettings`.
 /// Defaults to [`AppThemeMode::Dark`] to preserve backward compatibility with legacy
@@ -186,6 +186,58 @@ impl CustomThemePalette {
     }
 }
 
+/// Optional extended semantic color overrides supplied by a `.amtheme.json` v2 theme pack
+/// for a single appearance (Dark or Light). Each slot stores `[r, g, b, a]` and falls back
+/// to the built-in or 4-slot derived `Theme::*` token when `None`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ExtendedThemeTokens {
+    pub text_secondary: Option<[u8; 4]>,
+    pub border: Option<[u8; 4]>,
+    pub signal_green: Option<[u8; 4]>,
+    pub signal_amber: Option<[u8; 4]>,
+    pub signal_red: Option<[u8; 4]>,
+    pub modal_surface: Option<[u8; 4]>,
+    pub modal_card: Option<[u8; 4]>,
+}
+
+impl ExtendedThemeTokens {
+    #[inline]
+    pub const fn is_empty(&self) -> bool {
+        self.text_secondary.is_none()
+            && self.border.is_none()
+            && self.signal_green.is_none()
+            && self.signal_amber.is_none()
+            && self.signal_red.is_none()
+            && self.modal_surface.is_none()
+            && self.modal_card.is_none()
+    }
+}
+
+/// Unified semantic color tokens for modal dialogs (such as the Song Comments modal),
+/// resolved from the active Dark/Light appearance, 4-slot `CustomThemePalette`, and any
+/// optional `ExtendedThemeTokens` supplied by a `.amtheme.json` v2 theme pack.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ModalColorTokens {
+    pub panel_tint: Color,
+    pub panel_rim: Color,
+    pub text_primary: Color,
+    pub text_secondary: Color,
+    pub text_tertiary: Color,
+    pub card_fill: Color,
+    pub card_border: Color,
+    pub control_fill: Color,
+    pub control_hover: Color,
+    pub control_border: Color,
+    pub control_border_strong: Color,
+    pub disabled_fill: Color,
+    pub menu_fill: Color,
+    pub menu_border: Color,
+    pub menu_hover: Color,
+    pub avatar_fallback: Color,
+    pub scrollbar: Color,
+}
+
 /// Curated 1-click theme preset with paired WCAG-verified Dark & Light 4-slot palettes.
 #[derive(Clone, Copy, Debug)]
 pub struct ThemePreset {
@@ -319,7 +371,25 @@ static SURFACE_ON_DARK: AtomicU32 = AtomicU32::new(0);
 static SURFACE_ON_LIGHT: AtomicU32 = AtomicU32::new(0);
 static TEXT_ON_DARK: AtomicU32 = AtomicU32::new(0);
 static TEXT_ON_LIGHT: AtomicU32 = AtomicU32::new(0);
+/// Optional extended `.amtheme.json` v2 token overrides, packed as `(1 << 32) | 0xRRGGBBAA` (`0` = unset).
+static EXT_TEXT_SECONDARY_DARK: AtomicU64 = AtomicU64::new(0);
+static EXT_TEXT_SECONDARY_LIGHT: AtomicU64 = AtomicU64::new(0);
+static EXT_BORDER_DARK: AtomicU64 = AtomicU64::new(0);
+static EXT_BORDER_LIGHT: AtomicU64 = AtomicU64::new(0);
+static EXT_SIGNAL_GREEN_DARK: AtomicU64 = AtomicU64::new(0);
+static EXT_SIGNAL_GREEN_LIGHT: AtomicU64 = AtomicU64::new(0);
+static EXT_SIGNAL_AMBER_DARK: AtomicU64 = AtomicU64::new(0);
+static EXT_SIGNAL_AMBER_LIGHT: AtomicU64 = AtomicU64::new(0);
+static EXT_SIGNAL_RED_DARK: AtomicU64 = AtomicU64::new(0);
+static EXT_SIGNAL_RED_LIGHT: AtomicU64 = AtomicU64::new(0);
+static EXT_MODAL_SURFACE_DARK: AtomicU64 = AtomicU64::new(0);
+static EXT_MODAL_SURFACE_LIGHT: AtomicU64 = AtomicU64::new(0);
+static EXT_MODAL_CARD_DARK: AtomicU64 = AtomicU64::new(0);
+static EXT_MODAL_CARD_LIGHT: AtomicU64 = AtomicU64::new(0);
+/// Optional solid-surface card override from `.amtheme.json` v2 (`0x01RRGGBB`, `0` = unset).
+static SOLID_CARD_RGB: AtomicU32 = AtomicU32::new(0);
 const ACCENT_CUSTOM_FLAG: u32 = 1 << 24;
+const EXT_RGBA_CUSTOM_FLAG: u64 = 1u64 << 32;
 /// Minimum contrast a custom accent keeps against the canvas (`accessibility.md`: 3:1 for UI glyphs).
 pub const ACCENT_MIN_CONTRAST: f32 = 3.0;
 /// Minimum contrast custom primary/derived text keeps against canvas & surfaces (`accessibility.md`: 4.5:1 WCAG AA).
@@ -332,6 +402,31 @@ fn pack_rgb(c: Color) -> u32 {
 
 fn unpack_rgb(v: u32) -> Color {
     Color::rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
+}
+
+#[inline]
+const fn pack_opt_rgba(rgba: Option<[u8; 4]>) -> u64 {
+    match rgba {
+        Some([r, g, b, a]) => {
+            EXT_RGBA_CUSTOM_FLAG
+                | ((r as u64) << 24)
+                | ((g as u64) << 16)
+                | ((b as u64) << 8)
+                | (a as u64)
+        }
+        None => 0,
+    }
+}
+
+#[inline]
+fn unpack_rgba(v: u64) -> Color {
+    let a_u8 = (v & 0xFF) as u8;
+    let a = if a_u8 == 255 {
+        1.0
+    } else {
+        (a_u8 as f32) / 255.0
+    };
+    Color::rgba(((v >> 24) & 0xFF) as u8, ((v >> 16) & 0xFF) as u8, ((v >> 8) & 0xFF) as u8, a)
 }
 
 /// Nudges `c` toward black (light canvas) or white (dark canvas) until it reaches `min_ratio`.
@@ -704,9 +799,66 @@ impl Theme {
         TEXT_ON_LIGHT.store(light_txt, Ordering::Relaxed);
     }
 
-    /// Resets all 4 custom palette slots back to built-in Apple HIG defaults for both appearances.
+    /// Applies both Dark and Light 4-slot palettes verbatim without contrast-mutating the author's
+    /// RGB values. Used when an explicit `.amtheme.json` v2 theme pack is active (contrast issues
+    /// are surfaced strictly as non-mutating hints).
+    pub fn apply_custom_palettes_exact(dark: &CustomThemePalette, light: &CustomThemePalette) {
+        let pack_opt = |rgb: Option<[u8; 3]>| {
+            rgb.map(|[r, g, b]| pack_rgb(Color::rgb(r, g, b))).unwrap_or(0)
+        };
+        CANVAS_ON_DARK.store(pack_opt(dark.canvas_rgb), Ordering::Relaxed);
+        CANVAS_ON_LIGHT.store(pack_opt(light.canvas_rgb), Ordering::Relaxed);
+        SURFACE_ON_DARK.store(pack_opt(dark.surface_rgb), Ordering::Relaxed);
+        SURFACE_ON_LIGHT.store(pack_opt(light.surface_rgb), Ordering::Relaxed);
+        ACCENT_ON_DARK.store(pack_opt(dark.accent_rgb), Ordering::Relaxed);
+        ACCENT_ON_LIGHT.store(pack_opt(light.accent_rgb), Ordering::Relaxed);
+        TEXT_ON_DARK.store(pack_opt(dark.text_rgb), Ordering::Relaxed);
+        TEXT_ON_LIGHT.store(pack_opt(light.text_rgb), Ordering::Relaxed);
+    }
+
+    /// Applies optional extended `.amtheme.json` v2 semantic token overrides for Dark & Light
+    /// appearances, plus an optional solid-surface card override (`None` when not in Solid mode).
+    pub fn apply_extended_theme_tokens(
+        dark: &ExtendedThemeTokens,
+        light: &ExtendedThemeTokens,
+        solid_card_rgb: Option<[u8; 3]>,
+    ) {
+        EXT_TEXT_SECONDARY_DARK.store(pack_opt_rgba(dark.text_secondary), Ordering::Relaxed);
+        EXT_TEXT_SECONDARY_LIGHT.store(pack_opt_rgba(light.text_secondary), Ordering::Relaxed);
+        EXT_BORDER_DARK.store(pack_opt_rgba(dark.border), Ordering::Relaxed);
+        EXT_BORDER_LIGHT.store(pack_opt_rgba(light.border), Ordering::Relaxed);
+        EXT_SIGNAL_GREEN_DARK.store(pack_opt_rgba(dark.signal_green), Ordering::Relaxed);
+        EXT_SIGNAL_GREEN_LIGHT.store(pack_opt_rgba(light.signal_green), Ordering::Relaxed);
+        EXT_SIGNAL_AMBER_DARK.store(pack_opt_rgba(dark.signal_amber), Ordering::Relaxed);
+        EXT_SIGNAL_AMBER_LIGHT.store(pack_opt_rgba(light.signal_amber), Ordering::Relaxed);
+        EXT_SIGNAL_RED_DARK.store(pack_opt_rgba(dark.signal_red), Ordering::Relaxed);
+        EXT_SIGNAL_RED_LIGHT.store(pack_opt_rgba(light.signal_red), Ordering::Relaxed);
+        EXT_MODAL_SURFACE_DARK.store(pack_opt_rgba(dark.modal_surface), Ordering::Relaxed);
+        EXT_MODAL_SURFACE_LIGHT.store(pack_opt_rgba(light.modal_surface), Ordering::Relaxed);
+        EXT_MODAL_CARD_DARK.store(pack_opt_rgba(dark.modal_card), Ordering::Relaxed);
+        EXT_MODAL_CARD_LIGHT.store(pack_opt_rgba(light.modal_card), Ordering::Relaxed);
+        SOLID_CARD_RGB.store(
+            solid_card_rgb
+                .map(|[r, g, b]| pack_rgb(Color::rgb(r, g, b)))
+                .unwrap_or(0),
+            Ordering::Relaxed,
+        );
+    }
+
+    /// Clears all optional extended `.amtheme.json` v2 semantic token overrides.
+    pub fn reset_extended_theme_tokens() {
+        Self::apply_extended_theme_tokens(
+            &ExtendedThemeTokens::default(),
+            &ExtendedThemeTokens::default(),
+            None,
+        );
+    }
+
+    /// Resets all 4 custom palette slots and extended theme-pack overrides back to built-in
+    /// Apple HIG defaults for both appearances.
     pub fn reset_custom_palettes() {
         Self::apply_custom_palettes(&CustomThemePalette::default(), &CustomThemePalette::default());
+        Self::reset_extended_theme_tokens();
     }
 
     /// Sets the global accent (`None` restores Apple Red `#FA2D48`). Thread-safe; callers may
@@ -793,6 +945,40 @@ impl Theme {
         } else {
             TEXT_ON_DARK.load(Ordering::Relaxed)
         };
+        (p & ACCENT_CUSTOM_FLAG != 0).then(|| unpack_rgb(p))
+    }
+
+    #[inline]
+    fn load_slot_for(dark: &AtomicU32, light: &AtomicU32, is_light: bool) -> Option<Color> {
+        let p = if is_light {
+            light.load(Ordering::Relaxed)
+        } else {
+            dark.load(Ordering::Relaxed)
+        };
+        (p & ACCENT_CUSTOM_FLAG != 0).then(|| unpack_rgb(p))
+    }
+
+    #[inline]
+    fn load_ext_for(dark: &AtomicU64, light: &AtomicU64, is_light: bool) -> Option<Color> {
+        let v = if is_light {
+            light.load(Ordering::Relaxed)
+        } else {
+            dark.load(Ordering::Relaxed)
+        };
+        (v & EXT_RGBA_CUSTOM_FLAG != 0).then(|| unpack_rgba(v))
+    }
+
+    #[inline]
+    fn load_ext(dark: &AtomicU64, light: &AtomicU64) -> Option<Color> {
+        if Self::custom_slots_suppressed() {
+            return None;
+        }
+        Self::load_ext_for(dark, light, Self::is_light())
+    }
+
+    #[inline]
+    fn load_solid_card_rgb_raw() -> Option<Color> {
+        let p = SOLID_CARD_RGB.load(Ordering::Relaxed);
         (p & ACCENT_CUSTOM_FLAG != 0).then(|| unpack_rgb(p))
     }
 
@@ -1044,6 +1230,9 @@ impl Theme {
 
     #[inline]
     pub fn text_secondary() -> Color {
+        if let Some(c) = Self::load_ext(&EXT_TEXT_SECONDARY_DARK, &EXT_TEXT_SECONDARY_LIGHT) {
+            return c;
+        }
         if Self::load_custom_text().is_some()
             || Self::load_custom_canvas().is_some()
             || Self::load_custom_surface().is_some()
@@ -1080,6 +1269,9 @@ impl Theme {
 
     #[inline]
     pub fn separator() -> Color {
+        if let Some(c) = Self::load_ext(&EXT_BORDER_DARK, &EXT_BORDER_LIGHT) {
+            return c;
+        }
         if let Some(tp) = Self::load_custom_text() {
             return tp.with_alpha(if Self::is_light() { 0.09 } else { 0.095 });
         }
@@ -1110,6 +1302,11 @@ impl Theme {
 
     #[inline]
     pub fn card_surface() -> Color {
+        if !Self::custom_slots_suppressed() {
+            if let Some(solid) = Self::load_solid_card_rgb_raw() {
+                return solid;
+            }
+        }
         if let Some(surf) = Self::load_custom_surface() {
             return if Self::is_light() {
                 surf.with_alpha(1.0)
@@ -1126,6 +1323,9 @@ impl Theme {
 
     #[inline]
     pub fn card_border() -> Color {
+        if let Some(c) = Self::load_ext(&EXT_BORDER_DARK, &EXT_BORDER_LIGHT) {
+            return c;
+        }
         if let Some(tp) = Self::load_custom_text() {
             return tp.with_alpha(if Self::is_light() { 0.085 } else { 0.10 });
         }
@@ -1177,6 +1377,9 @@ impl Theme {
 
     #[inline]
     pub fn modal_surface() -> Color {
+        if let Some(c) = Self::load_ext(&EXT_MODAL_SURFACE_DARK, &EXT_MODAL_SURFACE_LIGHT) {
+            return c;
+        }
         if let Some(surf) = Self::load_custom_surface() {
             return surf.with_alpha(if Self::is_light() { 0.98 } else { 0.96 });
         }
@@ -1187,8 +1390,208 @@ impl Theme {
         }
     }
 
+    /// Resolves unified modal color tokens for the requested Dark/Light appearance (`is_light`).
+    ///
+    /// Reads the active per-appearance 4-slot palette and optional `.amtheme.json` v2 extended
+    /// overrides directly (without being suppressed by `ScopedDarkTheme`) so floating modals
+    /// rendered over the intentionally dark Lyrics Overlay still match the active theme pack.
+    /// When no custom palette or extended override is active, returns the exact built-in defaults.
+    pub fn modal_tokens_for(is_light: bool) -> ModalColorTokens {
+        let custom_canvas = Self::load_slot_for(&CANVAS_ON_DARK, &CANVAS_ON_LIGHT, is_light);
+        let custom_surface = Self::load_slot_for(&SURFACE_ON_DARK, &SURFACE_ON_LIGHT, is_light);
+        let custom_text = Self::load_slot_for(&TEXT_ON_DARK, &TEXT_ON_LIGHT, is_light);
+        let custom_accent = Self::load_slot_for(&ACCENT_ON_DARK, &ACCENT_ON_LIGHT, is_light);
+        let ext_text_sec =
+            Self::load_ext_for(&EXT_TEXT_SECONDARY_DARK, &EXT_TEXT_SECONDARY_LIGHT, is_light);
+        let ext_border = Self::load_ext_for(&EXT_BORDER_DARK, &EXT_BORDER_LIGHT, is_light);
+        let ext_modal_surf =
+            Self::load_ext_for(&EXT_MODAL_SURFACE_DARK, &EXT_MODAL_SURFACE_LIGHT, is_light);
+        let ext_modal_card =
+            Self::load_ext_for(&EXT_MODAL_CARD_DARK, &EXT_MODAL_CARD_LIGHT, is_light);
+        let solid_card = Self::load_solid_card_rgb_raw();
+
+        let has_custom = custom_canvas.is_some()
+            || custom_surface.is_some()
+            || custom_text.is_some()
+            || custom_accent.is_some()
+            || ext_text_sec.is_some()
+            || ext_border.is_some()
+            || ext_modal_surf.is_some()
+            || ext_modal_card.is_some()
+            || solid_card.is_some();
+
+        if !has_custom {
+            return if is_light {
+                ModalColorTokens {
+                    panel_tint: Color::rgba(249, 249, 251, 0.95),
+                    panel_rim: Color::rgba(255, 255, 255, 0.85),
+                    text_primary: Color::rgb(28, 28, 30),
+                    text_secondary: Color::rgba(60, 60, 67, 0.72),
+                    text_tertiary: Color::rgba(60, 60, 67, 0.40),
+                    card_fill: Color::rgb(255, 255, 255),
+                    card_border: Color::rgba(15, 23, 42, 0.13),
+                    control_fill: Color::rgba(0, 0, 0, 0.06),
+                    control_hover: Color::rgba(0, 0, 0, 0.10),
+                    control_border: Color::rgba(15, 23, 42, 0.16),
+                    control_border_strong: Color::rgba(28, 28, 30, 0.86),
+                    disabled_fill: Color::rgba(0, 0, 0, 0.035),
+                    menu_fill: Color::rgb(255, 255, 255),
+                    menu_border: Color::rgba(15, 23, 42, 0.08),
+                    menu_hover: Color::rgba(0, 0, 0, 0.05),
+                    avatar_fallback: Color::rgb(229, 229, 234),
+                    scrollbar: Color::rgba(0, 0, 0, 0.22),
+                }
+            } else {
+                ModalColorTokens {
+                    panel_tint: Color::rgba(30, 30, 34, 0.90),
+                    panel_rim: Color::rgba(255, 255, 255, 0.16),
+                    text_primary: Color::rgb(245, 245, 247),
+                    text_secondary: Color::rgba(235, 235, 245, 0.64),
+                    text_tertiary: Color::rgba(235, 235, 245, 0.32),
+                    card_fill: Color::rgba(255, 255, 255, 0.05),
+                    card_border: Color::rgba(255, 255, 255, 0.10),
+                    control_fill: Color::rgba(255, 255, 255, 0.10),
+                    control_hover: Color::rgba(255, 255, 255, 0.16),
+                    control_border: Color::rgba(255, 255, 255, 0.16),
+                    control_border_strong: Color::rgba(255, 255, 255, 0.70),
+                    disabled_fill: Color::rgba(255, 255, 255, 0.05),
+                    menu_fill: Color::rgb(44, 44, 48),
+                    menu_border: Color::rgba(255, 255, 255, 0.12),
+                    menu_hover: Color::rgba(255, 255, 255, 0.08),
+                    avatar_fallback: Color::rgb(72, 72, 78),
+                    scrollbar: Color::rgba(255, 255, 255, 0.26),
+                }
+            };
+        }
+
+        let canvas = custom_canvas.unwrap_or(if is_light {
+            Self::LIGHT_BG_PRIMARY
+        } else {
+            Self::BG_PRIMARY
+        });
+        let surface = custom_surface.unwrap_or(if is_light {
+            Self::LIGHT_BG_ELEVATED
+        } else {
+            Self::BG_ELEVATED
+        });
+        let text_primary = custom_text.unwrap_or(if is_light {
+            Self::LIGHT_TEXT_PRIMARY
+        } else {
+            Self::TEXT_PRIMARY
+        });
+        let accent = custom_accent.unwrap_or(Self::ACCENT_RED);
+        let tertiary = if is_light {
+            surface.lerp(Self::LIGHT_HAIRLINE_INK, 0.055).with_alpha(1.0)
+        } else {
+            surface.lerp(Color::rgb(255, 255, 255), 0.065).with_alpha(1.0)
+        };
+        let panel_base = ext_modal_surf.unwrap_or(surface);
+        let panel_tint = if ext_modal_surf.is_some_and(|c| c.a < 0.999) {
+            panel_base
+        } else {
+            panel_base.with_alpha(if is_light { 0.95 } else { 0.92 })
+        };
+        let panel_rim = match ext_border {
+            Some(b) => b.with_alpha((b.a.max(0.22)).min(if is_light { 0.85 } else { 0.45 })),
+            None if is_light => Color::rgb(255, 255, 255)
+                .lerp(accent, 0.12)
+                .with_alpha(0.85),
+            None => text_primary.lerp(accent, 0.22).with_alpha(0.24),
+        };
+        let text_secondary = ext_text_sec.unwrap_or_else(|| {
+            if is_light {
+                text_primary.lerp(canvas, 0.34).with_alpha(1.0)
+            } else {
+                text_primary.lerp(canvas, 0.32).with_alpha(1.0)
+            }
+        });
+        let text_tertiary = text_secondary.with_alpha(if is_light { 0.62 } else { 0.56 });
+        let card_fill = if let Some(mc) = ext_modal_card {
+            mc
+        } else if let Some(sc) = solid_card {
+            sc
+        } else if is_light {
+            surface.with_alpha(1.0)
+        } else {
+            tertiary.with_alpha(0.76)
+        };
+        let card_border = ext_border.unwrap_or_else(|| {
+            text_primary.with_alpha(if is_light { 0.13 } else { 0.14 })
+        });
+        let control_border = ext_border.unwrap_or_else(|| {
+            text_primary.with_alpha(if is_light { 0.18 } else { 0.18 })
+        });
+        let control_border_strong = if custom_accent.is_some() {
+            accent.with_alpha(0.88)
+        } else {
+            text_primary.with_alpha(if is_light { 0.86 } else { 0.72 })
+        };
+        let menu_fill = if let Some(sc) = solid_card {
+            sc
+        } else {
+            surface.with_alpha(1.0)
+        };
+        let menu_border = ext_border.unwrap_or_else(|| {
+            text_primary.with_alpha(if is_light { 0.12 } else { 0.14 })
+        });
+        ModalColorTokens {
+            panel_tint,
+            panel_rim,
+            text_primary,
+            text_secondary,
+            text_tertiary,
+            card_fill,
+            card_border,
+            control_fill: text_primary.with_alpha(if is_light { 0.065 } else { 0.10 }),
+            control_hover: text_primary.with_alpha(if is_light { 0.11 } else { 0.16 }),
+            control_border,
+            control_border_strong,
+            disabled_fill: text_primary.with_alpha(if is_light { 0.035 } else { 0.05 }),
+            menu_fill,
+            menu_border,
+            menu_hover: accent.with_alpha(if is_light { 0.10 } else { 0.14 }),
+            avatar_fallback: tertiary,
+            scrollbar: text_primary.with_alpha(if is_light { 0.24 } else { 0.28 }),
+        }
+    }
+
+    #[inline]
+    pub fn modal_rim() -> Color {
+        if Self::custom_slots_suppressed() {
+            return if Self::is_light() {
+                Color::rgba(255, 255, 255, 0.85)
+            } else {
+                Color::rgba(255, 255, 255, 0.16)
+            };
+        }
+        Self::modal_tokens_for(Self::is_light()).panel_rim
+    }
+
+    #[inline]
+    pub fn modal_card_surface() -> Color {
+        if Self::custom_slots_suppressed() {
+            return if Self::is_light() {
+                Color::rgb(255, 255, 255)
+            } else {
+                Color::rgba(255, 255, 255, 0.05)
+            };
+        }
+        Self::modal_tokens_for(Self::is_light()).card_fill
+    }
+
+    #[inline]
+    pub fn modal_control_fill() -> Color {
+        if Self::custom_slots_suppressed() {
+            return Self::control_fill();
+        }
+        Self::modal_tokens_for(Self::is_light()).control_fill
+    }
+
     #[inline]
     pub fn signal_green() -> Color {
+        if let Some(c) = Self::load_ext(&EXT_SIGNAL_GREEN_DARK, &EXT_SIGNAL_GREEN_LIGHT) {
+            return c;
+        }
         if Self::is_light() {
             Color::rgb(36, 138, 61)
         } else {
@@ -1207,10 +1610,25 @@ impl Theme {
 
     #[inline]
     pub fn signal_amber() -> Color {
+        if let Some(c) = Self::load_ext(&EXT_SIGNAL_AMBER_DARK, &EXT_SIGNAL_AMBER_LIGHT) {
+            return c;
+        }
         if Self::is_light() {
             Color::rgb(178, 80, 0)
         } else {
             Self::SIGNAL_AMBER
+        }
+    }
+
+    #[inline]
+    pub fn signal_red() -> Color {
+        if let Some(c) = Self::load_ext(&EXT_SIGNAL_RED_DARK, &EXT_SIGNAL_RED_LIGHT) {
+            return c;
+        }
+        if Self::is_light() {
+            Color::rgb(215, 0, 21)
+        } else {
+            Color::rgb(255, 69, 58)
         }
     }
 

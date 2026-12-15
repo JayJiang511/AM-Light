@@ -2614,8 +2614,36 @@ impl AppUi {
             let surface_style = self.surface_style();
             let show_glass_tuning = surface_style == UiSurfaceStyle::LiquidGlass;
             let frosted_opacity_h = Self::settings_frosted_opacity_hook_height(surface_style);
-            let custom_theme_h =
-                74.0 + 48.0 + Self::theme_color_block_height(false, self.accent_rgb_expanded);
+            let discovered_theme_plugins: Vec<(String, String)> = self
+                .plugins_ui
+                .plugins
+                .iter()
+                .filter(|p| crate::plugins::theme_and_presets::is_loadable_theme_plugin(p))
+                .map(|p| (p.id.clone(), p.name.clone()))
+                .collect();
+            let theme_pack_hints = if self.settings.active_theme_pack_id.is_some() {
+                crate::plugins::theme_and_presets::check_palettes_contrast(
+                    &self.settings.custom_theme_dark,
+                    &self.settings.custom_theme_light,
+                )
+            } else {
+                Vec::new()
+            };
+            let theme_pack_h = 54.0f32
+                + if discovered_theme_plugins.is_empty() {
+                    0.0
+                } else {
+                    34.0
+                }
+                + if theme_pack_hints.is_empty() {
+                    0.0
+                } else {
+                    34.0
+                };
+            let custom_theme_h = 74.0
+                + theme_pack_h
+                + 48.0
+                + Self::theme_color_block_height(false, self.accent_rgb_expanded);
             let show_glass_tint_alpha =
                 show_glass_tuning && self.settings.liquid_glass_tint_rgb.is_some();
             let glass_tint_h = if show_glass_tuning {
@@ -2841,6 +2869,165 @@ impl AppUi {
                     });
                 }
                 py += 74.0;
+                Self::draw_ipad_divider(r, cx, cw, py);
+
+                // Row 1a+: Declarative `.amtheme.json` v2 import/export, discovered plugins & WCAG hint pill
+                {
+                    let btn_w = 138.0f32;
+                    let btn_gap = 8.0f32;
+                    let btns_w = btn_w * 2.0 + btn_gap;
+                    let lbl_max_w = (cw - 36.0 - btns_w - 12.0).max(120.0);
+                    if let Some(ref pack_name) = self.settings.active_theme_pack_name {
+                        r.draw_text(
+                            "主题包 (.amtheme.json)",
+                            RectF::new(cx + 18.0, py + 8.0, lbl_max_w, 20.0),
+                            14.2,
+                            400,
+                            Theme::text_primary(),
+                            TextAlign::Left,
+                            true,
+                            false,
+                        );
+                        r.draw_text(
+                            &format!("当前：{pack_name}"),
+                            RectF::new(cx + 18.0, py + 29.0, lbl_max_w, 16.0),
+                            11.4,
+                            400,
+                            Theme::text_secondary(),
+                            TextAlign::Left,
+                            true,
+                            false,
+                        );
+                    } else {
+                        r.draw_text(
+                            "主题包 (.amtheme.json)",
+                            RectF::new(cx + 18.0, py, lbl_max_w, 54.0),
+                            14.2,
+                            400,
+                            Theme::text_primary(),
+                            TextAlign::Left,
+                            true,
+                            false,
+                        );
+                    }
+                    let export_r = RectF::new(cx + cw - 18.0 - btn_w, py + 13.0, btn_w, 28.0);
+                    let import_r = RectF::new(export_r.x - btn_gap - btn_w, py + 13.0, btn_w, 28.0);
+                    self.draw_ipad_pill_btn(
+                        r,
+                        import_r,
+                        "导入 .amtheme.json",
+                        None,
+                        false,
+                        Some(UiAction::ImportThemePackFile),
+                    );
+                    self.draw_ipad_pill_btn(
+                        r,
+                        export_r,
+                        "导出 .amtheme.json",
+                        None,
+                        false,
+                        Some(UiAction::ExportThemePackFile),
+                    );
+                    py += 54.0;
+
+                    if !discovered_theme_plugins.is_empty() {
+                        r.draw_text(
+                            "已发现",
+                            RectF::new(cx + 18.0, py + 2.0, 44.0, 24.0),
+                            11.4,
+                            500,
+                            Theme::text_secondary(),
+                            TextAlign::Left,
+                            true,
+                            false,
+                        );
+                        let mut chip_x = cx + 66.0;
+                        let max_x = cx + cw - 18.0;
+                        let accent_readable =
+                            Theme::accent().contrast_ratio(Theme::bg_elevated()) >= 3.0;
+                        for (pid, pname) in &discovered_theme_plugins {
+                            let tw = r.measure_single_line_text_width(pname, 11.4, 550).ceil();
+                            let chip_w = (tw + 24.0).clamp(58.0, 176.0);
+                            if chip_x + chip_w > max_x {
+                                break;
+                            }
+                            let cr = RectF::new(chip_x, py + 2.0, chip_w, 24.0);
+                            let active =
+                                self.settings.active_theme_pack_id.as_deref() == Some(pid.as_str());
+                            let hov = self.mouse_pos.1 >= top_guard
+                                && cr.contains(self.mouse_pos.0, self.mouse_pos.1);
+                            r.fill_rounded_rect(
+                                cr,
+                                12.0,
+                                if active {
+                                    Theme::accent_soft()
+                                } else if hov {
+                                    Theme::control_fill_hover()
+                                } else {
+                                    Theme::control_fill()
+                                },
+                            );
+                            r.stroke_rounded_rect(
+                                cr,
+                                12.0,
+                                if active {
+                                    Theme::accent().with_alpha(0.68)
+                                } else {
+                                    Theme::control_border()
+                                },
+                                if active { 1.2 } else { 1.0 },
+                            );
+                            r.draw_text(
+                                pname,
+                                cr.inset(8.0, 0.0),
+                                11.4,
+                                if active { 600 } else { 500 },
+                                if active && accent_readable {
+                                    Theme::accent()
+                                } else {
+                                    Theme::text_primary()
+                                },
+                                TextAlign::Center,
+                                true,
+                                false,
+                            );
+                            self.hit_regions.push(HitRegion {
+                                rect: cr,
+                                action: UiAction::ApplyDiscoveredThemePlugin(pid.clone()),
+                            });
+                            chip_x += chip_w + 8.0;
+                        }
+                        py += 34.0;
+                    }
+
+                    if !theme_pack_hints.is_empty() {
+                        let amber = Theme::signal_amber();
+                        let pill = RectF::new(cx + 18.0, py + 1.0, (cw - 36.0).max(120.0), 26.0);
+                        r.fill_rounded_rect(
+                            pill,
+                            13.0,
+                            amber.with_alpha(if is_light { 0.14 } else { 0.16 }),
+                        );
+                        r.stroke_rounded_rect(pill, 13.0, amber.with_alpha(0.55), 1.0);
+                        r.fill_circle(pill.x + 12.0, pill.center_y(), 3.5, amber);
+                        let hint_txt = format!(
+                            "对比度提示 ({}) · {} · 已保留作者原色",
+                            theme_pack_hints.len(),
+                            theme_pack_hints[0].message
+                        );
+                        r.draw_text(
+                            &hint_txt,
+                            RectF::new(pill.x + 22.0, pill.y, (pill.w - 32.0).max(60.0), pill.h),
+                            11.3,
+                            500,
+                            Theme::text_primary(),
+                            TextAlign::Left,
+                            true,
+                            false,
+                        );
+                        py += 34.0;
+                    }
+                }
                 Self::draw_ipad_divider(r, cx, cw, py);
 
                 // Row 1b: 4-Slot Custom Theme Role Selector (`强调色 | 背景 | 表面 | 文字`) — 48px
@@ -4554,9 +4741,27 @@ impl AppUi {
             } else {
                 0.0
             };
+            let discovered_lyrics_plugins: Vec<(String, String)> = self
+                .plugins_ui
+                .plugins
+                .iter()
+                .filter(|p| crate::plugins::theme_and_presets::is_loadable_lyrics_preset_plugin(p))
+                .map(|p| (p.id.clone(), p.name.clone()))
+                .collect();
+            let lyrics_preset_h = 54.0f32
+                + if discovered_lyrics_plugins.is_empty() {
+                    0.0
+                } else {
+                    34.0
+                };
             let desktop_lyrics_h = 54.0 * 3.0 + 48.0 * 3.0 + dl_style_expanded_h;
-            let card_h =
-                desktop_lyrics_h + 48.0 * 4.0 + 56.0 + 48.0 * 2.0 + typo_expanded_h + motion_expanded_h;
+            let card_h = lyrics_preset_h
+                + desktop_lyrics_h
+                + 48.0 * 4.0
+                + 56.0
+                + 48.0 * 2.0
+                + typo_expanded_h
+                + motion_expanded_h;
             let foot_h = 44.0f32;
             let sec_h = 27.0 + card_h + 6.0 + foot_h + 14.0;
             if y + sec_h >= -60.0 && y <= view_h + 60.0 {
@@ -4564,6 +4769,96 @@ impl AppUi {
                 let card = RectF::new(cx, cy, cw, card_h);
                 Self::draw_ipad_card_box(r, card, false);
                 let mut ry = cy;
+                let lyr_top_guard = self.settings_top_guard_y();
+
+                // Lyrics preset `.amlyrics.json` import / export & discovered preset plugins
+                {
+                    let btn_w = 138.0f32;
+                    let btn_gap = 8.0f32;
+                    let btns_w = btn_w * 2.0 + btn_gap;
+                    let lbl_max_w = (cw - 36.0 - btns_w - 12.0).max(120.0);
+                    r.draw_text(
+                        "歌词预设 (.amlyrics.json)",
+                        RectF::new(cx + 18.0, ry, lbl_max_w, 54.0),
+                        14.2,
+                        400,
+                        Theme::text_primary(),
+                        TextAlign::Left,
+                        true,
+                        false,
+                    );
+                    let export_r = RectF::new(cx + cw - 18.0 - btn_w, ry + 13.0, btn_w, 28.0);
+                    let import_r = RectF::new(export_r.x - btn_gap - btn_w, ry + 13.0, btn_w, 28.0);
+                    self.draw_ipad_pill_btn(
+                        r,
+                        import_r,
+                        "导入 .amlyrics.json",
+                        None,
+                        false,
+                        Some(UiAction::ImportLyricsPresetFile),
+                    );
+                    self.draw_ipad_pill_btn(
+                        r,
+                        export_r,
+                        "导出 .amlyrics.json",
+                        None,
+                        false,
+                        Some(UiAction::ExportLyricsPresetFile),
+                    );
+                    ry += 54.0;
+
+                    if !discovered_lyrics_plugins.is_empty() {
+                        r.draw_text(
+                            "已发现",
+                            RectF::new(cx + 18.0, ry + 2.0, 44.0, 24.0),
+                            11.4,
+                            500,
+                            Theme::text_secondary(),
+                            TextAlign::Left,
+                            true,
+                            false,
+                        );
+                        let mut chip_x = cx + 66.0;
+                        let max_x = cx + cw - 18.0;
+                        for (pid, pname) in &discovered_lyrics_plugins {
+                            let tw = r.measure_single_line_text_width(pname, 11.4, 550).ceil();
+                            let chip_w = (tw + 24.0).clamp(58.0, 176.0);
+                            if chip_x + chip_w > max_x {
+                                break;
+                            }
+                            let cr = RectF::new(chip_x, ry + 2.0, chip_w, 24.0);
+                            let hov = self.mouse_pos.1 >= lyr_top_guard
+                                && cr.contains(self.mouse_pos.0, self.mouse_pos.1);
+                            r.fill_rounded_rect(
+                                cr,
+                                12.0,
+                                if hov {
+                                    Theme::control_fill_hover()
+                                } else {
+                                    Theme::control_fill()
+                                },
+                            );
+                            r.stroke_rounded_rect(cr, 12.0, Theme::control_border(), 1.0);
+                            r.draw_text(
+                                pname,
+                                cr.inset(8.0, 0.0),
+                                11.4,
+                                500,
+                                Theme::text_primary(),
+                                TextAlign::Center,
+                                true,
+                                false,
+                            );
+                            self.hit_regions.push(HitRegion {
+                                rect: cr,
+                                action: UiAction::ApplyDiscoveredLyricsPlugin(pid.clone()),
+                            });
+                            chip_x += chip_w + 8.0;
+                        }
+                        ry += 34.0;
+                    }
+                }
+                Self::draw_ipad_divider(r, cx, cw, ry);
 
                 // Desktop Lyrics Overlay: Enable toggle
                 self.draw_ipad_toggle_row(

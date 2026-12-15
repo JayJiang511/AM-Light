@@ -4,21 +4,38 @@
 //! non-destructive Safe Mode / boot crash-loop protection, Windows DPAPI secret storage,
 //! directory scanning with symlink/junction containment, and the `PluginRegistry`.
 
-pub mod crash_guard;
-pub mod bridge;
-pub mod discovery;
-pub mod js_host;
-pub mod rpc_adapter;
-pub mod secret_store;
+pub mod viz_plugin;
 
-pub use crash_guard::{
+#[cfg(feature = "full-app")]
+pub mod bridge;
+#[cfg(feature = "full-app")]
+pub mod crash_guard;
+#[cfg(feature = "full-app")]
+pub mod discovery;
+#[cfg(feature = "full-app")]
+pub mod js_host;
+#[cfg(feature = "full-app")]
+pub mod rpc_adapter;
+#[cfg(feature = "full-app")]
+pub mod secret_store;
+#[cfg(feature = "full-app")]
+pub mod theme_and_presets;
+
+#[cfg(feature = "full-app")]
+pub(crate) use full_app_impl::is_windows_reserved_stem;
+#[cfg(feature = "full-app")]
+pub use full_app_impl::*;
+
+#[cfg(feature = "full-app")]
+mod full_app_impl {
+pub use super::crash_guard::{
     BootCrashGuard, SafeModePolicy, SafeModeReason, BOOT_CRASH_THRESHOLD, BOOT_CRASH_WINDOW_SEC,
 };
-pub use discovery::{
+pub use super::discovery::{
     import_local_path_into, import_url_into, import_url_into_blocking, scan_plugins_dir,
     DiscoveredPlugin, MAX_IMPORT_URL_BYTES, MAX_MANIFEST_BYTES,
 };
-pub use secret_store::{
+pub use super::secret_store::{
     protect_secret_for_plugin, unprotect_secret_for_plugin, PluginConfigStore, SecretStore,
 };
 
@@ -1324,4 +1341,5 @@ mod tests {
             let _ = std::fs::remove_dir(&link);
         }
     }
+}
 }

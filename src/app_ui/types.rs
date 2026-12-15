@@ -592,6 +592,11 @@ pub enum AsyncMsg {
         songs: Vec<AgentTrackInput>,
     },
     RadioLoaded(Vec<MediaCardItem>),
+    // --- Phase 3 Theme & Lyrics Presets ---
+    ThemePackImported(Result<(crate::plugins::theme_and_presets::AmThemePackV2, PathBuf), String>),
+    ThemePackExported(Result<PathBuf, String>),
+    LyricsPresetImported(Result<(crate::plugins::theme_and_presets::AmLyricsPreset, PathBuf), String>),
+    LyricsPresetExported(Result<PathBuf, String>),
     SearchDebounceDue {
         gen: u64,
     },
@@ -1369,6 +1374,13 @@ pub enum UiAction {
     SettingsJumpSection(settings_nav::SettingsSectionId),
     SettingsNavigateRoot,
     OpenSettingsSubpage(settings_nav::SettingsSectionId),
+    // --- Phase 3 Theme & Lyrics Presets ---
+    ImportThemePackFile,
+    ExportThemePackFile,
+    ApplyDiscoveredThemePlugin(String),
+    ImportLyricsPresetFile,
+    ExportLyricsPresetFile,
+    ApplyDiscoveredLyricsPlugin(String),
     ToggleSettingsDisclosure(settings_nav::SettingsDisclosureSection),
     SetAppLanguage(AppLanguage),
     SetThemeMode(AppThemeMode),

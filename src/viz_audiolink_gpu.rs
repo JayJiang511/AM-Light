@@ -8,12 +8,18 @@
 //! stereo waveform, Chronotensity phase clocks, Theme Colors, and a ColorChord harmonic strip
 //! into eight distinct HLSL pixel shaders executing inside an isolated `ID3DDeviceContextState`.
 
+use crate::plugins::viz_plugin::{
+    compute_viz_source_hash, is_valid_hlsl_identifier, VizGuardLock, VizPluginDescriptor,
+    MAX_VIZ_FEEDBACK_H, MAX_VIZ_FEEDBACK_W, MAX_VIZ_USER_PARAMS,
+};
 use crate::theme::Color;
 use crate::viz_shader_cache::{
-    check_device_removed, get_or_compile_hlsl, pick_render_surface_format,
-    try_get_or_compile_hlsl_async, D3D11ContextIsolation, PrewarmShaderJob, ShaderCacheStatus,
-    ShaderProfile,
+    check_device_removed, get_or_compile_hlsl, get_or_compile_hlsl_with_entry,
+    pick_render_surface_format, try_get_or_compile_hlsl_async,
+    try_get_or_compile_hlsl_async_with_err, D3D11ContextIsolation, PrewarmShaderJob,
+    ShaderCacheStatus, ShaderProfile,
 };
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use windows::core::Interface;
 use windows::Win32::Foundation::RECT;
@@ -26,16 +32,21 @@ use windows::Win32::Graphics::Direct2D::{
 use windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
 use windows::Win32::Graphics::Direct3D11::{
     ID3D11BlendState, ID3D11Buffer, ID3D11Device, ID3D11DeviceContext, ID3D11PixelShader,
-    ID3D11RasterizerState, ID3D11RenderTargetView, ID3D11ShaderResourceView, ID3D11Texture2D,
-    ID3D11VertexShader, D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_RENDER_TARGET,
+    ID3D11RasterizerState, ID3D11RenderTargetView, ID3D11SamplerState, ID3D11ShaderResourceView,
+    ID3D11Texture2D, ID3D11VertexShader, D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_RENDER_TARGET,
     D3D11_BIND_SHADER_RESOURCE, D3D11_BLEND_DESC, D3D11_BUFFER_DESC,
-    D3D11_COLOR_WRITE_ENABLE_ALL, D3D11_CPU_ACCESS_WRITE, D3D11_CULL_NONE, D3D11_FILL_SOLID,
-    D3D11_FORMAT_SUPPORT_SHADER_LOAD, D3D11_FORMAT_SUPPORT_TEXTURE2D, D3D11_MAPPED_SUBRESOURCE,
+    D3D11_COLOR_WRITE_ENABLE_ALL, D3D11_COMPARISON_NEVER, D3D11_CPU_ACCESS_WRITE,
+    D3D11_CULL_NONE, D3D11_FILL_SOLID, D3D11_FILTER_MIN_MAG_MIP_LINEAR,
+    D3D11_FORMAT_SUPPORT_RENDER_TARGET, D3D11_FORMAT_SUPPORT_SHADER_LOAD,
+    D3D11_FORMAT_SUPPORT_SHADER_SAMPLE, D3D11_FORMAT_SUPPORT_TEXTURE2D, D3D11_MAPPED_SUBRESOURCE,
     D3D11_MAP_WRITE_DISCARD, D3D11_RASTERIZER_DESC, D3D11_RENDER_TARGET_BLEND_DESC,
-    D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_USAGE_DYNAMIC, D3D11_VIEWPORT,
+    D3D11_SAMPLER_DESC, D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE2D_DESC,
+    D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_USAGE_DEFAULT, D3D11_USAGE_DYNAMIC, D3D11_USAGE_IMMUTABLE,
+    D3D11_VIEWPORT,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_FORMAT, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R32G32B32A32_FLOAT, DXGI_SAMPLE_DESC,
+    DXGI_FORMAT, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R32G32B32A32_FLOAT,
+    DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::IDXGISurface;
 
@@ -3327,6 +3338,384 @@ fn resolve_target_size(width_px: u32, height_px: u32) -> (u32, u32) {
 }
 
 // ============================================================================
+// Custom `.amviz` HLSL Plugin Pipeline (b0/b1/t0/t1/t2/s0 + Ping-Pong Feedback)
+// ============================================================================
+
+const HLSL_PS_CUSTOM_FEEDBACK_BLIT: &str = r#"
+Texture2D<float4> _Src : register(t0);
+SamplerState _Samp : register(s0);
+
+struct PSIn {
+    float4 pos : SV_Position;
+    float2 uv  : TEXCOORD0;
+};
+
+float4 main(PSIn i) : SV_Target {
+    float4 c = _Src.Sample(_Samp, i.uv);
+    return float4(saturate(c.rgb), 1.0);
+}
+"#;
+
+/// 16-byte aligned per-frame constant buffer bound at `register(b0)` for `.amviz` pixel shaders.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CustomVizFrameCB {
+    /// `(width_px, height_px, aspect, 1.0 / height_px)`
+    pub viewport: [f32; 4],
+    /// `(time_sec, delta_sec, frame_index, low_power)`
+    pub time: [f32; 4],
+    /// `(bass, low_mid, high_mid, treble)` from [`AudioLinkBus`]
+    pub audio: [f32; 4],
+    /// `(bpm, beat_phase, kiai_intensity, rms)`
+    pub rhythm: [f32; 4],
+    /// `(accent_r, accent_g, accent_b, is_light)`
+    pub theme: [f32; 4],
+}
+const _: () = assert!(std::mem::size_of::<CustomVizFrameCB>() == 80);
+
+/// 16-byte aligned 64-byte constant buffer bound at `register(b1)` holding 16 `user_params`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CustomVizParamsCB {
+    pub params: [[f32; 4]; 4],
+}
+const _: () = assert!(std::mem::size_of::<CustomVizParamsCB>() == 64);
+
+impl CustomVizParamsCB {
+    pub fn from_array(values: &[f32; MAX_VIZ_USER_PARAMS]) -> Self {
+        let mut params = [[0.0f32; 4]; 4];
+        for (i, &v) in values.iter().enumerate() {
+            params[i / 4][i % 4] = clean_f32(v, 0.0);
+        }
+        Self { params }
+    }
+}
+
+/// Persistent status snapshot for the active `.amviz` custom shader slot.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum CustomVizRenderState {
+    #[default]
+    Idle,
+    Compiling,
+    Ready,
+    Quarantined(String),
+    Error(String),
+}
+
+/// Non-blocking draw outcome returned by [`AudioLinkGpu::render_custom_shader`].
+pub enum CustomVizRenderOutcome<'a> {
+    Ready(&'a ID2D1Bitmap1),
+    Compiling,
+    Quarantined(String),
+    Error(String),
+    Unavailable,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CustomShaderKey {
+    plugin_id: String,
+    source_hash: u64,
+    entry_point: String,
+}
+
+struct FeedbackTarget {
+    _tex: ID3D11Texture2D,
+    rtv: ID3D11RenderTargetView,
+    srv: ID3D11ShaderResourceView,
+}
+
+struct FeedbackPingPong {
+    targets: [FeedbackTarget; 2],
+    width: u32,
+    height: u32,
+    format: DXGI_FORMAT,
+    write_idx: usize,
+    needs_clear: bool,
+}
+
+fn pick_feedback_surface_format(device: &ID3D11Device) -> Result<DXGI_FORMAT, String> {
+    let required = (D3D11_FORMAT_SUPPORT_TEXTURE2D.0
+        | D3D11_FORMAT_SUPPORT_RENDER_TARGET.0
+        | D3D11_FORMAT_SUPPORT_SHADER_SAMPLE.0) as u32;
+    if let Ok(flags) = unsafe { device.CheckFormatSupport(DXGI_FORMAT_R16G16B16A16_FLOAT) } {
+        if (flags & required) == required {
+            return Ok(DXGI_FORMAT_R16G16B16A16_FLOAT);
+        }
+    }
+    pick_render_surface_format(device)
+}
+
+fn resolve_custom_feedback_size(width_px: u32, height_px: u32) -> (u32, u32) {
+    let w = width_px.max(1) as f32;
+    let h = height_px.max(1) as f32;
+    let scale = ((MAX_VIZ_FEEDBACK_W as f32) / w)
+        .min((MAX_VIZ_FEEDBACK_H as f32) / h)
+        .min(1.0);
+    let fw = ((w * scale).round() as u32).clamp(64, MAX_VIZ_FEEDBACK_W);
+    let fh = ((h * scale).round() as u32).clamp(64, MAX_VIZ_FEEDBACK_H);
+    (fw, fh)
+}
+
+impl FeedbackPingPong {
+    fn create(device: &ID3D11Device, width: u32, height: u32) -> Result<Self, String> {
+        let format = pick_feedback_surface_format(device)?;
+        let make_target = |slot: usize| -> Result<FeedbackTarget, String> {
+            unsafe {
+                let desc = D3D11_TEXTURE2D_DESC {
+                    Width: width,
+                    Height: height,
+                    MipLevels: 1,
+                    ArraySize: 1,
+                    Format: format,
+                    SampleDesc: DXGI_SAMPLE_DESC {
+                        Count: 1,
+                        Quality: 0,
+                    },
+                    Usage: D3D11_USAGE_DEFAULT,
+                    BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
+                    CPUAccessFlags: 0,
+                    MiscFlags: 0,
+                };
+                let mut tex_opt: Option<ID3D11Texture2D> = None;
+                device
+                    .CreateTexture2D(&desc, None, Some(&mut tex_opt))
+                    .map_err(|e| {
+                        format!(
+                            "CreateTexture2D feedback[{slot}] ({width}x{height}, {format:?}) hr=0x{:08X}: {e}",
+                            e.code().0 as u32
+                        )
+                    })?;
+                let tex = tex_opt.ok_or_else(|| format!("feedback[{slot}] texture null"))?;
+                let mut rtv_opt: Option<ID3D11RenderTargetView> = None;
+                device
+                    .CreateRenderTargetView(&tex, None, Some(&mut rtv_opt))
+                    .map_err(|e| {
+                        format!(
+                            "CreateRenderTargetView feedback[{slot}] hr=0x{:08X}: {e}",
+                            e.code().0 as u32
+                        )
+                    })?;
+                let rtv = rtv_opt.ok_or_else(|| format!("feedback[{slot}] rtv null"))?;
+                let mut srv_opt: Option<ID3D11ShaderResourceView> = None;
+                device
+                    .CreateShaderResourceView(&tex, None, Some(&mut srv_opt))
+                    .map_err(|e| {
+                        format!(
+                            "CreateShaderResourceView feedback[{slot}] hr=0x{:08X}: {e}",
+                            e.code().0 as u32
+                        )
+                    })?;
+                let srv = srv_opt.ok_or_else(|| format!("feedback[{slot}] srv null"))?;
+                Ok(FeedbackTarget { _tex: tex, rtv, srv })
+            }
+        };
+        let t0 = make_target(0)?;
+        let t1 = make_target(1)?;
+        Ok(Self {
+            targets: [t0, t1],
+            width,
+            height,
+            format,
+            write_idx: 0,
+            needs_clear: true,
+        })
+    }
+}
+
+struct CustomVizPipeline {
+    cb_frame: ID3D11Buffer,
+    cb_params: ID3D11Buffer,
+    sampler_linear_clamp: ID3D11SamplerState,
+    _fallback_black_tex: ID3D11Texture2D,
+    fallback_black_srv: ID3D11ShaderResourceView,
+    ps_blit: Option<ID3D11PixelShader>,
+    feedback: Option<FeedbackPingPong>,
+    active_key: Option<CustomShaderKey>,
+    active_ps: Option<ID3D11PixelShader>,
+    active_plugin_id: Option<String>,
+    active_profile: ShaderProfile,
+    has_rendered_good_frame: bool,
+    state: CustomVizRenderState,
+    frame_index: u64,
+    guard_dir: Option<PathBuf>,
+    guard: Option<VizGuardLock>,
+}
+
+impl CustomVizPipeline {
+    fn create(device: &ID3D11Device, profile: ShaderProfile) -> Result<Self, String> {
+        unsafe {
+            let make_cb = |byte_width: usize, label: &str| -> Result<ID3D11Buffer, String> {
+                let desc = D3D11_BUFFER_DESC {
+                    ByteWidth: ((byte_width as u32) + 15) & !15,
+                    Usage: D3D11_USAGE_DYNAMIC,
+                    BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
+                    CPUAccessFlags: D3D11_CPU_ACCESS_WRITE.0 as u32,
+                    MiscFlags: 0,
+                    StructureByteStride: 0,
+                };
+                let mut opt: Option<ID3D11Buffer> = None;
+                device.CreateBuffer(&desc, None, Some(&mut opt)).map_err(|e| {
+                    format!("CreateBuffer {label} hr=0x{:08X}: {e}", e.code().0 as u32)
+                })?;
+                opt.ok_or_else(|| format!("{label} null"))
+            };
+            let cb_frame = make_cb(std::mem::size_of::<CustomVizFrameCB>(), "cb_custom_frame")?;
+            let cb_params = make_cb(std::mem::size_of::<CustomVizParamsCB>(), "cb_custom_params")?;
+
+            let samp_desc = D3D11_SAMPLER_DESC {
+                Filter: D3D11_FILTER_MIN_MAG_MIP_LINEAR,
+                AddressU: D3D11_TEXTURE_ADDRESS_CLAMP,
+                AddressV: D3D11_TEXTURE_ADDRESS_CLAMP,
+                AddressW: D3D11_TEXTURE_ADDRESS_CLAMP,
+                MipLODBias: 0.0,
+                MaxAnisotropy: 1,
+                ComparisonFunc: D3D11_COMPARISON_NEVER,
+                BorderColor: [0.0, 0.0, 0.0, 1.0],
+                MinLOD: 0.0,
+                MaxLOD: f32::MAX,
+            };
+            let mut samp_opt: Option<ID3D11SamplerState> = None;
+            device
+                .CreateSamplerState(&samp_desc, Some(&mut samp_opt))
+                .map_err(|e| {
+                    format!(
+                        "CreateSamplerState linear_clamp hr=0x{:08X}: {e}",
+                        e.code().0 as u32
+                    )
+                })?;
+            let sampler_linear_clamp =
+                samp_opt.ok_or_else(|| "sampler_linear_clamp null".to_string())?;
+
+            let black_pixel: [u8; 4] = [0, 0, 0, 255];
+            let tex_desc = D3D11_TEXTURE2D_DESC {
+                Width: 1,
+                Height: 1,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
+                Usage: D3D11_USAGE_IMMUTABLE,
+                BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+                CPUAccessFlags: 0,
+                MiscFlags: 0,
+            };
+            let init_data = D3D11_SUBRESOURCE_DATA {
+                pSysMem: black_pixel.as_ptr() as *const std::ffi::c_void,
+                SysMemPitch: 4,
+                SysMemSlicePitch: 4,
+            };
+            let mut tex_opt: Option<ID3D11Texture2D> = None;
+            device
+                .CreateTexture2D(&tex_desc, Some(&init_data), Some(&mut tex_opt))
+                .map_err(|e| {
+                    format!(
+                        "CreateTexture2D fallback_black hr=0x{:08X}: {e}",
+                        e.code().0 as u32
+                    )
+                })?;
+            let fallback_black_tex =
+                tex_opt.ok_or_else(|| "fallback_black_tex null".to_string())?;
+            let mut srv_opt: Option<ID3D11ShaderResourceView> = None;
+            device
+                .CreateShaderResourceView(&fallback_black_tex, None, Some(&mut srv_opt))
+                .map_err(|e| {
+                    format!(
+                        "CreateShaderResourceView fallback_black hr=0x{:08X}: {e}",
+                        e.code().0 as u32
+                    )
+                })?;
+            let fallback_black_srv =
+                srv_opt.ok_or_else(|| "fallback_black_srv null".to_string())?;
+
+            Ok(Self {
+                cb_frame,
+                cb_params,
+                sampler_linear_clamp,
+                _fallback_black_tex: fallback_black_tex,
+                fallback_black_srv,
+                ps_blit: None,
+                feedback: None,
+                active_key: None,
+                active_ps: None,
+                active_plugin_id: None,
+                active_profile: profile,
+                has_rendered_good_frame: false,
+                state: CustomVizRenderState::Idle,
+                frame_index: 0,
+                guard_dir: None,
+                guard: None,
+            })
+        }
+    }
+
+    fn ensure_blit_ps(
+        &mut self,
+        device: &ID3D11Device,
+        profile: ShaderProfile,
+    ) -> Result<ID3D11PixelShader, String> {
+        if let Some(ref ps) = self.ps_blit {
+            return Ok(ps.clone());
+        }
+        let mut active = profile;
+        loop {
+            let key = active.scoped_cache_key("amviz_feedback_blit");
+            match get_or_compile_hlsl(
+                &key,
+                HLSL_PS_CUSTOM_FEEDBACK_BLIT,
+                b"amviz_feedback_blit.hlsl\0",
+                active.ps_target_nul(),
+            ) {
+                Ok(bc) => {
+                    let mut ps_opt: Option<ID3D11PixelShader> = None;
+                    if unsafe { device.CreatePixelShader(&bc, None, Some(&mut ps_opt)) }.is_ok() {
+                        if let Some(ps) = ps_opt {
+                            self.ps_blit = Some(ps.clone());
+                            return Ok(ps);
+                        }
+                    }
+                }
+                Err(err) => {
+                    if active.fallback_profile().is_none() {
+                        return Err(format!("feedback blit PS compile failed: {err}"));
+                    }
+                }
+            }
+            if let Some(fb) = active.fallback_profile() {
+                active = fb;
+            } else {
+                return Err("feedback blit CreatePixelShader failed".to_string());
+            }
+        }
+    }
+
+    fn ensure_guard_mut(&mut self, guard_dir: Option<&Path>) -> Option<&mut VizGuardLock> {
+        let dir = guard_dir?;
+        if self.guard_dir.as_deref() != Some(dir) || self.guard.is_none() {
+            let mut g = VizGuardLock::new(dir);
+            let _ = g.check_and_quarantine_stale();
+            self.guard_dir = Some(dir.to_path_buf());
+            self.guard = Some(g);
+        }
+        self.guard.as_mut()
+    }
+}
+
+fn custom_shader_cache_base_key(plugin_id: &str) -> String {
+    format!("amviz_{plugin_id}")
+}
+
+fn custom_shader_source_name_nul(plugin_id: &str) -> Vec<u8> {
+    format!("{plugin_id}.hlsl\0").into_bytes()
+}
+
+fn custom_shader_entry_nul(entry_point: &str) -> Vec<u8> {
+    format!("{entry_point}\0").into_bytes()
+}
+
+// ============================================================================
 // AudioLinkGpu Engine
 // ============================================================================
 
@@ -3355,6 +3744,7 @@ pub struct AudioLinkGpu {
     raster_scissor: ID3D11RasterizerState,
 
     surface: Option<RenderSurface>,
+    custom: Option<CustomVizPipeline>,
 }
 
 /// Non-blocking draw outcome returned by [`AudioLinkGpu::render_nonblocking`].
@@ -3599,6 +3989,7 @@ impl AudioLinkGpu {
                 blend_replace,
                 raster_scissor,
                 surface: None,
+                custom: None,
             })
         }
     }
@@ -3648,10 +4039,112 @@ impl AudioLinkGpu {
         self.isolation = D3D11ContextIsolation::new_manual_fallback_for_test(&self.device, &self.ctx);
     }
 
+    #[inline]
+    pub fn device_ptr_matches(&self, device: &ID3D11Device) -> bool {
+        self.device.as_raw() == device.as_raw()
+    }
+
+    #[inline]
+    pub fn has_custom_resources(&self) -> bool {
+        self.custom.is_some()
+    }
+
+    /// Releases all lazily allocated `.amviz` custom shader resources (constant buffers, sampler,
+    /// 1x1 fallback SRV, ping-pong feedback surfaces, and compiled custom pixel shader).
+    pub fn release_custom_resources(&mut self) {
+        self.custom = None;
+    }
+
+    /// Returns the most recently rendered good `.amviz` bitmap (for dimly displaying behind a
+    /// corner compile error overlay during live hot-reload edits).
+    pub fn last_custom_bitmap(&self) -> Option<&ID2D1Bitmap1> {
+        if self
+            .custom
+            .as_ref()
+            .is_some_and(|c| c.has_rendered_good_frame)
+        {
+            self.surface.as_ref().map(|s| &s.d2d_bmp)
+        } else {
+            None
+        }
+    }
+
+    pub fn custom_render_state(&self) -> CustomVizRenderState {
+        self.custom
+            .as_ref()
+            .map(|c| c.state.clone())
+            .unwrap_or_default()
+    }
+
+    /// Returns the active [`ShaderProfile`] used to compile the currently loaded `.amviz` shader.
+    pub fn custom_active_profile(&self) -> Option<ShaderProfile> {
+        self.custom
+            .as_ref()
+            .filter(|c| c.active_ps.is_some())
+            .map(|c| c.active_profile)
+    }
+
+    /// Returns `(width, height, format)` of the active `.amviz` ping-pong feedback surfaces, if allocated.
+    #[cfg(test)]
+    pub(crate) fn custom_feedback_info(&self) -> Option<(u32, u32, DXGI_FORMAT)> {
+        self.custom
+            .as_ref()
+            .and_then(|c| c.feedback.as_ref())
+            .map(|f| (f.width, f.height, f.format))
+    }
+
+    /// Clears persisted GPU TDR quarantine entries for `plugin_id` (e.g. when the user clicks Reset).
+    pub fn clear_custom_quarantine(&mut self, plugin_id: &str, guard_dir: Option<&Path>) -> bool {
+        let cleared = if let Some(ref mut c) = self.custom {
+            let ok = c
+                .ensure_guard_mut(guard_dir)
+                .and_then(|g| g.clear_quarantine_for(plugin_id).ok())
+                .unwrap_or(false);
+            if matches!(c.state, CustomVizRenderState::Quarantined(_))
+                && c.active_plugin_id.as_deref() == Some(plugin_id)
+            {
+                c.state = CustomVizRenderState::Idle;
+                c.active_key = None;
+            }
+            ok
+        } else if let Some(dir) = guard_dir {
+            let mut g = VizGuardLock::new(dir);
+            g.clear_quarantine_for(plugin_id).unwrap_or(false)
+        } else {
+            false
+        };
+        cleared
+    }
+
+    /// Synchronous compilation helper for `.amviz` HLSL shaders (intended for tests or explicit
+    /// prewarming). Populates the shared content-hashed RAM/disk DXBC cache.
+    pub fn compile_custom_shader_sync(
+        plugin_id: &str,
+        entry_point: &str,
+        hlsl_source: &str,
+        profile: ShaderProfile,
+    ) -> Result<Vec<u8>, String> {
+        if !is_valid_hlsl_identifier(entry_point) {
+            return Err(format!("invalid HLSL entry_point '{entry_point}'"));
+        }
+        let base_key = custom_shader_cache_base_key(plugin_id);
+        let scoped_key = profile.scoped_cache_key(&base_key);
+        let name_nul = custom_shader_source_name_nul(plugin_id);
+        let entry_nul = custom_shader_entry_nul(entry_point);
+        get_or_compile_hlsl_with_entry(
+            &scoped_key,
+            hlsl_source,
+            &name_nul,
+            &entry_nul,
+            profile.ps_target_nul(),
+        )
+    }
+
     fn record_device_lost_if_removed(&mut self) -> bool {
         if check_device_removed(&self.device, "viz_audiolink_gpu").is_err() {
             self.device_lost = true;
             self.surface = None;
+            self.custom = None;
             return true;
         }
         false
@@ -3846,6 +4339,31 @@ impl AudioLinkGpu {
     /// Releases the cached DXGI/D2D render surface on resize or memory trim.
     pub fn release_surfaces(&mut self) {
         self.surface = None;
+        if let Some(ref mut c) = self.custom {
+            c.feedback = None;
+            c.has_rendered_good_frame = false;
+        }
+    }
+
+    unsafe fn write_dynamic_cb<T: Copy>(&self, buf: &ID3D11Buffer, data: &T, label: &str) -> bool {
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        if let Err(err) = self
+            .ctx
+            .Map(buf, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut mapped))
+        {
+            crate::logger::warn(
+                "viz_audiolink_gpu",
+                &format!("Map {label} failed (hr=0x{:08X}: {err})", err.code().0 as u32),
+            );
+            return false;
+        }
+        if mapped.pData.is_null() {
+            self.ctx.Unmap(buf, 0);
+            return false;
+        }
+        std::ptr::copy_nonoverlapping(data as *const T, mapped.pData as *mut T, 1);
+        self.ctx.Unmap(buf, 0);
+        true
     }
 
     unsafe fn write_cb(&self, data: &AudioLinkFrameCB) -> bool {
@@ -4208,6 +4726,530 @@ impl AudioLinkGpu {
         }
 
         self.surface.as_ref().map(|s| &s.d2d_bmp)
+    }
+
+    fn resolve_custom_ps_nonblocking(
+        &mut self,
+        desc: &VizPluginDescriptor,
+        hlsl_source: &str,
+        source_hash: u64,
+    ) -> Result<Option<ID3D11PixelShader>, String> {
+        if !is_valid_hlsl_identifier(&desc.entry_point) {
+            let err = format!("无效的 HLSL 入口函数名: '{}'", desc.entry_point);
+            if let Some(ref mut c) = self.custom {
+                c.state = CustomVizRenderState::Error(err.clone());
+                c.active_key = Some(CustomShaderKey {
+                    plugin_id: desc.id.clone(),
+                    source_hash,
+                    entry_point: desc.entry_point.clone(),
+                });
+                c.active_ps = None;
+            }
+            return Err(err);
+        }
+
+        let key = CustomShaderKey {
+            plugin_id: desc.id.clone(),
+            source_hash,
+            entry_point: desc.entry_point.clone(),
+        };
+        if let Some(ref c) = self.custom {
+            if c.active_key.as_ref() == Some(&key) {
+                if let Some(ref ps) = c.active_ps {
+                    return Ok(Some(ps.clone()));
+                }
+                if let CustomVizRenderState::Error(ref err) = c.state {
+                    return Err(err.clone());
+                }
+            }
+        }
+
+        let primary = self.profile;
+        let base_key = custom_shader_cache_base_key(&desc.id);
+        let name_nul = custom_shader_source_name_nul(&desc.id);
+        let entry_nul = custom_shader_entry_nul(&desc.entry_point);
+        let scoped_primary = primary.scoped_cache_key(&base_key);
+
+        let try_create = |device: &ID3D11Device, label: &str, bc: &[u8]| -> Result<ID3D11PixelShader, String> {
+            let mut ps_opt: Option<ID3D11PixelShader> = None;
+            unsafe { device.CreatePixelShader(bc, None, Some(&mut ps_opt)) }.map_err(|e| {
+                format!(
+                    "CreatePixelShader '{label}' failed (hr=0x{:08X}: {e})",
+                    e.code().0 as u32
+                )
+            })?;
+            ps_opt.ok_or_else(|| format!("CreatePixelShader '{label}' returned null"))
+        };
+
+        let primary_err = match try_get_or_compile_hlsl_async_with_err(
+            &scoped_primary,
+            hlsl_source,
+            &name_nul,
+            &entry_nul,
+            primary.ps_target_nul(),
+        ) {
+            ShaderCacheStatus::Ready(bc) => match try_create(&self.device, &scoped_primary, &bc) {
+                Ok(ps) => {
+                    if let Some(ref mut c) = self.custom {
+                        c.active_key = Some(key);
+                        c.active_ps = Some(ps.clone());
+                        c.active_profile = primary;
+                        c.state = CustomVizRenderState::Ready;
+                    }
+                    return Ok(Some(ps));
+                }
+                Err(err) => err,
+            },
+            ShaderCacheStatus::Compiling => {
+                if let Some(ref mut c) = self.custom {
+                    c.active_key = Some(key);
+                    c.active_ps = None;
+                    c.state = CustomVizRenderState::Compiling;
+                }
+                return Ok(None);
+            }
+            ShaderCacheStatus::Failed(err) => err,
+        };
+
+        if let Some(fb) = primary.fallback_profile() {
+            let scoped_fb = fb.scoped_cache_key(&base_key);
+            match try_get_or_compile_hlsl_async_with_err(
+                &scoped_fb,
+                hlsl_source,
+                &name_nul,
+                &entry_nul,
+                fb.ps_target_nul(),
+            ) {
+                ShaderCacheStatus::Ready(fb_bc) => {
+                    match try_create(&self.device, &scoped_fb, &fb_bc) {
+                        Ok(ps) => {
+                            crate::logger::info(
+                                "viz_audiolink_gpu",
+                                &format!(
+                                    "custom shader '{}' fell back from {primary:?} to {fb:?}",
+                                    desc.id
+                                ),
+                            );
+                            if let Some(ref mut c) = self.custom {
+                                c.active_key = Some(key);
+                                c.active_ps = Some(ps.clone());
+                                c.active_profile = fb;
+                                c.state = CustomVizRenderState::Ready;
+                            }
+                            return Ok(Some(ps));
+                        }
+                        Err(fb_create_err) => {
+                            let combined =
+                                format!("{}\n[SM4.0] {fb_create_err}", primary_err.trim());
+                            if let Some(ref mut c) = self.custom {
+                                c.active_key = Some(key);
+                                c.active_ps = None;
+                                c.state = CustomVizRenderState::Error(combined.clone());
+                            }
+                            return Err(combined);
+                        }
+                    }
+                }
+                ShaderCacheStatus::Compiling => {
+                    if let Some(ref mut c) = self.custom {
+                        c.active_key = Some(key);
+                        c.active_ps = None;
+                        c.state = CustomVizRenderState::Compiling;
+                    }
+                    return Ok(None);
+                }
+                ShaderCacheStatus::Failed(_) => {}
+            }
+        }
+
+        let trimmed = primary_err.trim().to_string();
+        if let Some(ref mut c) = self.custom {
+            c.active_key = Some(key);
+            c.active_ps = None;
+            c.state = CustomVizRenderState::Error(trimmed.clone());
+        }
+        Err(trimmed)
+    }
+
+    /// Renders a custom `.amviz` HLSL pixel shader with lazy GPU resources, async `Sm50` -> `Sm40`
+    /// compilation, `b0`/`b1`/`t0`/`t1`/`t2`/`s0` bindings, optional `1280x720` `RGBA16F`
+    /// ping-pong feedback, and persistent 3-frame `viz_guard.lock` GPU TDR circuit breaking.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_custom_shader(
+        &mut self,
+        dc: &ID2D1DeviceContext,
+        width_px: u32,
+        height_px: u32,
+        desc: &VizPluginDescriptor,
+        hlsl_source: &str,
+        bus: &AudioLinkBus,
+        time_sec: f32,
+        delta_sec: f32,
+        bpm: f32,
+        beat_phase: f32,
+        kiai: f32,
+        user_params: &[f32; MAX_VIZ_USER_PARAMS],
+        cover_srv: Option<&ID3D11ShaderResourceView>,
+        guard_dir: Option<&Path>,
+        low_power: bool,
+    ) -> CustomVizRenderOutcome<'_> {
+        if self.device_lost
+            || width_px == 0
+            || height_px == 0
+            || self.record_device_lost_if_removed()
+        {
+            return CustomVizRenderOutcome::Unavailable;
+        }
+
+        if self.custom.is_none() {
+            match CustomVizPipeline::create(&self.device, self.profile) {
+                Ok(pipe) => self.custom = Some(pipe),
+                Err(err) => {
+                    crate::logger::warn(
+                        "viz_audiolink_gpu",
+                        &format!("CustomVizPipeline::create failed: {err}"),
+                    );
+                    self.record_device_lost_if_removed();
+                    return CustomVizRenderOutcome::Unavailable;
+                }
+            }
+        }
+
+        let source_hash = compute_viz_source_hash(hlsl_source, &desc.entry_point);
+
+        // Reset temporal feedback and last-good flag when switching to a different plugin ID.
+        if let Some(ref mut c) = self.custom {
+            if c.active_plugin_id.as_deref() != Some(&desc.id) {
+                c.active_plugin_id = Some(desc.id.clone());
+                c.active_key = None;
+                c.active_ps = None;
+                c.has_rendered_good_frame = false;
+                c.frame_index = 0;
+                c.state = CustomVizRenderState::Idle;
+                if let Some(ref mut fb) = c.feedback {
+                    fb.needs_clear = true;
+                    fb.write_idx = 0;
+                }
+            }
+            if let Some(g) = c.ensure_guard_mut(guard_dir) {
+                if let Some(reason) = g.quarantine_reason(&desc.id, source_hash) {
+                    let msg = reason.to_string();
+                    c.state = CustomVizRenderState::Quarantined(msg.clone());
+                    return CustomVizRenderOutcome::Quarantined(msg);
+                }
+            }
+        }
+
+        let ps = match self.resolve_custom_ps_nonblocking(desc, hlsl_source, source_hash) {
+            Ok(Some(ps)) => ps,
+            Ok(None) => return CustomVizRenderOutcome::Compiling,
+            Err(err) => return CustomVizRenderOutcome::Error(err),
+        };
+
+        let (tw, th) = resolve_target_size(width_px, height_px);
+        let need_surface = match &self.surface {
+            Some(s) => s.width != tw || s.height != th,
+            None => true,
+        };
+        if need_surface {
+            match RenderSurface::create(&self.device, dc, tw, th) {
+                Ok(created) => self.surface = Some(created),
+                Err(err) => {
+                    crate::logger::warn(
+                        "viz_audiolink_gpu",
+                        &format!("RenderSurface::create (custom) failed: {err}"),
+                    );
+                    self.record_device_lost_if_removed();
+                    return CustomVizRenderOutcome::Unavailable;
+                }
+            }
+        }
+        let Some(out_rtv) = self.surface.as_ref().map(|s| s.rtv.clone()) else {
+            return CustomVizRenderOutcome::Unavailable;
+        };
+
+        // Manage ping-pong feedback surfaces lazily (release when `uses_feedback == false`).
+        let (draw_w, draw_h, blit_ps_opt, fb_read_srv, fb_write_rtv, fb_write_srv, fb_clear_rtvs) = {
+            let Some(ref mut c) = self.custom else {
+                return CustomVizRenderOutcome::Unavailable;
+            };
+            if desc.uses_feedback {
+                let (fw, fh) = resolve_custom_feedback_size(tw, th);
+                let need_fb = match &c.feedback {
+                    Some(fb) => fb.width != fw || fb.height != fh,
+                    None => true,
+                };
+                if need_fb {
+                    match FeedbackPingPong::create(&self.device, fw, fh) {
+                        Ok(fb) => {
+                            crate::logger::info(
+                                "viz_audiolink_gpu",
+                                &format!(
+                                    "allocated .amviz ping-pong feedback {fw}x{fh} ({:?})",
+                                    fb.format
+                                ),
+                            );
+                            c.feedback = Some(fb);
+                        }
+                        Err(err) => {
+                            let msg = format!("feedback surface alloc failed: {err}");
+                            c.state = CustomVizRenderState::Error(msg.clone());
+                            return CustomVizRenderOutcome::Error(msg);
+                        }
+                    }
+                }
+                let blit_ps = match c.ensure_blit_ps(&self.device, self.profile) {
+                    Ok(bp) => bp,
+                    Err(err) => {
+                        c.state = CustomVizRenderState::Error(err.clone());
+                        return CustomVizRenderOutcome::Error(err);
+                    }
+                };
+                let fb = c.feedback.as_ref().expect("feedback allocated");
+                let write_idx = fb.write_idx;
+                let read_idx = 1 - write_idx;
+                let clear_pair = if fb.needs_clear {
+                    Some((fb.targets[0].rtv.clone(), fb.targets[1].rtv.clone()))
+                } else {
+                    None
+                };
+                (
+                    fw,
+                    fh,
+                    Some(blit_ps),
+                    fb.targets[read_idx].srv.clone(),
+                    Some(fb.targets[write_idx].rtv.clone()),
+                    Some(fb.targets[write_idx].srv.clone()),
+                    clear_pair,
+                )
+            } else {
+                c.feedback = None;
+                (
+                    tw,
+                    th,
+                    None,
+                    c.fallback_black_srv.clone(),
+                    None,
+                    None,
+                    None,
+                )
+            }
+        };
+
+        let (cb_frame_buf, cb_params_buf, sampler, fallback_srv, frame_idx) = {
+            let Some(ref mut c) = self.custom else {
+                return CustomVizRenderOutcome::Unavailable;
+            };
+            if let Some(g) = c.ensure_guard_mut(guard_dir) {
+                match g.arm_before_draw(&desc.id, source_hash) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        let msg = g
+                            .quarantine_reason(&desc.id, source_hash)
+                            .unwrap_or("已触发 GPU 熔断隔离")
+                            .to_string();
+                        c.state = CustomVizRenderState::Quarantined(msg.clone());
+                        return CustomVizRenderOutcome::Quarantined(msg);
+                    }
+                    Err(err) => {
+                        crate::logger::warn(
+                            "viz_audiolink_gpu",
+                            &format!("viz_guard.lock arm warning: {err}"),
+                        );
+                    }
+                }
+            }
+            (
+                c.cb_frame.clone(),
+                c.cb_params.clone(),
+                c.sampler_linear_clamp.clone(),
+                c.fallback_black_srv.clone(),
+                c.frame_index,
+            )
+        };
+
+        let bands = bus.current_bands();
+        let bass = clean_f32(bands[0], 0.0).clamp(0.0, 1.0);
+        let low_mid = clean_f32(bands[1], 0.0).clamp(0.0, 1.0);
+        let high_mid = clean_f32(bands[2], 0.0).clamp(0.0, 1.0);
+        let treble = clean_f32(bands[3], 0.0).clamp(0.0, 1.0);
+        let rms = ((bass * bass + low_mid * low_mid + high_mid * high_mid + treble * treble) * 0.25)
+            .sqrt()
+            .clamp(0.0, 1.0);
+        let accent = crate::theme::Theme::accent();
+        let is_light = if crate::theme::Theme::is_light() {
+            1.0
+        } else {
+            0.0
+        };
+
+        let frame_cb = CustomVizFrameCB {
+            viewport: [
+                draw_w as f32,
+                draw_h as f32,
+                (draw_w as f32) / (draw_h as f32),
+                1.0 / (draw_h as f32),
+            ],
+            time: [
+                clean_f32(time_sec, 0.0),
+                clean_f32(delta_sec, 1.0 / 60.0).clamp(0.0, 0.25),
+                (frame_idx % 16_777_216) as f32,
+                if low_power { 1.0 } else { 0.0 },
+            ],
+            audio: [bass, low_mid, high_mid, treble],
+            rhythm: [
+                clean_f32(bpm, 0.0).clamp(0.0, 400.0),
+                clean_f32(beat_phase, 0.0).fract().abs(),
+                clean_f32(kiai, 0.0).clamp(0.0, 1.0),
+                rms,
+            ],
+            theme: [
+                accent.r.clamp(0.0, 1.0),
+                accent.g.clamp(0.0, 1.0),
+                accent.b.clamp(0.0, 1.0),
+                is_light,
+            ],
+        };
+        let params_cb = CustomVizParamsCB::from_array(user_params);
+        let t1_srv = if desc.uses_cover {
+            cover_srv.cloned().unwrap_or_else(|| fallback_srv.clone())
+        } else {
+            fallback_srv
+        };
+
+        self.prepare_f16_scratch(bus);
+        let draw_ok = unsafe {
+            let _guard = self.isolation.enter(&self.ctx);
+            if !self.write_dynamic_cb(&cb_frame_buf, &frame_cb, "cb_custom_frame")
+                || !self.write_dynamic_cb(&cb_params_buf, &params_cb, "cb_custom_params")
+                || !self.upload_audio_texture(bus)
+            {
+                false
+            } else {
+                // Unbind prior PS SRVs and RTV first to prevent any simultaneous SRV+RTV hazard.
+                let null_srvs: [Option<ID3D11ShaderResourceView>; 3] = [None, None, None];
+                let null_rtv: [Option<ID3D11RenderTargetView>; 1] = [None];
+                self.ctx.PSSetShaderResources(0, Some(&null_srvs));
+                self.ctx.OMSetRenderTargets(Some(&null_rtv), None);
+
+                if let Some((r0, r1)) = fb_clear_rtvs {
+                    let black = [0.0f32, 0.0, 0.0, 1.0];
+                    self.ctx.ClearRenderTargetView(&r0, &black);
+                    self.ctx.ClearRenderTargetView(&r1, &black);
+                }
+
+                self.ctx
+                    .IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                self.ctx.IASetInputLayout(None);
+                self.ctx.VSSetShader(&self.vs_quad, None);
+                self.ctx.PSSetShader(&ps, None);
+                self.ctx.RSSetState(&self.raster_scissor);
+                self.ctx
+                    .OMSetBlendState(&self.blend_replace, None, 0xFFFF_FFFF);
+
+                let cbs = [Some(cb_frame_buf), Some(cb_params_buf)];
+                self.ctx.PSSetConstantBuffers(0, Some(&cbs));
+                let srvs = [
+                    Some(self.audio_srv.clone()),
+                    Some(t1_srv),
+                    Some(fb_read_srv),
+                ];
+                self.ctx.PSSetShaderResources(0, Some(&srvs));
+                let samps = [Some(sampler.clone())];
+                self.ctx.PSSetSamplers(0, Some(&samps));
+
+                let pass1_rtv = fb_write_rtv.unwrap_or_else(|| out_rtv.clone());
+                let rtvs1 = [Some(pass1_rtv)];
+                self.ctx.OMSetRenderTargets(Some(&rtvs1), None);
+                let vp1 = D3D11_VIEWPORT {
+                    TopLeftX: 0.0,
+                    TopLeftY: 0.0,
+                    Width: draw_w as f32,
+                    Height: draw_h as f32,
+                    MinDepth: 0.0,
+                    MaxDepth: 1.0,
+                };
+                let sc1 = RECT {
+                    left: 0,
+                    top: 0,
+                    right: draw_w as i32,
+                    bottom: draw_h as i32,
+                };
+                self.ctx.RSSetViewports(Some(&[vp1]));
+                self.ctx.RSSetScissorRects(Some(&[sc1]));
+                self.ctx.Draw(3, 0);
+
+                // Unbind RTV and t0..t2 before optional blit pass (and before exiting isolation).
+                self.ctx.OMSetRenderTargets(Some(&null_rtv), None);
+                self.ctx.PSSetShaderResources(0, Some(&null_srvs));
+
+                if let (Some(blit_ps), Some(written_srv)) = (blit_ps_opt, fb_write_srv) {
+                    self.ctx.PSSetShader(&blit_ps, None);
+                    let blit_srvs = [Some(written_srv)];
+                    self.ctx.PSSetShaderResources(0, Some(&blit_srvs));
+                    let rtvs2 = [Some(out_rtv)];
+                    self.ctx.OMSetRenderTargets(Some(&rtvs2), None);
+                    let vp2 = D3D11_VIEWPORT {
+                        TopLeftX: 0.0,
+                        TopLeftY: 0.0,
+                        Width: tw as f32,
+                        Height: th as f32,
+                        MinDepth: 0.0,
+                        MaxDepth: 1.0,
+                    };
+                    let sc2 = RECT {
+                        left: 0,
+                        top: 0,
+                        right: tw as i32,
+                        bottom: th as i32,
+                    };
+                    self.ctx.RSSetViewports(Some(&[vp2]));
+                    self.ctx.RSSetScissorRects(Some(&[sc2]));
+                    self.ctx.Draw(3, 0);
+                    self.ctx.OMSetRenderTargets(Some(&null_rtv), None);
+                    let null_one: [Option<ID3D11ShaderResourceView>; 1] = [None];
+                    self.ctx.PSSetShaderResources(0, Some(&null_one));
+                }
+                true
+            }
+        };
+
+        let device_removed = check_device_removed(&self.device, "viz_audiolink_gpu").is_err();
+        if !draw_ok || device_removed {
+            if device_removed {
+                if let Some(ref mut c) = self.custom {
+                    if let Some(g) = c.ensure_guard_mut(guard_dir) {
+                        let _ = g.quarantine_now(
+                            &desc.id,
+                            source_hash,
+                            "渲染过程中检测到 D3D11 设备丢失（DXGI_ERROR_DEVICE_REMOVED），已自动隔离。",
+                        );
+                    }
+                }
+                self.device_lost = true;
+                self.surface = None;
+                self.custom = None;
+            }
+            return CustomVizRenderOutcome::Unavailable;
+        }
+
+        if let Some(ref mut c) = self.custom {
+            if let Some(ref mut fb) = c.feedback {
+                fb.needs_clear = false;
+                fb.write_idx = 1 - fb.write_idx;
+            }
+            c.has_rendered_good_frame = true;
+            c.frame_index = c.frame_index.wrapping_add(1);
+            c.state = CustomVizRenderState::Ready;
+            if let Some(g) = c.ensure_guard_mut(guard_dir) {
+                g.record_stable_frame(&desc.id, source_hash);
+            }
+        }
+
+        match self.surface.as_ref() {
+            Some(s) => CustomVizRenderOutcome::Ready(&s.d2d_bmp),
+            None => CustomVizRenderOutcome::Unavailable,
+        }
     }
 }
 
@@ -5744,6 +6786,585 @@ mod tests {
         }
 
         drop(gpu);
+        drop(renderer);
+        unsafe {
+            let _ = DestroyWindow(hwnd);
+        }
+    }
+
+    #[test]
+    fn custom_amviz_shader_pipeline_feedback_tdr_guard_and_proof_shots() {
+        use crate::audio_viz::LiveVisualizerSnapshot;
+        use crate::paths::ScopedTestDataDir;
+        use crate::plugins::viz_plugin::{discover_viz_plugins, VizPluginDescriptor, VizUserParamSpec};
+        use crate::visualizers::{VisualizerState, VizStyle};
+        use crate::viz_support::{AudioPrefs, VizTrackMeta};
+        use std::time::Duration;
+        use windows::Win32::Foundation::HMODULE;
+        use windows::Win32::Graphics::Direct2D::{
+            D2D1CreateFactory, ID2D1Factory1, D2D1_DEVICE_CONTEXT_OPTIONS_NONE,
+            D2D1_FACTORY_TYPE_SINGLE_THREADED,
+        };
+        use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_10_0};
+        use windows::Win32::Graphics::Direct3D11::{
+            D3D11CreateDevice, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION,
+        };
+        use windows::Win32::Graphics::Dxgi::IDXGIDevice;
+
+        const VALID_AMVIZ_HLSL: &str = r#"
+cbuffer CustomVizFrameCB : register(b0) {
+    float4 uViewport; // w, h, aspect, 1/h
+    float4 uTime;     // time_sec, delta_sec, frame_index, low_power
+    float4 uAudio;    // bass, low_mid, high_mid, treble
+    float4 uRhythm;   // bpm, beat_phase, kiai_intensity, rms
+    float4 uTheme;    // accent_r, accent_g, accent_b, is_light
+};
+
+cbuffer CustomVizParamsCB : register(b1) {
+    float4 uParams[4]; // [0]=hue_shift, [1]=ring_intensity, [2]=trail_decay, [3]=ring_count
+};
+
+Texture2D<float4> _AudioTexture : register(t0);
+Texture2D<float4> _CoverTex     : register(t1);
+Texture2D<float4> _FeedbackTex  : register(t2);
+SamplerState _LinearClamp       : register(s0);
+
+struct PSIn {
+    float4 pos : SV_Position;
+    float2 uv  : TEXCOORD0;
+};
+
+float3 cos_palette(float t, float shift) {
+    float3 a = float3(0.46, 0.44, 0.56);
+    float3 b = float3(0.50, 0.48, 0.44);
+    float3 c = float3(1.0, 1.0, 1.0);
+    float3 d = float3(0.02, 0.28, 0.62) + float3(shift * 0.48, shift * 0.14, -shift * 0.36);
+    return saturate(a + b * cos(6.2831853 * (c * t + d)));
+}
+
+float4 PSMain(PSIn i) : SV_Target {
+    float2 uv = i.uv;
+    float aspect = max(uViewport.z, 0.25);
+    float2 p = (uv - 0.5) * float2(aspect, 1.0);
+    float r = length(p);
+    float ang = atan2(p.y, p.x);
+
+    float hue_shift = uParams[0].x;
+    float ring_intensity = max(uParams[0].y, 0.2);
+    float trail_decay = clamp(uParams[0].z, 0.0, 0.90);
+    float ring_count = clamp(uParams[0].w, 2.0, 18.0);
+    float spin = uParams[1].x;
+
+    // Sample 128-bin DFT row (y = 4) and 4-band delay rows (y = 0..3) from _AudioTexture (t0)
+    float bin_f = abs(ang) / 3.14159265 * 116.0;
+    int bin_i = clamp((int)bin_f, 0, 127);
+    float dft = _AudioTexture.Load(int3(bin_i, 4, 0)).g;
+
+    int delay_i = clamp((int)(saturate(r * 1.15) * 110.0), 0, 127);
+    float bass_d = _AudioTexture.Load(int3(delay_i, 0, 0)).r;
+    float mid_d  = _AudioTexture.Load(int3(delay_i, 1, 0)).r;
+    float high_d = _AudioTexture.Load(int3(delay_i, 3, 0)).r;
+
+    float beat_kick = exp(-uRhythm.y * 5.5) * (0.45 + 0.55 * uAudio.x);
+    float t = uTime.x * (0.35 + spin * 0.85);
+
+    // Concentric resonant rings modulated by AudioLink delay + user_params
+    float wave_r = r + dft * 0.065 + 0.025 * sin(ang * 4.0 + t * 1.4);
+    float ring_phase = frac(wave_r * ring_count - t * 0.9);
+    float ring = exp(-pow((ring_phase - 0.5) * 9.5, 2.0));
+    float env = exp(-r * 1.85) * (0.55 + 1.15 * bass_d + 0.85 * mid_d + beat_kick);
+
+    // Core halo + radial spectrum crown
+    float core = exp(-r * 4.8) * (0.9 + 0.9 * uRhythm.w + beat_kick);
+    float crown_r = 0.22 + dft * 0.14 + uAudio.x * 0.04;
+    float crown = exp(-pow((r - crown_r) * 34.0, 2.0)) * (0.65 + 1.25 * dft);
+    float petal = 0.5 + 0.5 * cos(ang * 6.0 - t * 1.7 + r * 5.0);
+    float sheen = exp(-r * 1.35) * petal * (0.20 + 0.65 * high_d + 0.35 * uAudio.z);
+
+    // Horizontal ambient nebula wash so the entire 1280x720 frame reads richly
+    float3 bg_a = cos_palette(0.08 + uv.x * 0.25 + r * 0.3, hue_shift) * 0.22;
+    float3 bg_b = float3(0.03, 0.04, 0.08);
+    float3 col = lerp(bg_b, bg_a, saturate(0.85 - r * 0.55));
+
+    float3 ring_col = cos_palette(r * 1.15 + 0.18 * sin(t + ang), hue_shift);
+    float3 crown_col = cos_palette(0.55 + dft * 0.35, hue_shift);
+    col += ring_col * ring * env * ring_intensity * 1.05;
+    col += crown_col * crown * (0.85 + 0.6 * uAudio.y);
+    col += cos_palette(0.32 + r * 0.6, hue_shift) * core * 0.95;
+    col += cos_palette(0.76 + petal * 0.2, hue_shift) * sheen * 0.55;
+
+    // Gentle optional cover tint contribution (t1 is safely 1x1 black when absent)
+    float3 cover = _CoverTex.Sample(_LinearClamp, uv).rgb;
+    col += cover * 0.08;
+
+    // Subtle zoomed ping-pong feedback trail from t2
+    float2 fb_uv = (uv - 0.5) * 0.986 + 0.5;
+    float3 prev = _FeedbackTex.Sample(_LinearClamp, fb_uv).rgb;
+    float3 mixed = lerp(col, max(col, prev * 0.96), trail_decay);
+
+    // Subtle vignette
+    float vig = saturate(1.15 - r * 0.52);
+    return float4(saturate(mixed * vig), 1.0);
+}
+"#;
+
+        const BROKEN_AMVIZ_HLSL: &str = r#"
+float4 PSMain(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+    float3 c = float3(uv.x, uv.y, ;
+    return float4(c, 1.0);
+}
+"#;
+
+        let sandbox = ScopedTestDataDir::temp_unique("amviz_gpu_proof");
+        let plugins_dir = sandbox.root().join("plugins");
+        let plugin_dir = plugins_dir.join("com.example.prism-rings");
+        let guard_dir = sandbox.root().join("guard_direct");
+        std::fs::create_dir_all(&plugin_dir).unwrap();
+        let shader_path = plugin_dir.join("prism.hlsl");
+        std::fs::write(&shader_path, VALID_AMVIZ_HLSL).unwrap();
+        std::fs::write(
+            plugin_dir.join("plugin.json"),
+            serde_json::json!({
+                "id": "com.example.prism-rings",
+                "name": "棱镜声环",
+                "version": "1.0.0",
+                "author": "AM-Light",
+                "description": "AudioLink .amviz shader with RGBA16F feedback",
+                "kind": "visualizer",
+                "capabilities": ["visualizer"],
+                "entry": "prism.hlsl",
+                "visualizer": {
+                    "entry_point": "PSMain",
+                    "uses_feedback": true,
+                    "uses_cover": true,
+                    "user_params": [
+                        { "id": "hue_shift", "label": "色相偏移", "min": 0.0, "max": 1.0, "default": 0.0, "step": 0.01 },
+                        { "id": "ring_intensity", "label": "光环强度", "min": 0.2, "max": 2.0, "default": 1.15, "step": 0.05 },
+                        { "id": "trail_decay", "label": "余晖拖尾", "min": 0.0, "max": 0.88, "default": 0.62, "step": 0.02 },
+                        { "id": "ring_count", "label": "环带密度", "min": 3.0, "max": 16.0, "default": 8.0, "step": 1.0 },
+                        { "id": "spin", "label": "旋转速率", "min": 0.0, "max": 2.0, "default": 0.8, "step": 0.05 }
+                    ]
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let desc = VizPluginDescriptor {
+            id: "com.example.prism-rings".to_string(),
+            name: "棱镜声环".to_string(),
+            version: "1.0.0".to_string(),
+            author: "AM-Light".to_string(),
+            description: String::new(),
+            dir: plugin_dir.clone(),
+            shader_path: shader_path.clone(),
+            entry_point: "PSMain".to_string(),
+            uses_feedback: true,
+            uses_cover: true,
+            user_params: vec![
+                VizUserParamSpec::sanitized(0, "hue_shift".into(), "色相偏移".into(), 0.0, 1.0, 0.0, 0.01),
+                VizUserParamSpec::sanitized(1, "ring_intensity".into(), "光环强度".into(), 0.2, 2.0, 1.15, 0.05),
+                VizUserParamSpec::sanitized(2, "trail_decay".into(), "余晖拖尾".into(), 0.0, 0.88, 0.62, 0.02),
+                VizUserParamSpec::sanitized(3, "ring_count".into(), "环带密度".into(), 3.0, 16.0, 8.0, 1.0),
+                VizUserParamSpec::sanitized(4, "spin".into(), "旋转速率".into(), 0.0, 2.0, 0.8, 0.05),
+            ],
+        };
+
+        // 1. Verify Sm40 sync compile path succeeds directly.
+        let sm40_bc = AudioLinkGpu::compile_custom_shader_sync(
+            &desc.id,
+            &desc.entry_point,
+            VALID_AMVIZ_HLSL,
+            ShaderProfile::Sm40,
+        )
+        .expect("Sm40 ps_4_0 compilation of custom .amviz shader must succeed");
+        assert!(sm40_bc.len() > 64);
+
+        // 2. Build energetic AudioLinkBus state.
+        let mut bus = AudioLinkBus::new();
+        let accent = Color::rgb(64, 188, 255);
+        for frame_idx in 0..96 {
+            let (sl, sr, wl, wr, bp, bph) = synth_music_frame(frame_idx);
+            bus.step(1.0 / 60.0, true, &sl, &sr, &wl, &wr, bp, bph, 128.0, accent);
+        }
+
+        // 3. Verify Sm40 execution on a real WARP FL 10_0 device.
+        unsafe {
+            let mut dev10_opt: Option<ID3D11Device> = None;
+            let levels = [D3D_FEATURE_LEVEL_10_0];
+            D3D11CreateDevice(
+                None,
+                D3D_DRIVER_TYPE_WARP,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                Some(&levels),
+                D3D11_SDK_VERSION,
+                Some(&mut dev10_opt),
+                None,
+                None,
+            )
+            .expect("WARP FL 10_0 device");
+            let dev10 = dev10_opt.unwrap();
+            let factory: ID2D1Factory1 =
+                D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None).unwrap();
+            let dxgi: IDXGIDevice = dev10.cast().unwrap();
+            let d2d_dev = factory.CreateDevice(&dxgi).unwrap();
+            let dc10 = d2d_dev
+                .CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)
+                .unwrap();
+            let mut gpu10 = AudioLinkGpu::new(&dev10, &dc10).expect("AudioLinkGpu FL 10_0");
+            assert!(!gpu10.has_custom_resources(), "custom resources must be lazy");
+            let params10 = [0.0, 1.2, 0.5, 8.0, 0.8, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+            let outcome10 = gpu10.render_custom_shader(
+                &dc10,
+                320,
+                180,
+                &desc,
+                VALID_AMVIZ_HLSL,
+                &bus,
+                1.0,
+                1.0 / 60.0,
+                128.0,
+                0.08,
+                0.7,
+                &params10,
+                None,
+                None,
+                true,
+            );
+            assert!(
+                matches!(outcome10, CustomVizRenderOutcome::Ready(_)),
+                "FL 10_0 WARP device must render precompiled Sm40 .amviz shader cleanly"
+            );
+            assert_eq!(gpu10.custom_active_profile(), Some(ShaderProfile::Sm40));
+            gpu10.release_custom_resources();
+            assert!(!gpu10.has_custom_resources());
+        }
+
+        // 4. Direct D3D11 + D2D offscreen test: async compile, b1 diff, t2 feedback, 3-frame TDR guard, syntax error.
+        let width = 1280u32;
+        let height = 720u32;
+        let hwnd = create_hidden_test_window(width as i32, height as i32);
+        let mut renderer =
+            D2DRenderer::new(hwnd, width, height, 1.0).expect("D2DRenderer::new 1280x720");
+        let d3d = renderer.d3d_device().expect("D3D11 device");
+        let mut gpu = AudioLinkGpu::new(&d3d, renderer.d2d_dc()).expect("AudioLinkGpu::new");
+        assert!(!gpu.has_custom_resources());
+
+        let render_wait_ready = |gpu: &mut AudioLinkGpu,
+                                     renderer: &mut D2DRenderer,
+                                     d: &VizPluginDescriptor,
+                                     src: &str,
+                                     params: &[f32; 16],
+                                     t: f32,
+                                     gdir: &Path|
+         -> Vec<u8> {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                renderer.begin_draw(Color::rgb(0, 0, 0));
+                let dc = renderer.d2d_dc().clone();
+                let bmp_opt = match gpu.render_custom_shader(
+                    &dc,
+                    width,
+                    height,
+                    d,
+                    src,
+                    &bus,
+                    t,
+                    1.0 / 60.0,
+                    128.0,
+                    0.05,
+                    0.8,
+                    params,
+                    None,
+                    Some(gdir),
+                    false,
+                ) {
+                    CustomVizRenderOutcome::Ready(bmp) => Some(bmp.clone()),
+                    CustomVizRenderOutcome::Compiling => {
+                        renderer.end_draw_and_present(false);
+                        assert!(Instant::now() < deadline, "timed out waiting for async .amviz compile");
+                        std::thread::sleep(Duration::from_millis(10));
+                        continue;
+                    }
+                    CustomVizRenderOutcome::Error(e) => panic!("unexpected compile error: {e}"),
+                    CustomVizRenderOutcome::Quarantined(q) => panic!("unexpected quarantine: {q}"),
+                    CustomVizRenderOutcome::Unavailable => panic!("unexpected Unavailable"),
+                };
+                if let Some(bmp) = bmp_opt {
+                    renderer.draw_d2d_bitmap(
+                        &bmp,
+                        RectF::new(0.0, 0.0, width as f32, height as f32),
+                        0.0,
+                        1.0,
+                    );
+                }
+                renderer.end_draw_and_present(false);
+                assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+                let (_, _, bgra) = renderer.readback_backbuffer_bgra().expect("readback");
+                return bgra;
+            }
+        };
+
+        let lock_file = guard_dir.join("viz_guard.lock");
+        let params_a = [0.0, 1.15, 0.62, 8.0, 0.8, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        let params_b = [1.0, 1.75, 0.62, 12.0, 1.3, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+
+        // Frame 1: lock exists.
+        let frame1 = render_wait_ready(&mut gpu, &mut renderer, &desc, VALID_AMVIZ_HLSL, &params_a, 1.2, &guard_dir);
+        assert!(lock_file.is_file(), "viz_guard.lock must remain after 1 stable rendered frame");
+        let (fb_w, fb_h, _) = gpu.custom_feedback_info().expect("feedback allocated");
+        assert!(fb_w <= 1280 && fb_h <= 720, "feedback capped to 1280x720");
+
+        // Frame 2 (same params): lock still exists; feedback trails modify pixels vs frame 1.
+        let frame2 = render_wait_ready(&mut gpu, &mut renderer, &desc, VALID_AMVIZ_HLSL, &params_a, 1.25, &guard_dir);
+        assert!(lock_file.is_file(), "viz_guard.lock must remain after 2 stable rendered frames");
+
+        // Frame 3 (params_b, user_params[0] = 1.0): lock removed on 3rd stable frame!
+        let frame3 = render_wait_ready(&mut gpu, &mut renderer, &desc, VALID_AMVIZ_HLSL, &params_b, 1.25, &guard_dir);
+        assert!(!lock_file.exists(), "viz_guard.lock must be removed after 3 stable rendered frames");
+
+        let count_lit = |buf: &[u8]| -> usize {
+            buf.chunks_exact(4)
+                .filter(|px| px[0] > 28 || px[1] > 28 || px[2] > 28)
+                .count()
+        };
+        let total_px = (width * height) as usize;
+        assert!(count_lit(&frame1) > total_px / 6, "frame A must be vibrantly non-black");
+        assert!(count_lit(&frame3) > total_px / 6, "frame B must be vibrantly non-black");
+
+        let diff_px = frame2
+            .chunks_exact(4)
+            .zip(frame3.chunks_exact(4))
+            .filter(|(a, b)| {
+                (a[0] as i32 - b[0] as i32).abs()
+                    + (a[1] as i32 - b[1] as i32).abs()
+                    + (a[2] as i32 - b[2] as i32).abs()
+                    > 36
+            })
+            .count();
+        assert!(
+            diff_px > total_px / 8,
+            "changing user_params[0] from 0.0 to 1.0 must visibly change rendered pixels (diff_px={diff_px})"
+        );
+
+        // Syntax-error HLSL must return real D3DCompile error message and never panic.
+        let err_deadline = Instant::now() + Duration::from_secs(10);
+        let compile_err = loop {
+            let dc = renderer.d2d_dc().clone();
+            match gpu.render_custom_shader(
+                &dc,
+                width,
+                height,
+                &desc,
+                BROKEN_AMVIZ_HLSL,
+                &bus,
+                1.3,
+                1.0 / 60.0,
+                128.0,
+                0.1,
+                0.2,
+                &params_a,
+                None,
+                Some(&guard_dir),
+                false,
+            ) {
+                CustomVizRenderOutcome::Error(msg) => break msg,
+                CustomVizRenderOutcome::Compiling => {
+                    assert!(Instant::now() < err_deadline, "timed out waiting for compile error");
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                _ => panic!("expected compile Error for broken HLSL"),
+            }
+        };
+        let err_lower = compile_err.to_ascii_lowercase();
+        assert!(
+            err_lower.contains("x3000") || err_lower.contains("syntax"),
+            "expected real D3DCompile syntax error, got: {compile_err}"
+        );
+        gpu.release_custom_resources();
+        assert!(!gpu.has_custom_resources());
+        drop(gpu);
+
+        // 5. Full VisualizerState UI flow + 3 real 1280x720 proof screenshots.
+        let proof_dir: Option<PathBuf> = std::env::var_os("AM_LIGHT_P3_PROOF_DIR")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                let coord = PathBuf::from(
+                    r"C:\Users\h2358\.gemini\antigravity\brain\bae21918-c6af-49a1-a22c-dedf9fee6749",
+                );
+                coord.is_dir().then(|| coord.join("proof_shots").join("phase3"))
+            });
+        if let Some(ref pd) = proof_dir {
+            std::fs::create_dir_all(pd).unwrap();
+        }
+
+        let mut viz = VisualizerState::default();
+        viz.set_custom_viz_plugins_dir(Some(plugins_dir.clone()));
+        viz.set_custom_viz_guard_dir(Some(sandbox.root().join("guard_ui")));
+        assert_eq!(discover_viz_plugins(&plugins_dir).len(), 1);
+        assert!(viz.select_custom_viz_plugin("com.example.prism-rings"));
+        assert_eq!(viz.style, VizStyle::AudioLink);
+        assert_eq!(viz.active_custom_viz_plugin_id(), Some("com.example.prism-rings"));
+
+        let area = RectF::new(0.0, 0.0, width as f32, height as f32);
+        viz.set_immersive_viewport(area, 1.0);
+        let prefs = AudioPrefs::default();
+        let track = VizTrackMeta {
+            active: true,
+            title: "Prism Resonance".to_string(),
+            artist: "AM-Light Studio".to_string(),
+            status: "Playing".to_string(),
+            ..Default::default()
+        };
+        let mut snap = LiveVisualizerSnapshot {
+            active_signal: true,
+            estimated_bpm: 128.0,
+            sample_rate: 48_000,
+            bit_depth: 24,
+            channels: 2,
+            nyquist_hz: 24_000.0,
+            ..Default::default()
+        };
+        let feed_snap = |snap: &mut LiveVisualizerSnapshot, viz: &mut VisualizerState, start: usize, count: usize| {
+            for k in start..(start + count) {
+                let (sl, sr, wl, wr, bp, bph) = synth_music_frame(k);
+                snap.spectrum_64 = sl;
+                snap.spectrum_l_64 = sl;
+                snap.spectrum_r_64 = sr;
+                snap.wave_l = wl;
+                snap.wave_r = wr;
+                snap.bass_energy = sl[0..12].iter().copied().sum::<f32>() / 12.0;
+                snap.mid_energy = sl[16..38].iter().copied().sum::<f32>() / 22.0;
+                snap.high_energy = sl[44..64].iter().copied().sum::<f32>() / 20.0;
+                snap.beat_pulse = bp;
+                snap.beat_phase = bph;
+                snap.chorus_active = k > 60;
+                snap.chorus_intensity = if k > 60 { 0.85 } else { 0.2 };
+                snap.audio_seq += 1;
+                viz.step_active(snap, 1.0 / 60.0, false);
+            }
+        };
+        let draw_viz_frame = |renderer: &mut D2DRenderer, viz: &mut VisualizerState, snap: &LiveVisualizerSnapshot| {
+            renderer.begin_draw(Color::rgb(0, 0, 0));
+            viz.draw(
+                renderer,
+                area,
+                snap,
+                &track,
+                None,
+                None,
+                &prefs,
+                &[],
+                None,
+                60.0,
+                true,
+                "60",
+                false,
+                (1120.0, 224.0),
+                false,
+                false,
+            );
+            renderer.end_draw_and_present(false);
+            assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+        };
+
+        // Ensure shader A is active and finish compiling + settle reveal & feedback trails.
+        feed_snap(&mut snap, &mut viz, 0, 64);
+        viz.set_custom_viz_param("com.example.prism-rings", 0, 0.0);
+        viz.set_custom_viz_param("com.example.prism-rings", 1, 1.25);
+        viz.set_custom_viz_param("com.example.prism-rings", 2, 0.62);
+        viz.set_custom_viz_param("com.example.prism-rings", 3, 8.0);
+        viz.set_custom_viz_param("com.example.prism-rings", 4, 0.85);
+        let ui_deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            draw_viz_frame(&mut renderer, &mut viz, &snap);
+            if !viz.is_shader_compiling() {
+                break;
+            }
+            assert!(Instant::now() < ui_deadline, "timed out waiting for UI .amviz compile");
+            std::thread::sleep(Duration::from_millis(12));
+        }
+        assert!(viz.has_active_custom_viz_watcher(), "hot-reload watcher must be active");
+        for step_i in 0..18 {
+            feed_snap(&mut snap, &mut viz, 64 + step_i, 1);
+            draw_viz_frame(&mut renderer, &mut viz, &snap);
+        }
+        let (_, _, shot_a_bgra) = renderer.readback_backbuffer_bgra().expect("readback shot A");
+        if let Some(ref pd) = proof_dir {
+            renderer
+                .save_backbuffer_to_png(&pd.join("p3_amviz_shader_a_1280x720.png"))
+                .expect("save shot A");
+        }
+
+        // Shader B: shift hue to 0.92, boost ring intensity & density, advance chorus audio.
+        viz.set_custom_viz_param("com.example.prism-rings", 0, 0.92);
+        viz.set_custom_viz_param("com.example.prism-rings", 1, 1.85);
+        viz.set_custom_viz_param("com.example.prism-rings", 2, 0.72);
+        viz.set_custom_viz_param("com.example.prism-rings", 3, 13.0);
+        viz.set_custom_viz_param("com.example.prism-rings", 4, 1.45);
+        for step_i in 0..18 {
+            feed_snap(&mut snap, &mut viz, 82 + step_i, 1);
+            draw_viz_frame(&mut renderer, &mut viz, &snap);
+        }
+        let (_, _, shot_b_bgra) = renderer.readback_backbuffer_bgra().expect("readback shot B");
+        let ui_diff = shot_a_bgra
+            .chunks_exact(4)
+            .zip(shot_b_bgra.chunks_exact(4))
+            .filter(|(a, b)| {
+                (a[0] as i32 - b[0] as i32).abs()
+                    + (a[1] as i32 - b[1] as i32).abs()
+                    + (a[2] as i32 - b[2] as i32).abs()
+                    > 32
+            })
+            .count();
+        assert!(ui_diff > total_px / 10, "UI shot A vs B must visibly differ (ui_diff={ui_diff})");
+        if let Some(ref pd) = proof_dir {
+            renderer
+                .save_backbuffer_to_png(&pd.join("p3_amviz_shader_b_1280x720.png"))
+                .expect("save shot B");
+        }
+
+        // Hot-reload broken HLSL -> live watcher detects edit and shows corner error overlay!
+        std::fs::write(&shader_path, BROKEN_AMVIZ_HLSL).unwrap();
+        let hr_deadline = Instant::now() + Duration::from_secs(4);
+        while Instant::now() < hr_deadline {
+            draw_viz_frame(&mut renderer, &mut viz, &snap);
+            if viz.custom_viz_last_error().is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let overlay_err = viz
+            .custom_viz_last_error()
+            .expect("live hot-reload must surface corner compile error overlay")
+            .to_ascii_lowercase();
+        assert!(overlay_err.contains("x3000") || overlay_err.contains("syntax"));
+        draw_viz_frame(&mut renderer, &mut viz, &snap);
+        if let Some(ref pd) = proof_dir {
+            renderer
+                .save_backbuffer_to_png(&pd.join("p3_amviz_error_overlay_1280x720.png"))
+                .expect("save error overlay shot");
+        }
+
+        // Leaving custom shader stops watcher and releases GPU resources.
+        viz.clear_custom_viz_plugin();
+        assert!(!viz.has_active_custom_viz_watcher());
+        assert!(!viz.has_allocated_custom_viz_gpu());
+
+        #[cfg(feature = "full-app")]
+        {
+            use crate::plugins::{safe_mode_policy, set_safe_mode_policy, SafeModePolicy, SafeModeReason};
+            let prev = safe_mode_policy();
+            set_safe_mode_policy(SafeModePolicy::active_with(SafeModeReason::CliFlag));
+            viz.refresh_custom_viz_plugins();
+            assert!(viz.custom_viz_plugins().is_empty(), "Safe Mode must hide .amviz plugins");
+            assert!(!viz.select_custom_viz_plugin("com.example.prism-rings"));
+            set_safe_mode_policy(prev);
+        }
+
+        drop(viz);
         drop(renderer);
         unsafe {
             let _ = DestroyWindow(hwnd);

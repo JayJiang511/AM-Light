@@ -54,7 +54,6 @@ pub mod paths;
 pub mod perf_policy;
 #[cfg(feature = "full-app")]
 pub mod playlist_export;
-#[cfg(feature = "full-app")]
 pub mod plugins;
 #[cfg(feature = "full-app")]
 pub mod qq_api;

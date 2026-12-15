@@ -2901,15 +2901,26 @@ impl AppUi {
                 }
             }
             UiAction::ApplyThemePreset(idx) => {
+                self.settings.clear_active_theme_pack_overrides();
                 self.handle_action_apply_theme_preset(idx);
             }
             UiAction::SetActiveThemeRole(role) => {
                 self.active_theme_role = role;
             }
             UiAction::ResetCustomTheme => {
+                self.settings.clear_active_theme_pack_overrides();
                 self.handle_action_reset_custom_theme();
             }
             UiAction::SetThemeColor(target, rgb) => {
+                if matches!(
+                    target,
+                    ThemeColorTarget::Accent
+                        | ThemeColorTarget::Canvas
+                        | ThemeColorTarget::Surface
+                        | ThemeColorTarget::Text
+                ) {
+                    self.settings.clear_active_theme_pack_overrides();
+                }
                 self.handle_action_set_theme_color(target, rgb);
             }
             UiAction::ToggleThemeColorRgb(target) => {
@@ -4733,7 +4744,12 @@ impl AppUi {
                 self.banner_text = None;
             }
             UiAction::SettingsJumpSection(section) => {
-                if section == settings_nav::SettingsSectionId::Plugins {
+                if matches!(
+                    section,
+                    settings_nav::SettingsSectionId::Plugins
+                        | settings_nav::SettingsSectionId::Appearance
+                        | settings_nav::SettingsSectionId::Lyrics
+                ) {
                     self.ensure_plugins_loaded();
                 }
                 self.settings_nav.open_subpage(
@@ -4758,7 +4774,12 @@ impl AppUi {
                 }
             }
             UiAction::OpenSettingsSubpage(section) => {
-                if section == settings_nav::SettingsSectionId::Plugins {
+                if matches!(
+                    section,
+                    settings_nav::SettingsSectionId::Plugins
+                        | settings_nav::SettingsSectionId::Appearance
+                        | settings_nav::SettingsSectionId::Lyrics
+                ) {
                     self.ensure_plugins_loaded();
                 }
                 self.listen_together.modal_open = false;
@@ -4779,10 +4800,306 @@ impl AppUi {
                 }
                 self.backdrop_fp.valid = false;
             }
+            // --- Phase 3 Theme & Lyrics Presets ---
+            UiAction::ImportThemePackFile => {
+                if FILE_DIALOG_OPEN
+                    .compare_exchange(
+                        false,
+                        true,
+                        std::sync::atomic::Ordering::AcqRel,
+                        std::sync::atomic::Ordering::Acquire,
+                    )
+                    .is_err()
+                {
+                    return;
+                }
+                let tx = self.tx.clone();
+                let hwnd = self.wake_hwnd;
+                self.rt.spawn(async move {
+                    let picked = tokio::task::spawn_blocking(move || {
+                        let res = crate::plugins::theme_and_presets::pick_open_theme_pack_dialog(hwnd);
+                        restore_foreground_window_best_effort(hwnd);
+                        res
+                    })
+                    .await
+                    .ok()
+                    .flatten();
+                    FILE_DIALOG_OPEN.store(false, std::sync::atomic::Ordering::Release);
+                    let Some(path) = picked else {
+                        return;
+                    };
+                    let loaded = tokio::task::spawn_blocking(move || {
+                        crate::plugins::theme_and_presets::load_theme_pack_from_file(&path)
+                            .map(|pack| (pack, path))
+                    })
+                    .await
+                    .map_err(|e| format!("读取主题包任务异常: {e}"))
+                    .and_then(|r| r);
+                    let _ = tx.send(AsyncMsg::ThemePackImported(loaded));
+                    Self::post_ui_wake(hwnd);
+                });
+            }
+            UiAction::ExportThemePackFile => {
+                if FILE_DIALOG_OPEN
+                    .compare_exchange(
+                        false,
+                        true,
+                        std::sync::atomic::Ordering::AcqRel,
+                        std::sync::atomic::Ordering::Acquire,
+                    )
+                    .is_err()
+                {
+                    return;
+                }
+                let meta = crate::plugins::theme_and_presets::ThemePackMeta {
+                    id: self
+                        .settings
+                        .active_theme_pack_id
+                        .clone()
+                        .unwrap_or_else(|| "local.custom-theme".to_string()),
+                    name: self
+                        .settings
+                        .active_theme_pack_name
+                        .clone()
+                        .unwrap_or_else(|| "自定义主题".to_string()),
+                    ..Default::default()
+                };
+                let pack = self.settings.export_theme_pack_v2(meta);
+                let tx = self.tx.clone();
+                let hwnd = self.wake_hwnd;
+                self.rt.spawn(async move {
+                    let picked = tokio::task::spawn_blocking(move || {
+                        let res = crate::plugins::theme_and_presets::pick_save_theme_pack_dialog(
+                            hwnd,
+                            "custom-theme.amtheme.json",
+                        );
+                        restore_foreground_window_best_effort(hwnd);
+                        res
+                    })
+                    .await
+                    .ok()
+                    .flatten();
+                    FILE_DIALOG_OPEN.store(false, std::sync::atomic::Ordering::Release);
+                    let Some(raw_path) = picked else {
+                        return;
+                    };
+                    let out_path =
+                        crate::plugins::theme_and_presets::ensure_suffix(raw_path, ".amtheme.json");
+                    let saved = tokio::task::spawn_blocking(move || {
+                        crate::plugins::theme_and_presets::save_theme_pack_to_file(&out_path, &pack)
+                            .map(|()| out_path)
+                    })
+                    .await
+                    .map_err(|e| format!("导出主题包任务异常: {e}"))
+                    .and_then(|r| r);
+                    let _ = tx.send(AsyncMsg::ThemePackExported(saved));
+                    Self::post_ui_wake(hwnd);
+                });
+            }
+            UiAction::ApplyDiscoveredThemePlugin(id) => {
+                let Some(summary) = self.plugins_ui.plugins.iter().find(|p| p.id == id).cloned()
+                else {
+                    self.set_banner(format!("未找到主题包插件：{id}"), true);
+                    return;
+                };
+                match crate::plugins::theme_and_presets::load_theme_pack_from_plugin(&summary) {
+                    Ok(mut pack) => {
+                        pack.id = summary.id;
+                        self.apply_loaded_theme_pack(&pack);
+                    }
+                    Err(e) => self.set_banner(format!("加载主题包失败：{e}"), true),
+                }
+            }
+            UiAction::ImportLyricsPresetFile => {
+                if FILE_DIALOG_OPEN
+                    .compare_exchange(
+                        false,
+                        true,
+                        std::sync::atomic::Ordering::AcqRel,
+                        std::sync::atomic::Ordering::Acquire,
+                    )
+                    .is_err()
+                {
+                    return;
+                }
+                let tx = self.tx.clone();
+                let hwnd = self.wake_hwnd;
+                self.rt.spawn(async move {
+                    let picked = tokio::task::spawn_blocking(move || {
+                        let res =
+                            crate::plugins::theme_and_presets::pick_open_lyrics_preset_dialog(hwnd);
+                        restore_foreground_window_best_effort(hwnd);
+                        res
+                    })
+                    .await
+                    .ok()
+                    .flatten();
+                    FILE_DIALOG_OPEN.store(false, std::sync::atomic::Ordering::Release);
+                    let Some(path) = picked else {
+                        return;
+                    };
+                    let loaded = tokio::task::spawn_blocking(move || {
+                        crate::plugins::theme_and_presets::load_lyrics_preset_from_file(&path)
+                            .map(|preset| (preset, path))
+                    })
+                    .await
+                    .map_err(|e| format!("读取歌词预设任务异常: {e}"))
+                    .and_then(|r| r);
+                    let _ = tx.send(AsyncMsg::LyricsPresetImported(loaded));
+                    Self::post_ui_wake(hwnd);
+                });
+            }
+            UiAction::ExportLyricsPresetFile => {
+                if FILE_DIALOG_OPEN
+                    .compare_exchange(
+                        false,
+                        true,
+                        std::sync::atomic::Ordering::AcqRel,
+                        std::sync::atomic::Ordering::Acquire,
+                    )
+                    .is_err()
+                {
+                    return;
+                }
+                let preset = self.settings.export_lyrics_preset(
+                    crate::plugins::theme_and_presets::LyricsPresetMeta::default(),
+                );
+                let tx = self.tx.clone();
+                let hwnd = self.wake_hwnd;
+                self.rt.spawn(async move {
+                    let picked = tokio::task::spawn_blocking(move || {
+                        let res = crate::plugins::theme_and_presets::pick_save_lyrics_preset_dialog(
+                            hwnd,
+                            "custom-lyrics.amlyrics.json",
+                        );
+                        restore_foreground_window_best_effort(hwnd);
+                        res
+                    })
+                    .await
+                    .ok()
+                    .flatten();
+                    FILE_DIALOG_OPEN.store(false, std::sync::atomic::Ordering::Release);
+                    let Some(raw_path) = picked else {
+                        return;
+                    };
+                    let out_path = crate::plugins::theme_and_presets::ensure_suffix(
+                        raw_path,
+                        ".amlyrics.json",
+                    );
+                    let saved = tokio::task::spawn_blocking(move || {
+                        crate::plugins::theme_and_presets::save_lyrics_preset_to_file(
+                            &out_path, &preset,
+                        )
+                        .map(|()| out_path)
+                    })
+                    .await
+                    .map_err(|e| format!("导出歌词预设任务异常: {e}"))
+                    .and_then(|r| r);
+                    let _ = tx.send(AsyncMsg::LyricsPresetExported(saved));
+                    Self::post_ui_wake(hwnd);
+                });
+            }
+            UiAction::ApplyDiscoveredLyricsPlugin(id) => {
+                let Some(summary) = self.plugins_ui.plugins.iter().find(|p| p.id == id).cloned()
+                else {
+                    self.set_banner(format!("未找到歌词预设插件：{id}"), true);
+                    return;
+                };
+                match crate::plugins::theme_and_presets::load_lyrics_preset_from_plugin(&summary) {
+                    Ok((preset, preset_dir)) => {
+                        self.apply_loaded_lyrics_preset(&preset, Some(&preset_dir), None);
+                    }
+                    Err(e) => self.set_banner(format!("加载歌词预设失败：{e}"), true),
+                }
+            }
             UiAction::ToggleSettingsDisclosure(section) => {
                 self.settings_nav.toggle_disclosure(section);
                 self.backdrop_fp.valid = false;
             }
+        }
+    }
+
+    pub(in crate::app_ui) fn apply_loaded_theme_pack(
+        &mut self,
+        pack: &crate::plugins::theme_and_presets::AmThemePackV2,
+    ) {
+        match self.settings.apply_theme_pack_v2(pack) {
+            Ok(hints) => {
+                self.backdrop_fp.valid = false;
+                self.settled_home_baseline_valid = false;
+                self.plugins_ui.bump_rev();
+                self.sync_desktop_lyrics();
+                if self.wake_hwnd != 0 {
+                    self.save_settings();
+                    Self::post_win_msg(self.wake_hwnd, WM_APP_SYNC_WINDOW_THEME);
+                }
+                if hints.is_empty() {
+                    self.set_banner(format!("已应用主题包「{}」", pack.name), false);
+                } else {
+                    self.set_banner(
+                        format!(
+                            "已应用主题包「{}」（{} 项对比度提示，已保留作者原色）",
+                            pack.name,
+                            hints.len()
+                        ),
+                        false,
+                    );
+                }
+            }
+            Err(e) => self.set_banner(format!("应用主题包失败：{e}"), true),
+        }
+    }
+
+    pub(in crate::app_ui) fn apply_loaded_lyrics_preset(
+        &mut self,
+        preset: &crate::plugins::theme_and_presets::AmLyricsPreset,
+        preset_dir: Option<&std::path::Path>,
+        renderer: Option<&mut D2DRenderer>,
+    ) {
+        match self.settings.apply_lyrics_preset(preset, preset_dir) {
+            Ok(outcome) => {
+                self.lyrics_view.music_free_blur = self.settings.lyrics_free_blur;
+                self.lyrics_view.immersive_mode = self.settings.lyrics_immersive_mode;
+                self.lyrics_view.left_enlarged = self.settings.lyrics_left_enlarged;
+                self.lyrics_view.center_axis = self.settings.lyrics_center_axis;
+                self.lyrics_view.cjk_wave_shear = self.settings.lyrics_cjk_wave_shear;
+                self.lyrics_view.latin_long_word_float = self.settings.lyrics_latin_long_word_float;
+                self.lyrics_view.latin_letter_spacing = self.settings.lyrics_latin_letter_spacing;
+                self.lyrics_view.lift_distance = self.settings.lyrics_lift_distance;
+                self.lyrics_view.tagged_emphasis_fx = self.settings.lyrics_tagged_emphasis_fx;
+                self.lyrics_view.auto_emphasis_fx = self.settings.lyrics_auto_emphasis_fx;
+                self.lyrics_view.animator.lift_distance_scale =
+                    self.settings.lyrics_lift_distance.scale();
+                self.lyrics_view.animator.latin_by_word = self.settings.lyrics_latin_by_word;
+                self.lyrics_view.auto_hide_trad_zh_translation =
+                    self.settings.lyrics_auto_hide_trad_zh_translation;
+                self.lyrics_view.show_translation = self.settings.lyrics_show_translation;
+                if let Some(r) = renderer {
+                    let _ = r.set_lyrics_font_style(&self.settings.lyrics_font_style);
+                }
+                self.lyrics_view.invalidate_layout_cache();
+                self.backdrop_fp.valid = false;
+                self.settled_home_baseline_valid = false;
+                self.sync_desktop_lyrics();
+                if self.wake_hwnd != 0 {
+                    self.save_settings();
+                }
+                match outcome.main_font {
+                    crate::plugins::theme_and_presets::FontResolution::Fallback { reason } => {
+                        self.set_banner(
+                            format!(
+                                "已应用歌词预设「{}」（字体回退默认：{reason}）",
+                                preset.name
+                            ),
+                            false,
+                        );
+                    }
+                    _ => {
+                        self.set_banner(format!("已应用歌词预设「{}」", preset.name), false);
+                    }
+                }
+            }
+            Err(e) => self.set_banner(format!("应用歌词预设失败：{e}"), true),
         }
     }
 }
