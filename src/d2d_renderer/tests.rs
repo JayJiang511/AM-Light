@@ -2251,3 +2251,167 @@ fn draw_circular_progress_ring_real_d2d_rasterization_and_zero_errors() {
         let _ = DestroyWindow(hwnd);
     }
 }
+
+#[test]
+fn cover_flow_reflection_flips_bottom_edge_and_fades_to_true_transparency() {
+    unsafe extern "system" fn cf_wnd_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+        DefWindowProcW(h, m, w, l)
+    }
+    let hwnd = unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let hinst: HINSTANCE = GetModuleHandleW(None).unwrap_or_default().into();
+        let cls = w!("AMLightCoverFlowReflTestHost");
+        let wc = WNDCLASSW {
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(cf_wnd_proc),
+            hInstance: hinst,
+            lpszClassName: cls,
+            ..Default::default()
+        };
+        let _ = RegisterClassW(&wc);
+        CreateWindowExW(
+            WS_EX_NOREDIRECTIONBITMAP,
+            cls,
+            PCWSTR(w!("AM Light Cover Flow Reflection Test").as_ptr()),
+            WS_POPUP,
+            0,
+            0,
+            320,
+            260,
+            None,
+            None,
+            Some(hinst),
+            None,
+        )
+        .expect("CreateWindowExW")
+    };
+    let mut renderer = D2DRenderer::new(hwnd, 320, 260, 1.0).expect("D2DRenderer::new");
+
+    // Two-band 128x128 cover: vivid BLUE top half, vivid RED-ORANGE bottom half.
+    let key = "https://example.com/cf-two-band-test.jpg";
+    let (aw, ah) = (128u32, 128u32);
+    let mut pixels = vec![0u8; (aw * ah * 4) as usize];
+    for y in 0..ah {
+        let (r, g, b) = if y < ah / 2 {
+            (20u8, 90u8, 255u8)
+        } else {
+            (255u8, 60u8, 20u8)
+        };
+        for x in 0..aw {
+            let off = ((y * aw + x) * 4) as usize;
+            pixels[off] = b;
+            pixels[off + 1] = g;
+            pixels[off + 2] = r;
+            pixels[off + 3] = 255;
+        }
+    }
+    let pal = [
+        Color::rgb(20, 90, 255),
+        Color::rgb(255, 60, 20),
+        Color::rgb(20, 90, 255),
+        Color::rgb(255, 60, 20),
+    ];
+    assert!(renderer.upload_decoded_artwork(
+        key.to_string(),
+        DecodedArtworkCpu {
+            pixels: pixels.clone(),
+            width: aw,
+            height: ah,
+            palette: pal,
+        },
+        true,
+    ));
+    assert!(renderer.upload_decoded_artwork(
+        key.to_string(),
+        DecodedArtworkCpu {
+            pixels,
+            width: aw,
+            height: ah,
+            palette: pal,
+        },
+        false,
+    ));
+    // Let the 180ms brand-new artwork fade-in finish so pixels render at full opacity.
+    std::thread::sleep(std::time::Duration::from_millis(220));
+
+    // Deliberately pick an emerald background that matches NEITHER dark stage nor Light Mode
+    // so any leftover opaque fade rectangle fails immediately.
+    let bg = (40u8, 180u8, 120u8);
+    let rect = RectF::new(100.0, 40.0, 120.0, 120.0);
+
+    for light_mode in [false, true] {
+        renderer.light_mode = light_mode;
+        Theme::set_light_mode(light_mode);
+        renderer.begin_draw(Color::rgb(bg.0, bg.1, bg.2));
+        renderer.draw_cover_flow_sleeve(Some(key), rect, 0.0, 1.0, 0.0, 0.90, true);
+        renderer.end_window_draw_and_present(0.0, true, 0);
+        assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+
+        let (w, _h, bgra) = renderer.readback_backbuffer_bgra().expect("readback");
+        let rgb_at = |x: u32, y: u32| -> (u8, u8, u8) {
+            let i = ((y * w + x) * 4) as usize;
+            (bgra[i + 2], bgra[i + 1], bgra[i])
+        };
+
+        let top = rgb_at(160, 60);
+        let bot = rgb_at(160, 140);
+        assert!(top.2 > 220 && top.0 < 40, "light={light_mode} top should be blue, got {top:?}");
+        assert!(bot.0 > 220 && bot.2 < 40, "light={light_mode} bottom should be red, got {bot:?}");
+
+        let refl_near = rgb_at(160, 166);
+        let refl_mid = rgb_at(160, 188);
+        let refl_past = rgb_at(160, 224);
+        assert!(
+            refl_near.0 > bg.0 + 35 && refl_near.2 < bg.2 - 15,
+            "light={light_mode} top of reflection must mirror red bottom band over emerald bg, got {refl_near:?}"
+        );
+        assert!(
+            refl_mid.0 > bg.0 + 3 && refl_mid.0 + 18 < refl_near.0,
+            "light={light_mode} reflection must decay smoothly downward: near={refl_near:?}, mid={refl_mid:?}"
+        );
+        assert!(
+            refl_past.0.abs_diff(bg.0) <= 3
+                && refl_past.1.abs_diff(bg.1) <= 3
+                && refl_past.2.abs_diff(bg.2) <= 3,
+            "light={light_mode} pixel past reflection must recover exact bg {bg:?} (zero opaque fade box), got {refl_past:?}"
+        );
+    }
+
+    // Verify tilted side sleeve reflection shears strictly parallel to the bottom edge.
+    renderer.light_mode = false;
+    Theme::set_light_mode(false);
+    renderer.begin_draw(Color::rgb(bg.0, bg.1, bg.2));
+    renderer.draw_cover_flow_sleeve(Some(key), rect, 0.24, 0.64, 0.15, 0.85, false);
+    renderer.end_window_draw_and_present(0.0, true, 0);
+    assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+    let (w, _h, bgra) = renderer.readback_backbuffer_bgra().expect("readback tilted");
+    let rgb_at = |x: u32, y: u32| -> (u8, u8, u8) {
+        let i = ((y * w + x) * 4) as usize;
+        (bgra[i + 2], bgra[i + 1], bgra[i])
+    };
+    let left_near = rgb_at(136, 157);
+    let left_past = rgb_at(136, 208);
+    let right_near = rgb_at(184, 175);
+    let right_past = rgb_at(184, 232);
+    assert!(
+        left_near.0 > bg.0 + 25 && right_near.0 > bg.0 + 25,
+        "tilted reflection must hug parallel sloped bottom edge: left={left_near:?}, right={right_near:?}"
+    );
+    assert!(
+        left_past.0.abs_diff(bg.0) <= 3
+            && left_past.1.abs_diff(bg.1) <= 3
+            && left_past.2.abs_diff(bg.2) <= 3,
+        "left-side reflection must finish fading earlier along slope (no axis-aligned cutoff): got {left_past:?}"
+    );
+    assert!(
+        right_past.0.abs_diff(bg.0) <= 3
+            && right_past.1.abs_diff(bg.1) <= 3
+            && right_past.2.abs_diff(bg.2) <= 3,
+        "right-side reflection must recover exact bg below sloped fade: got {right_past:?}"
+    );
+
+    drop(renderer);
+    unsafe {
+        let _ = DestroyWindow(hwnd);
+    }
+}

@@ -204,6 +204,12 @@ impl AppUi {
             }
             UiAction::ToggleAlbumsCoverFlow => {
                 self.albums_cover_flow = !self.albums_cover_flow;
+                if self.albums_cover_flow {
+                    let count = self.lib_cards.get("albums").map(|v| v.len()).unwrap_or(0);
+                    let max_i = count.saturating_sub(1) as i32;
+                    self.cover_flow_target = self.cover_flow_target.clamp(0, max_i);
+                    self.cover_flow_index = self.cover_flow_target as f32;
+                }
             }
             UiAction::NavigateBack => {
                 self.handle_action_navigate_back();

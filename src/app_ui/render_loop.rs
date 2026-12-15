@@ -2118,6 +2118,7 @@ impl AppUi {
                     && self.album_bg_expand.is_none()
                     && self.route != PageRoute::Visualizer
                     && self.route != PageRoute::Settings
+                    && !self.is_albums_cover_flow_active()
                     && self.scroll_y <= 2.0
                     && trans_dy.abs() < 0.5
                     && self.cover_launch_anim.is_none()

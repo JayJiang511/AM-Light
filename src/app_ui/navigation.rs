@@ -2316,7 +2316,7 @@ impl AppUi {
                 }
                 return;
             }
-            // Easter egg: clicking sidebar `专辑` again while already on Albums toggles Cover Flow!
+            // Clicking sidebar `专辑` again while already on Albums toggles Cover Flow.
             if record_history && !self.minimal_mode && next == PageRoute::LibAlbums {
                 self.albums_cover_flow = !self.albums_cover_flow;
                 if self.albums_cover_flow {
@@ -2324,11 +2324,6 @@ impl AppUi {
                     let max_i = count.saturating_sub(1) as i32;
                     self.cover_flow_target = self.cover_flow_target.clamp(0, max_i);
                     self.cover_flow_index = self.cover_flow_target as f32;
-                    self.set_banner(
-                        "已进入 Cover Flow 专辑彩蛋视图（滚轮 / 方向键切换，再次点击「专辑」返回）"
-                            .to_string(),
-                        false,
-                    );
                 }
             }
             return;

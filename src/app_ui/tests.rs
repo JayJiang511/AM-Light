@@ -17356,3 +17356,298 @@ fn playlist_detail_ux_play_centering_refresh_anim_and_more_menu() {
     drop(renderer);
     destroy_offscreen_test_window(hwnd, com_init);
 }
+
+#[test]
+fn cover_flow_no_banner_sidebar_adaptation_and_full_window_stage_proof() {
+    use super::settings_model::TOP_BAR_GUARD_H;
+    use windows::core::w;
+
+    let (hwnd, com_init, mut renderer) =
+        create_offscreen_test_renderer(w!("AMLightCoverFlowProProof"));
+    renderer.resize(1280, 820, 1.0);
+
+    let mut ui = AppUi::new(0);
+    ui.settings.language = AppLanguage::ZhCn;
+    i18n::set_active_language(AppLanguage::ZhCn);
+    ui.settings.theme_mode = AppThemeMode::Dark;
+    Theme::set_light_mode(false);
+    ui.settings.liquid_glass_enabled = true;
+    ui.settings.reduce_transparency = false;
+    ui.settings.reduce_motion = false;
+    ui.settings.visual_render_tier = VisualRenderTier::Lossless;
+
+    // Synthesize 13 distinct, vivid 256x256 album covers with strong bottom accent bands so
+    // inverted reflections and frosted sidebar blur-through are clearly visible edge-to-edge.
+    let specs: &[(&str, &str, (u8, u8, u8), (u8, u8, u8), (u8, u8, u8))] = &[
+        ("Neon Mirage", "Kuroi Wave", (236, 56, 132), (255, 136, 76), (72, 240, 212)),
+        ("Midnight Harbor", "Sora Takahashi", (28, 62, 168), (82, 168, 255), (255, 196, 68)),
+        ("Amber Cassette", "Noriaki Saito", (196, 78, 34), (255, 164, 72), (62, 214, 190)),
+        ("Velvet Echoes", "Mina Lin", (118, 36, 152), (232, 92, 186), (255, 224, 112)),
+        ("Coral Transit", "Haru & The Keys", (228, 64, 96), (255, 148, 122), (88, 226, 255)),
+        ("Jade Boulevard", "Kaito Ensemble", (20, 138, 114), (104, 228, 168), (255, 132, 84)),
+        ("Aurora Highway", "Lumen Orchestra", (46, 54, 198), (192, 68, 226), (255, 182, 54)),
+        ("Solaris Garden", "Yuki Mori", (214, 134, 24), (255, 212, 92), (76, 142, 255)),
+        ("Cobalt Drift", "Echo Park", (18, 108, 196), (72, 212, 246), (255, 92, 138)),
+        ("Crimson Arcade", "Vesper Club", (182, 24, 62), (248, 98, 72), (120, 238, 196)),
+        ("Moss & Glass", "Aoi Watanabe", (58, 134, 62), (168, 226, 102), (238, 126, 255)),
+        ("Indigo Pulse", "Ren Sato", (56, 36, 146), (118, 128, 255), (255, 146, 74)),
+        ("Cerulean Dawn", "Hana Mori", (16, 128, 184), (92, 218, 250), (255, 192, 82)),
+    ];
+
+    let mut albums = Vec::with_capacity(specs.len());
+    let (aw, ah) = (256u32, 256u32);
+    for (i, &(title, artist, c_top, c_mid, c_bot)) in specs.iter().enumerate() {
+        let art_url = format!("https://example.com/cf-proof-album-{i}.jpg");
+        let mut pixels = vec![0u8; (aw * ah * 4) as usize];
+        let cx = aw as f32 * (0.42 + (i % 3) as f32 * 0.09);
+        let cy = ah as f32 * 0.36;
+        for y in 0..ah {
+            let fy = y as f32 / (ah - 1) as f32;
+            for x in 0..aw {
+                let fx = x as f32 / (aw - 1) as f32;
+                let (mut r, mut g, mut b) = if fy < 0.72 {
+                    let t = ((fy / 0.72) * 0.75 + fx * 0.25).clamp(0.0, 1.0);
+                    (
+                        c_top.0 as f32 + (c_mid.0 as f32 - c_top.0 as f32) * t,
+                        c_top.1 as f32 + (c_mid.1 as f32 - c_top.1 as f32) * t,
+                        c_top.2 as f32 + (c_mid.2 as f32 - c_top.2 as f32) * t,
+                    )
+                } else {
+                    let stripe = if (x / 18 + i as u32) % 2 == 0 { 1.0 } else { 0.86 };
+                    (
+                        c_bot.0 as f32 * stripe,
+                        c_bot.1 as f32 * stripe,
+                        c_bot.2 as f32 * stripe,
+                    )
+                };
+                let dist = ((x as f32 - cx).hypot(y as f32 - cy)) / (aw as f32);
+                if dist < 0.24 {
+                    let blend = if dist < 0.08 { 0.28 } else { 0.38 };
+                    r += (255.0 - r) * blend;
+                    g += (255.0 - g) * blend;
+                    b += (255.0 - b) * blend;
+                }
+                let off = ((y * aw + x) * 4) as usize;
+                pixels[off] = b.clamp(0.0, 255.0) as u8;
+                pixels[off + 1] = g.clamp(0.0, 255.0) as u8;
+                pixels[off + 2] = r.clamp(0.0, 255.0) as u8;
+                pixels[off + 3] = 255;
+            }
+        }
+        let pal = [
+            Color::rgb(c_mid.0, c_mid.1, c_mid.2),
+            Color::rgb(c_bot.0, c_bot.1, c_bot.2),
+            Color::rgb(c_top.0, c_top.1, c_top.2),
+            Color::rgb(16, 18, 26),
+        ];
+        assert!(renderer.upload_decoded_artwork(
+            art_url.clone(),
+            crate::d2d_renderer::DecodedArtworkCpu {
+                pixels: pixels.clone(),
+                width: aw,
+                height: ah,
+                palette: pal,
+            },
+            true,
+        ));
+        assert!(renderer.upload_decoded_artwork(
+            art_url.clone(),
+            crate::d2d_renderer::DecodedArtworkCpu {
+                pixels,
+                width: aw,
+                height: ah,
+                palette: pal,
+            },
+            false,
+        ));
+        albums.push(MediaCardItem {
+            id: format!("cf-alb-{i}"),
+            kind: "albums".to_string(),
+            title: title.to_string(),
+            subtitle: format!("{artist} · 2026"),
+            description: String::new(),
+            artwork_url: Some(art_url),
+            badge: None,
+            track_input: None,
+        });
+    }
+    ui.lib_cards.insert("albums".to_string(), albums);
+    ui.smtc.active = true;
+    ui.smtc.status = "Playing".to_string();
+    ui.smtc.title = "Aurora Highway".to_string();
+    ui.smtc.artist = "Lumen Orchestra".to_string();
+    ui.smtc.album = "Aurora Highway".to_string();
+    ui.smtc.artwork_url = Some("https://example.com/cf-proof-album-6.jpg".to_string());
+    ui.smtc.duration_sec = 248.0;
+    ui.smtc.position_sec = 86.0;
+
+    // 1. Verify toggling Cover Flow produces NO banner / easter-egg notification.
+    ui.banner_text = None;
+    ui.execute_action(UiAction::Navigate(PageRoute::LibAlbums));
+    assert!(!ui.albums_cover_flow);
+    assert!(ui.banner_text.is_none());
+
+    ui.execute_action(UiAction::Navigate(PageRoute::LibAlbums));
+    assert!(ui.albums_cover_flow, "second Navigate(LibAlbums) must enter Cover Flow");
+    assert!(
+        ui.banner_text.is_none(),
+        "entering Cover Flow must not trigger an easter-egg banner, got {:?}",
+        ui.banner_text.as_ref().map(|(m, _, _)| m)
+    );
+
+    ui.execute_action(UiAction::ToggleAlbumsCoverFlow);
+    assert!(!ui.albums_cover_flow);
+    assert!(ui.banner_text.is_none());
+
+    ui.execute_action(UiAction::ToggleAlbumsCoverFlow);
+    assert!(ui.albums_cover_flow);
+    assert!(ui.banner_text.is_none());
+
+    // Center on index 6 so 6 sleeves sweep behind the sidebar to the left and 6 to the right.
+    ui.cover_flow_target = 6;
+    ui.cover_flow_index = 6.0;
+    ui.route_trans = 1.0;
+    ui.scroll_y = 140.0;
+    ui.scroll_target_y = 140.0;
+
+    // Wait past the 180ms brand-new artwork fade-in so covers render at full vibrancy.
+    std::thread::sleep(std::time::Duration::from_millis(220));
+
+    let dump_dir = std::env::var("AM_LIGHT_SAVE_COVERFLOW_PROOF_DIR")
+        .ok()
+        .map(std::path::PathBuf::from);
+    if let Some(ref d) = dump_dir {
+        let _ = std::fs::create_dir_all(d);
+    }
+
+    let find_hero_rect = |ui: &AppUi| -> RectF {
+        ui.hit_regions
+            .iter()
+            .find(|hr| matches!(hr.action, UiAction::OpenContainerFromCard { .. }))
+            .expect("centered Cover Flow hero OpenContainerFromCard hit region must exist")
+            .rect
+    };
+
+    // 2. Dark Mode + Sidebar OPEN: hero centers at 264 + (1280 - 264) / 2 = 772.0.
+    ui.settings.sidebar_collapsed = false;
+    ui.sidebar_open_spring.snap(1.0);
+    for _ in 0..3 {
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+    }
+    assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+    assert_eq!(ui.max_scroll_y, 0.0);
+    assert_eq!(ui.scroll_y, 0.0);
+    let expected_open_cx = Theme::SIDEBAR_WIDTH + (1280.0 - Theme::SIDEBAR_WIDTH) * 0.5;
+    let hero_open = find_hero_rect(&ui);
+    assert!(
+        (hero_open.center_x() - expected_open_cx).abs() <= 1.5,
+        "sidebar-open hero center_x must match {expected_open_cx}, got {}",
+        hero_open.center_x()
+    );
+    assert!(
+        ui.hit_regions
+            .iter()
+            .filter(|hr| matches!(
+                hr.action,
+                UiAction::CoverFlowSelect(_) | UiAction::OpenContainerFromCard { .. }
+            ))
+            .all(|hr| hr.rect.x >= Theme::SIDEBAR_WIDTH - 0.5 && hr.rect.y >= TOP_BAR_GUARD_H - 0.5),
+        "all Cover Flow interactive hit regions must stay strictly to the right of the open sidebar"
+    );
+    let back_r = ui
+        .hit_regions
+        .iter()
+        .find(|hr| matches!(hr.action, UiAction::ToggleAlbumsCoverFlow))
+        .expect("Back-to-Grid pill button must exist")
+        .rect;
+    assert!(back_r.y >= TOP_BAR_GUARD_H && back_r.x >= Theme::SIDEBAR_WIDTH);
+
+    // Confirm left sleeves bleed visibly behind the translucent frosted sidebar (mid vs top-left).
+    let (w, _h, dark_open_bgra) = renderer.readback_backbuffer_bgra().expect("readback dark open");
+    let px_dark = |x: u32, y: u32| -> (i32, i32, i32) {
+        let i = ((y * w + x) * 4) as usize;
+        (
+            dark_open_bgra[i + 2] as i32,
+            dark_open_bgra[i + 1] as i32,
+            dark_open_bgra[i] as i32,
+        )
+    };
+    let sb_top = px_dark(240, 24);
+    let sb_mid = px_dark(240, 320);
+    let sb_delta = (sb_mid.0 - sb_top.0).abs()
+        + (sb_mid.1 - sb_top.1).abs()
+        + (sb_mid.2 - sb_top.2).abs();
+    assert!(
+        sb_delta >= 12,
+        "full-window Cover Flow stage & sleeves must visibly bleed behind frosted sidebar: top={sb_top:?}, mid={sb_mid:?}"
+    );
+    if let Some(ref d) = dump_dir {
+        renderer
+            .save_backbuffer_to_png(&d.join("coverflow_dark_sidebar_open_1280x820.png"))
+            .expect("save coverflow_dark_sidebar_open_1280x820.png");
+    }
+
+    // 3. Dark Mode + Sidebar COLLAPSED: hero centers across full window at 640.0.
+    ui.settings.sidebar_collapsed = true;
+    ui.sidebar_open_spring.snap(0.0);
+    for _ in 0..3 {
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+    }
+    assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+    let hero_collapsed = find_hero_rect(&ui);
+    assert!(
+        (hero_collapsed.center_x() - 640.0).abs() <= 1.5,
+        "sidebar-collapsed hero center_x must match 640.0, got {}",
+        hero_collapsed.center_x()
+    );
+    assert!(
+        ui.hit_regions
+            .iter()
+            .any(|hr| matches!(hr.action, UiAction::CoverFlowSelect(_)) && hr.rect.x < Theme::SIDEBAR_WIDTH - 20.0),
+        "with sidebar collapsed, left-side Cover Flow sleeves must be interactive below x=264"
+    );
+    if let Some(ref d) = dump_dir {
+        renderer
+            .save_backbuffer_to_png(&d.join("coverflow_dark_sidebar_collapsed_1280x820.png"))
+            .expect("save coverflow_dark_sidebar_collapsed_1280x820.png");
+    }
+
+    // 4. Light Mode + Sidebar OPEN: hero centers at 772.0 with zero dark/opaque reflection boxes.
+    ui.settings.theme_mode = AppThemeMode::Light;
+    Theme::set_light_mode(true);
+    ui.settings.sidebar_collapsed = false;
+    ui.sidebar_open_spring.snap(1.0);
+    for _ in 0..3 {
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+    }
+    assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+    let hero_light = find_hero_rect(&ui);
+    assert!((hero_light.center_x() - expected_open_cx).abs() <= 1.5);
+    assert!(
+        ui.hit_regions
+            .iter()
+            .filter(|hr| matches!(
+                hr.action,
+                UiAction::CoverFlowSelect(_) | UiAction::OpenContainerFromCard { .. }
+            ))
+            .all(|hr| hr.rect.x >= Theme::SIDEBAR_WIDTH - 0.5)
+    );
+    let (wl, _hl, light_bgra) = renderer.readback_backbuffer_bgra().expect("readback light open");
+    let below_refl_y = (hero_light.bottom() + hero_light.h * 0.48).round() as u32;
+    let idx_l = ((below_refl_y * wl + hero_light.center_x().round() as u32) * 4) as usize;
+    let (lr, lg, lb) = (light_bgra[idx_l + 2], light_bgra[idx_l + 1], light_bgra[idx_l]);
+    assert!(
+        lr > 205 && lg > 205 && lb > 205,
+        "Light Mode floor below reflection must remain bright (no dark opaque fade box), got ({lr}, {lg}, {lb}) at y={below_refl_y}"
+    );
+    if let Some(ref d) = dump_dir {
+        renderer
+            .save_backbuffer_to_png(&d.join("coverflow_light_sidebar_open_1280x820.png"))
+            .expect("save coverflow_light_sidebar_open_1280x820.png");
+    }
+
+    Theme::set_light_mode(false);
+    drop(ui);
+    drop(renderer);
+    destroy_offscreen_test_window(hwnd, com_init);
+}

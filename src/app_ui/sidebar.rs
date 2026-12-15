@@ -556,6 +556,17 @@ impl AppUi {
                 is_solid,
                 allow_live_glass,
             );
+        } else if !skip_backdrop && self.is_albums_cover_flow_active() {
+            let sb_base = self.sidebar_frosted_base_tint();
+            r.draw_frosted_custom_bg_sidebar(
+                sb,
+                is_light,
+                sb_base,
+                !live_backdrop,
+                self.settings.visual_render_tier,
+                false,
+                allow_live_glass,
+            );
         } else if live_backdrop {
             if !skip_backdrop && allow_live_glass {
                 let sb_base = self.sidebar_frosted_base_tint();

@@ -253,6 +253,13 @@ pub fn draw_detail_loading_dots(
 }
 
 impl AppUi {
+    #[inline]
+    pub(in crate::app_ui) fn is_albums_cover_flow_active(&self) -> bool {
+        self.route == PageRoute::LibAlbums
+            && self.albums_cover_flow
+            && self.lib_cards.get("albums").is_some_and(|c| !c.is_empty())
+    }
+
     // ========================================================================
     // Content Layer Router (Home, Browse, Radio, Detail, Search, Library, Visualizer, Settings)
     // ========================================================================
@@ -268,6 +275,7 @@ impl AppUi {
         self.last_detail_dots_btn_rect = None;
         self.local_filter_rect = RectF::default();
         self.alpha_index.visible = false;
+        let cover_flow_active = self.is_albums_cover_flow_active();
         // Nonlinear quintic ease-out page transition (`1 - (1 - t)^4`) across ALL routes!
         // Keep `art_rect` / destination cards rock-steady during Hero Cover Launch or Cover Return flights!
         let has_hero_launch = self.cover_launch_anim.is_some()
@@ -286,8 +294,9 @@ impl AppUi {
         } else {
             (0.20 + 0.80 * ease).clamp(0.0, 1.0)
         };
-        let trans_layer_bounds = if self.route == PageRoute::Visualizer
-            && (!self.viz_state.style.is_instrument() || self.is_window_fullscreen)
+        let trans_layer_bounds = if (self.route == PageRoute::Visualizer
+            && (!self.viz_state.style.is_instrument() || self.is_window_fullscreen))
+            || cover_flow_active
         {
             win_rect
         } else {
@@ -341,7 +350,15 @@ impl AppUi {
             return;
         }
 
-        r.push_clip(area);
+        if cover_flow_active {
+            self.scroll_y = 0.0;
+            self.scroll_target_y = 0.0;
+            self.scroll_vel_y = 0.0;
+            self.max_scroll_y = 0.0;
+            r.push_clip(win_rect);
+        } else {
+            r.push_clip(area);
+        }
         let custom_bg_cfg = self.custom_bg_config();
         let drew_custom_bg = if pre_drew_custom_bg {
             true
@@ -525,7 +542,7 @@ impl AppUi {
             PageRoute::LibAlbums => {
                 let c = self.lib_cards.remove("albums").unwrap_or_default();
                 let out_y = if self.albums_cover_flow && !c.is_empty() {
-                    self.draw_albums_cover_flow_page(r, x0, start_y, inner_w, area.h, &c)
+                    self.draw_albums_cover_flow_page(r, area, win_rect, drew_custom_bg, &c)
                 } else {
                     self.draw_alpha_grouped_cards_page(r, x0, start_y, inner_w, "专辑", &c, 2)
                 };
@@ -579,120 +596,137 @@ impl AppUi {
             r.pop_layer();
         }
 
-        let content_total_h = (end_y - trans_dy + self.scroll_y) + 164.0;
-        self.max_scroll_y = (content_total_h - area.h).max(0.0);
-        if self.scroll_target_y > self.max_scroll_y {
-            self.scroll_target_y = self.max_scroll_y;
+        if cover_flow_active {
+            self.max_scroll_y = 0.0;
+            self.scroll_y = 0.0;
+            self.scroll_target_y = 0.0;
+        } else {
+            let content_total_h = (end_y - trans_dy + self.scroll_y) + 164.0;
+            self.max_scroll_y = (content_total_h - area.h).max(0.0);
+            if self.scroll_target_y > self.max_scroll_y {
+                self.scroll_target_y = self.max_scroll_y;
+            }
         }
     }
 
     // ========================================================================
-    // Cover Flow Easter Egg View (`在专辑页再次点击侧栏专辑进入`)
+    // Full-Window Cover Flow Albums View (adapts live center & HUD to sidebar state)
     // ========================================================================
     pub(in crate::app_ui) fn draw_albums_cover_flow_page(
         &mut self,
         r: &mut D2DRenderer,
-        x0: f32,
-        mut y: f32,
-        w: f32,
-        view_h: f32,
+        area: RectF,
+        win_rect: RectF,
+        drew_custom_bg: bool,
         albums: &[MediaCardItem],
     ) -> f32 {
         let count = albums.len();
         if count == 0 {
-            return y + 80.0;
+            return area.y;
         }
         let max_i = (count - 1) as i32;
         self.cover_flow_target = self.cover_flow_target.clamp(0, max_i);
         self.cover_flow_index = self.cover_flow_index.clamp(0.0, max_i as f32);
 
-        // Header + Easter Egg Badge + Back-to-Grid button
-        r.draw_text(
-            "专辑",
-            RectF::new(x0, y, 120.0, 38.0),
-            28.0,
-            700,
-            Theme::text_primary(),
-            TextAlign::Left,
-            true,
-            false,
-        );
-        let badge_r = RectF::new(x0 + 74.0, y + 8.0, 102.0, 22.0);
-        r.fill_rounded_rect(badge_r, 11.0, Theme::accent().with_alpha(0.20));
-        r.stroke_rounded_rect(badge_r, 11.0, Theme::accent().with_alpha(0.50), 1.0);
-        r.draw_text(
-            "Cover Flow",
-            badge_r,
-            11.2,
-            600,
-            Theme::accent(),
-            TextAlign::Center,
-            true,
-            false,
-        );
-
-        let back_btn = RectF::new(x0 + w - 98.0, y + 6.0, 98.0, 28.0);
-        let back_hov = self.mouse_pos.1 >= TOP_BAR_GUARD_H
-            && back_btn.contains(self.mouse_pos.0, self.mouse_pos.1);
-        r.draw_liquid_glass_button(
-            back_btn,
-            14.0,
-            GlassBtnVariant::Regular,
-            back_hov,
-            self.mouse_down,
-            self.mouse_pos,
-            self.glass_off(),
-        );
-        r.draw_text(
-            "返回网格",
-            back_btn,
-            12.0,
-            if back_hov { 600 } else { 500 },
-            Theme::text_primary(),
-            TextAlign::Center,
-            true,
-            false,
-        );
-        self.hit_regions.push(HitRegion {
-            rect: back_btn,
-            action: UiAction::ToggleAlbumsCoverFlow,
-        });
-        y += 50.0;
-
-        let stage_h = (view_h - 210.0).clamp(320.0, 560.0);
-        let stage_r = RectF::new(x0, y, w, stage_h);
-        let stage_bg = if Theme::is_light() {
-            Theme::bg_elevated()
-        } else {
-            Color::rgb(14, 14, 18)
-        };
-        r.fill_rounded_rect(stage_r, 18.0, stage_bg);
-        r.stroke_rounded_rect(stage_r, 18.0, Theme::separator(), 1.0);
-
-        let center_x = stage_r.center_x();
-        let hero_sz = (stage_h * 0.56).min(w * 0.34).clamp(176.0, 290.0);
-        let center_y = stage_r.y + stage_h * 0.43;
-
-        // Ambient stage spotlight beneath centered album
-        r.fill_radial_glow(
-            center_x,
-            center_y + hero_sz * 0.25,
-            hero_sz * 1.45,
-            hero_sz * 0.72,
-            if Theme::is_light() {
-                Color::rgba(0, 0, 0, 0.05)
-            } else {
-                Color::rgba(255, 255, 255, 0.08)
-            },
-            stage_bg.with_alpha(0.0),
-        );
-
         let cur_f = self.cover_flow_index;
         let center_idx = (cur_f.round() as i32).clamp(0, max_i);
+        let cur_album = &albums[center_idx as usize];
+        let is_light = Theme::is_light();
 
-        // Pre-warm artwork for nearby sleeves
-        let pre_lo = (center_idx - 7).max(0) as usize;
-        let pre_hi = ((center_idx + 7).min(max_i)) as usize;
+        // Adaptive stage framing: covers the entire `win_rect` (0..win_w x 0..win_h) behind the
+        // translucent sidebar, top bar, and bottom mini-player, while centering the hero sleeve
+        // and interactive controls strictly inside the live `area` (adapting smoothly to sidebar
+        // open vs collapsed state!).
+        let safe_top = TOP_BAR_GUARD_H + 10.0;
+        let header_h = 34.0;
+        let header_bottom = safe_top + header_h + 6.0;
+        let bottom_clearance = Theme::MINI_PLAYER_HEIGHT + Theme::MINI_PLAYER_BOTTOM_MARGIN + 20.0;
+        let safe_bottom = (win_rect.bottom() - bottom_clearance).max(header_bottom + 220.0);
+        let meta_block_h = 94.0;
+        let meta_y = (safe_bottom - meta_block_h).max(header_bottom + 170.0);
+        let stage_v_h = (meta_y - header_bottom).max(170.0);
+
+        let center_x = area.center_x();
+        let hero_sz = (stage_v_h * 0.56).min(area.w * 0.30).clamp(168.0, 310.0);
+        let refl_h = (hero_sz * 0.42).clamp(24.0, hero_sz);
+        let center_y = header_bottom + (stage_v_h - refl_h) * 0.50;
+        let horizon_y = center_y + hero_sz * 0.5 + 1.5;
+
+        // 1. Full-window studio backdrop across `win_rect` (when no custom background is active).
+        if !drew_custom_bg {
+            let (bg_top, bg_bot) = if is_light {
+                (Color::rgb(246, 247, 251), Color::rgb(232, 236, 244))
+            } else {
+                (Color::rgb(13, 14, 19), Color::rgb(6, 7, 10))
+            };
+            r.fill_linear_gradient_rect(
+                win_rect,
+                0.0,
+                win_rect.x,
+                win_rect.y,
+                win_rect.x,
+                win_rect.bottom(),
+                bg_top,
+                bg_bot,
+            );
+
+            // Seamless wide radial floor band (no hard horizontal seam cutting through side sleeves)
+            let (floor_inner, floor_outer) = if is_light {
+                (Color::rgba(186, 194, 210, 0.24), Color::rgba(220, 224, 234, 0.0))
+            } else {
+                (Color::rgba(255, 255, 255, 0.042), Color::rgba(0, 0, 0, 0.0))
+            };
+            r.fill_radial_glow(
+                center_x,
+                horizon_y + 28.0,
+                win_rect.w * 0.72,
+                165.0,
+                floor_inner,
+                floor_outer,
+            );
+
+            // Soft artwork-tinted ambient aura behind the hero cover (flows behind sidebar too)
+            if let Some(pal) = cur_album
+                .artwork_url
+                .as_deref()
+                .and_then(|u| r.get_artwork_palette(u))
+            {
+                let glow_col = pal[0].lerp(pal[1], 0.35);
+                r.fill_radial_glow(
+                    center_x,
+                    center_y - hero_sz * 0.06,
+                    (area.w * 0.62).max(hero_sz * 1.9),
+                    hero_sz * 1.25,
+                    glow_col.with_alpha(if is_light { 0.11 } else { 0.18 }),
+                    glow_col.with_alpha(0.0),
+                );
+            }
+
+            // Studio spotlight glow beneath the active cover on the floor
+            r.fill_radial_glow(
+                center_x,
+                horizon_y + hero_sz * 0.14,
+                hero_sz * 1.55,
+                hero_sz * 0.62,
+                if is_light {
+                    Color::rgba(255, 255, 255, 0.45)
+                } else {
+                    Color::rgba(255, 255, 255, 0.075)
+                },
+                Color::rgba(255, 255, 255, 0.0),
+            );
+        }
+
+        // 2. Pre-warm artwork & compute sleeve ribbon extent spanning full `win_rect`
+        let base_step = hero_sz * 0.62;
+        let extra_step = hero_sz * 0.27;
+        let max_side_span = center_x.max(win_rect.w - center_x) + hero_sz * 0.8;
+        let max_d = (((max_side_span - base_step).max(0.0) / extra_step).ceil() as i32 + 1)
+            .clamp(6, 14);
+
+        let pre_span = (max_d + 1).min(12);
+        let pre_lo = (center_idx - pre_span).max(0) as usize;
+        let pre_hi = ((center_idx + pre_span).min(max_i)) as usize;
         for idx in pre_lo..=pre_hi {
             if let Some(ref u) = albums[idx].artwork_url {
                 let is_near_center = (idx as i32 - center_idx).abs() <= 1;
@@ -701,8 +735,8 @@ impl AppUi {
         }
 
         // Painter's order: draw outer sleeves -> inner sleeves -> centered hero album
-        let mut draw_order: Vec<i32> = Vec::with_capacity(13);
-        for d in (1..=6).rev() {
+        let mut draw_order: Vec<i32> = Vec::with_capacity((max_d as usize) * 2 + 1);
+        for d in (1..=max_d).rev() {
             let l_idx = center_idx - d;
             if l_idx >= 0 {
                 draw_order.push(l_idx);
@@ -714,7 +748,30 @@ impl AppUi {
         }
         draw_order.push(center_idx);
 
-        r.push_clip(stage_r.inset(2.0, 2.0));
+        // Interactive hit-region guard strictly constrained to `area` (`x >= area.x`, below top bar,
+        // above mini-player) so sleeves extending behind the translucent sidebar never steal clicks
+        // from sidebar navigation items!
+        let interactive_bounds = RectF::new(
+            area.x,
+            TOP_BAR_GUARD_H,
+            area.w,
+            (safe_bottom - TOP_BAR_GUARD_H).max(1.0),
+        );
+
+        // Pre-compute visible sleeve transforms in painter's order (outer -> inner -> centered hero).
+        struct SleeveLayout {
+            idx: i32,
+            rect: RectF,
+            cx: f32,
+            sleeve_sz: f32,
+            sx: f32,
+            tilt_skew: f32,
+            dim_a: f32,
+            refl_a: f32,
+            is_center: bool,
+            hide_for_return: bool,
+        }
+        let mut sleeves: Vec<SleeveLayout> = Vec::with_capacity(draw_order.len());
         let mut center_hit_rect = RectF::new(
             center_x - hero_sz * 0.5,
             center_y - hero_sz * 0.5,
@@ -728,12 +785,10 @@ impl AppUi {
             let is_center = abs_rel < 0.35;
 
             let sleeve_sz = if abs_rel < 1.0 {
-                hero_sz * (1.0 - 0.16 * abs_rel)
+                hero_sz * (1.0 - 0.20 * abs_rel)
             } else {
-                hero_sz * (0.84 - (abs_rel - 1.0).min(5.0) * 0.025)
+                hero_sz * (0.80 - (abs_rel - 1.0).min(8.0) * 0.016).max(0.62)
             };
-            let base_step = hero_sz * 0.58;
-            let extra_step = hero_sz * 0.25;
             let dx = if abs_rel <= 1.0 {
                 rel * base_step
             } else {
@@ -745,65 +800,165 @@ impl AppUi {
                 0.64
             };
             let tilt_skew = if abs_rel < 1.0 {
-                -sign * 0.24 * abs_rel
+                -sign * 0.19 * abs_rel
             } else {
-                -sign * 0.24
+                -sign * 0.19
             };
-            let dim_a = (abs_rel * 0.18).clamp(0.0, 0.62);
-            let refl_a = (1.0 - abs_rel * 0.16).clamp(0.15, 0.90);
+            let dim_a = (abs_rel * 0.13).clamp(0.0, 0.54);
+            let refl_a = (1.0 - abs_rel * 0.10).clamp(0.20, 0.92);
 
             let cx = center_x + dx;
-            let cy = center_y + (abs_rel.min(1.0) * 8.0);
+            // Tuck recessed side sleeves slightly upward so their inner tilted corner stays cleanly
+            // behind the centered hero's bottom edge instead of poking below the reflection seam.
+            let cy = center_y - (abs_rel.min(1.0) * 4.0);
             let rect = RectF::new(cx - sleeve_sz * 0.5, cy - sleeve_sz * 0.5, sleeve_sz, sleeve_sz);
+            if rect.right() < win_rect.x - 40.0 || rect.x > win_rect.right() + 40.0 {
+                continue;
+            }
             let item = &albums[idx as usize];
             let hide_for_return = idx == center_idx
                 && self.track_cover_return_card_slot(&item.id, rect, 12.0);
-            if !hide_for_return {
-                r.draw_cover_flow_sleeve(
-                    item.artwork_url.as_deref(),
-                    rect,
-                    tilt_skew,
-                    sx,
-                    dim_a,
-                    refl_a,
-                    is_center,
-                );
-            }
-
-            let vis_w = sleeve_sz * sx;
-            let hit_r = RectF::new(cx - vis_w * 0.5, rect.y, vis_w, sleeve_sz);
             if idx == center_idx {
                 center_hit_rect = rect;
-            } else if stage_r.contains(cx, cy) {
-                self.hit_regions.push(HitRegion {
-                    rect: hit_r,
-                    action: UiAction::CoverFlowSelect(idx),
-                });
+            }
+            sleeves.push(SleeveLayout {
+                idx,
+                rect,
+                cx,
+                sleeve_sz,
+                sx,
+                tilt_skew,
+                dim_a,
+                refl_a,
+                is_center,
+                hide_for_return,
+            });
+        }
+
+        // Two-pass rendering across `win_rect` (Pass 1: all transparent-fading reflections;
+        // Pass 2: all opaque sleeve bodies) so no reflection ever ghosts over an adjacent cover!
+        for s in &sleeves {
+            if !s.hide_for_return {
+                r.draw_cover_flow_sleeve_reflection(
+                    albums[s.idx as usize].artwork_url.as_deref(),
+                    s.rect,
+                    s.tilt_skew,
+                    s.sx,
+                    s.dim_a,
+                    s.refl_a,
+                    s.is_center,
+                );
             }
         }
-        r.pop_clip();
+        for s in &sleeves {
+            if !s.hide_for_return {
+                r.draw_cover_flow_sleeve_body(
+                    albums[s.idx as usize].artwork_url.as_deref(),
+                    s.rect,
+                    s.tilt_skew,
+                    s.sx,
+                    s.dim_a,
+                    s.is_center,
+                );
+            }
+            if s.idx != center_idx {
+                let vis_w = s.sleeve_sz * s.sx;
+                let hit_r = RectF::new(s.cx - vis_w * 0.5, s.rect.y, vis_w, s.sleeve_sz);
+                if let Some(clipped_hit) = intersect_rect(hit_r, interactive_bounds) {
+                    self.hit_regions.push(HitRegion {
+                        rect: clipped_hit,
+                        action: UiAction::CoverFlowSelect(s.idx),
+                    });
+                }
+            }
+        }
 
         // Register centered album click -> launches Hero Album Cover Zoom Animation straight into tracklist!
-        let cur_album = &albums[center_idx as usize];
+        if let Some(clipped_center) = intersect_rect(center_hit_rect, interactive_bounds) {
+            self.hit_regions.push(HitRegion {
+                rect: clipped_center,
+                action: UiAction::OpenContainerFromCard {
+                    kind: cur_album.kind.clone(),
+                    id: cur_album.id.clone(),
+                    title_hint: cur_album.title.clone(),
+                    artwork_url: cur_album.artwork_url.clone(),
+                    motion_video_url: None,
+                    card_rect: center_hit_rect,
+                    card_radius: 12.0,
+                },
+            });
+        }
+
+        // 3. Minimal HUD header inside `area` (below `TOP_BAR_GUARD_H`, no easter-egg badge)
+        r.draw_text(
+            "专辑",
+            RectF::new(area.x + 28.0, safe_top, 140.0, 32.0),
+            24.0,
+            700,
+            Theme::text_primary(),
+            TextAlign::Left,
+            true,
+            false,
+        );
+
+        let back_lbl = crate::i18n::translate_ui_text("返回网格");
+        let back_tw = r.measure_single_line_text_width(back_lbl.as_ref(), 12.2, 600);
+        let back_icon_sz = 13.0;
+        let back_gap = 6.0;
+        let back_w = (back_icon_sz + back_gap + back_tw + 26.0).clamp(96.0, 180.0);
+        let back_btn = RectF::new(area.right() - 28.0 - back_w, safe_top + 1.0, back_w, 30.0);
+        let back_hov = self.mouse_pos.1 >= TOP_BAR_GUARD_H
+            && back_btn.contains(self.mouse_pos.0, self.mouse_pos.1);
+        r.draw_liquid_glass_button(
+            back_btn,
+            15.0,
+            GlassBtnVariant::Regular,
+            back_hov,
+            self.mouse_down,
+            self.mouse_pos,
+            self.glass_off(),
+        );
+        let back_content_w = (back_icon_sz + back_gap + back_tw).min(back_btn.w - 16.0);
+        let back_start_x = back_btn.center_x() - back_content_w * 0.5;
+        let back_fg = Theme::text_primary().with_alpha(if back_hov { 1.0 } else { 0.88 });
+        r.draw_icon(
+            SfIcon::Grid,
+            RectF::new(
+                back_start_x,
+                back_btn.center_y() - back_icon_sz * 0.5,
+                back_icon_sz,
+                back_icon_sz,
+            ),
+            back_fg,
+        );
+        r.draw_text(
+            "返回网格",
+            RectF::new(
+                back_start_x + back_icon_sz + back_gap,
+                back_btn.y,
+                (back_btn.right() - (back_start_x + back_icon_sz + back_gap) - 8.0).max(20.0),
+                back_btn.h,
+            ),
+            12.2,
+            if back_hov { 600 } else { 500 },
+            back_fg,
+            TextAlign::Left,
+            true,
+            false,
+        );
         self.hit_regions.push(HitRegion {
-            rect: center_hit_rect,
-            action: UiAction::OpenContainerFromCard {
-                kind: cur_album.kind.clone(),
-                id: cur_album.id.clone(),
-                title_hint: cur_album.title.clone(),
-                artwork_url: cur_album.artwork_url.clone(),
-                motion_video_url: None,
-                card_rect: center_hit_rect,
-                card_radius: 12.0,
-            },
+            rect: back_btn,
+            action: UiAction::ToggleAlbumsCoverFlow,
         });
 
-        // Centered Album Metadata + Prev/Next Liquid Glass Controls at bottom of stage
-        let meta_y = stage_r.bottom() - 86.0;
+        // 4. Centered Album Metadata + Scrub Track / Pagination Dots (above bottom MiniPlayer)
+        let text_pad = 72.0;
+        let text_w = (area.w - text_pad * 2.0).max(160.0);
+        let text_x = area.x + (area.w - text_w) * 0.5;
         r.draw_text(
             &cur_album.title,
-            RectF::new(stage_r.x + 80.0, meta_y, (stage_r.w - 160.0).max(120.0), 26.0),
-            19.0,
+            RectF::new(text_x, meta_y, text_w, 26.0),
+            20.0,
             700,
             Theme::text_primary(),
             TextAlign::Center,
@@ -812,7 +967,7 @@ impl AppUi {
         );
         r.draw_text(
             &cur_album.subtitle,
-            RectF::new(stage_r.x + 80.0, meta_y + 27.0, (stage_r.w - 160.0).max(120.0), 20.0),
+            RectF::new(text_x, meta_y + 28.0, text_w, 20.0),
             13.5,
             500,
             Theme::text_secondary(),
@@ -820,31 +975,97 @@ impl AppUi {
             true,
             false,
         );
+
+        let nav_y = meta_y + 56.0;
+        if count > 1 && count <= 15 {
+            let dot_h = 6.0;
+            let active_w = 18.0;
+            let idle_w = 6.0;
+            let gap = 7.0;
+            let total_w =
+                active_w + ((count - 1) as f32) * idle_w + ((count - 1) as f32) * gap;
+            let mut dx_dot = center_x - total_w * 0.5;
+            for i in 0..count {
+                let is_cur = i as i32 == center_idx;
+                let dw = if is_cur { active_w } else { idle_w };
+                let dot_r = RectF::new(dx_dot, nav_y, dw, dot_h);
+                let hit_dot = RectF::new(dx_dot - 3.5, nav_y - 7.0, dw + 7.0, 20.0);
+                let dot_hov = hit_dot.contains(self.mouse_pos.0, self.mouse_pos.1);
+                let col = if is_cur {
+                    Theme::text_primary().with_alpha(0.92)
+                } else if dot_hov {
+                    Theme::ink(0.54)
+                } else {
+                    Theme::ink(0.24)
+                };
+                r.fill_rounded_rect(dot_r, dot_h * 0.5, col);
+                if let Some(clamped_dot) = intersect_rect(hit_dot, interactive_bounds) {
+                    self.hit_regions.push(HitRegion {
+                        rect: clamped_dot,
+                        action: UiAction::CoverFlowSelect(i as i32),
+                    });
+                }
+                dx_dot += dw + gap;
+            }
+        } else if count > 15 {
+            let track_w = (area.w * 0.34).clamp(160.0, 320.0);
+            let track_h = 5.0;
+            let track_r = RectF::new(center_x - track_w * 0.5, nav_y + 0.5, track_w, track_h);
+            r.fill_rounded_rect(track_r, track_h * 0.5, Theme::ink(0.16));
+            let frac = (cur_f / (max_i.max(1) as f32)).clamp(0.0, 1.0);
+            let thumb_w = 24.0;
+            let thumb_x = track_r.x + (track_w - thumb_w) * frac;
+            let fill_w = (thumb_x + thumb_w * 0.5 - track_r.x).clamp(track_h, track_w);
+            r.fill_rounded_rect(
+                RectF::new(track_r.x, track_r.y, fill_w, track_h),
+                track_h * 0.5,
+                Theme::ink(0.36),
+            );
+            r.fill_rounded_rect(
+                RectF::new(thumb_x, nav_y, thumb_w, 6.0),
+                3.0,
+                Theme::text_primary().with_alpha(0.92),
+            );
+            let buckets = 15usize;
+            let seg_w = track_w / (buckets as f32);
+            for b in 0..buckets {
+                let target = ((b as f32 / (buckets - 1) as f32) * (max_i as f32)).round() as i32;
+                let seg_r = RectF::new(track_r.x + b as f32 * seg_w, nav_y - 7.0, seg_w, 20.0);
+                if let Some(clamped_seg) = intersect_rect(seg_r, interactive_bounds) {
+                    self.hit_regions.push(HitRegion {
+                        rect: clamped_seg,
+                        action: UiAction::CoverFlowSelect(target),
+                    });
+                }
+            }
+        }
+
         r.draw_mono_text(
-            &format!("{} / {} · 点击居中封面打开 · 滚轮或左右键切换", center_idx + 1, count),
-            RectF::new(stage_r.x + 40.0, meta_y + 52.0, (stage_r.w - 80.0).max(120.0), 18.0),
+            &format!("{} / {}", center_idx + 1, count),
+            RectF::new(text_x, meta_y + 72.0, text_w, 16.0),
             11.2,
-            400,
+            500,
             Theme::text_muted(),
             TextAlign::Center,
             true,
         );
 
-        let prev_btn = RectF::new(stage_r.x + 22.0, center_y - 20.0, 38.0, 38.0);
-        let next_btn = RectF::new(stage_r.right() - 60.0, center_y - 20.0, 38.0, 38.0);
+        // 5. Prev / Next Liquid Glass Controls positioned symmetrically inside `area`
+        let prev_btn = RectF::new(area.x + 24.0, center_y - 20.0, 40.0, 40.0);
+        let next_btn = RectF::new(area.right() - 64.0, center_y - 20.0, 40.0, 40.0);
         if center_idx > 0 {
             let hov = self.mouse_pos.1 >= TOP_BAR_GUARD_H
                 && prev_btn.contains(self.mouse_pos.0, self.mouse_pos.1);
             r.draw_liquid_glass_button(
                 prev_btn,
-                19.0,
+                20.0,
                 GlassBtnVariant::Regular,
                 hov,
                 self.mouse_down,
                 self.mouse_pos,
                 self.glass_off(),
             );
-            r.draw_icon(SfIcon::ChevronLeft, prev_btn.inset(10.0, 10.0), Theme::text_primary());
+            r.draw_icon(SfIcon::ChevronLeft, prev_btn.inset(11.0, 11.0), Theme::text_primary());
             self.hit_regions.push(HitRegion {
                 rect: prev_btn,
                 action: UiAction::CoverFlowSelect(center_idx - 1),
@@ -855,21 +1076,21 @@ impl AppUi {
                 && next_btn.contains(self.mouse_pos.0, self.mouse_pos.1);
             r.draw_liquid_glass_button(
                 next_btn,
-                19.0,
+                20.0,
                 GlassBtnVariant::Regular,
                 hov,
                 self.mouse_down,
                 self.mouse_pos,
                 self.glass_off(),
             );
-            r.draw_icon(SfIcon::ChevronRight, next_btn.inset(10.0, 10.0), Theme::text_primary());
+            r.draw_icon(SfIcon::ChevronRight, next_btn.inset(11.0, 11.0), Theme::text_primary());
             self.hit_regions.push(HitRegion {
                 rect: next_btn,
                 action: UiAction::CoverFlowSelect(center_idx + 1),
             });
         }
 
-        stage_r.bottom() + 24.0
+        win_rect.bottom()
     }
 
     // ========================================================================
