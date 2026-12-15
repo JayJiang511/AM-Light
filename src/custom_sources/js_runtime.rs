@@ -1,7 +1,9 @@
 //! Sandboxed QuickJS runtime for AM-Light Custom Audio Sources (`自定义音源`).
 //!
 //! Security & isolation guarantees:
-//! - Every invocation executes in a dedicated OS thread with a fresh QuickJS `Runtime` & `Context`.
+//! - All invocations execute on the single resident QuickJS worker thread (`amlight-qjs-host`),
+//!   with each cached script isolated inside its own QuickJS `Runtime` & `Context` (LRU-evicted
+//!   and immediately evicted on timeout or OOM).
 //! - Hard memory cap (`32 MiB`) via `Runtime::set_memory_limit` and stack cap (`512 KiB`).
 //! - Hard wall-clock execution timeout (`12s` default) enforced by QuickJS's interrupt handler AND
 //!   propagated into every bridged HTTP request timeout so runaway loops or stalled hosts cannot hang.
@@ -10,8 +12,7 @@
 
 use base64::Engine as _;
 use once_cell::sync::Lazy;
-use rquickjs::context::EvalOptions;
-use rquickjs::{Context, Ctx, Function, Promise, Runtime, Value};
+use rquickjs::{Ctx, Function, Promise, Value};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 use std::collections::HashMap;
@@ -30,9 +31,9 @@ pub const DEFAULT_JS_TIMEOUT: Duration = Duration::from_secs(12);
 /// Maximum HTTP response body returned to a sandboxed JS script (`4 MiB`).
 pub const MAX_JS_HTTP_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 /// Maximum HTTP requests allowed in a single JS invocation.
-const MAX_JS_HTTP_REQUESTS_PER_CALL: usize = 16;
+pub(crate) const MAX_JS_HTTP_REQUESTS_PER_CALL: usize = 16;
 
-static JS_HTTP_RUNTIME: Lazy<tokio::runtime::Runtime> = Lazy::new(|| {
+pub(crate) static JS_HTTP_RUNTIME: Lazy<tokio::runtime::Runtime> = Lazy::new(|| {
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .thread_name("amlight-qjs-http")
@@ -124,7 +125,7 @@ pub fn parse_jsdoc_header(script_code: &str) -> HashMap<String, String> {
 // Pure-Rust Crypto Helpers (Zero extra crate dependencies)
 // ============================================================================
 
-fn bytes_to_hex_lower(bytes: &[u8]) -> String {
+pub(crate) fn bytes_to_hex_lower(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len() * 2);
     for &b in bytes {
@@ -134,7 +135,7 @@ fn bytes_to_hex_lower(bytes: &[u8]) -> String {
     out
 }
 
-fn hex_to_bytes(hex: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn hex_to_bytes(hex: &str) -> Result<Vec<u8>, String> {
     let clean: String = hex.chars().filter(|c| !c.is_whitespace()).collect();
     if !clean.len().is_multiple_of(2) {
         return Err("invalid hex length".to_string());
@@ -155,7 +156,7 @@ fn hex_to_bytes(hex: &str) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-fn hmac_sha256_hex(key: &[u8], msg: &[u8]) -> String {
+pub(crate) fn hmac_sha256_hex(key: &[u8], msg: &[u8]) -> String {
     let mut k_block = [0u8; 64];
     if key.len() > 64 {
         let hashed_hex = crate::updater::sha256_hex(key);
@@ -182,7 +183,7 @@ fn hmac_sha256_hex(key: &[u8], msg: &[u8]) -> String {
     crate::updater::sha256_hex(&opad)
 }
 
-fn random_bytes_buf(len: usize) -> Vec<u8> {
+pub(crate) fn random_bytes_buf(len: usize) -> Vec<u8> {
     let capped = len.min(4096);
     let mut out = vec![0u8; capped];
     #[cfg(target_os = "windows")]
@@ -211,7 +212,7 @@ fn random_bytes_buf(len: usize) -> Vec<u8> {
 }
 
 /// Pure-Rust AES-128 ECB & CBC encryption with PKCS#7 padding (reusing `listen_together::aes128_ecb_encrypt_pkcs7`).
-fn aes128_encrypt_bytes(data: &[u8], mode: &str, key: &[u8], iv: &[u8]) -> Result<Vec<u8>, String> {
+pub(crate) fn aes128_encrypt_bytes(data: &[u8], mode: &str, key: &[u8], iv: &[u8]) -> Result<Vec<u8>, String> {
     let mut k16 = [0u8; 16];
     let kn = key.len().min(16);
     k16[..kn].copy_from_slice(&key[..kn]);
@@ -245,15 +246,81 @@ fn aes128_encrypt_bytes(data: &[u8], mode: &str, key: &[u8], iv: &[u8]) -> Resul
     }
 }
 
+/// Pure-Rust AES-128 ECB & CBC decryption with PKCS#7 unpadding (reusing `am_import::aes128_decrypt_block`).
+pub(crate) fn aes128_decrypt_bytes(
+    data: &[u8],
+    mode: &str,
+    key: &[u8],
+    iv: &[u8],
+) -> Result<Vec<u8>, String> {
+    if data.is_empty() || !data.len().is_multiple_of(16) {
+        return Err("AES 密文长度必须是 16 字节的整数倍".to_string());
+    }
+    let mut k16 = [0u8; 16];
+    let kn = key.len().min(16);
+    k16[..kn].copy_from_slice(&key[..kn]);
+    let mode_low = mode.trim().to_ascii_lowercase();
+    let mut out = Vec::with_capacity(data.len());
+    if mode_low.contains("ecb") {
+        for chunk in data.chunks_exact(16) {
+            let mut blk = [0u8; 16];
+            blk.copy_from_slice(chunk);
+            out.extend_from_slice(&crate::am_import::aes128_decrypt_block(&blk, &k16));
+        }
+    } else if mode_low.contains("cbc") {
+        let mut prev = [0u8; 16];
+        let ivn = iv.len().min(16);
+        prev[..ivn].copy_from_slice(&iv[..ivn]);
+        for chunk in data.chunks_exact(16) {
+            let mut blk = [0u8; 16];
+            blk.copy_from_slice(chunk);
+            let dec = crate::am_import::aes128_decrypt_block(&blk, &k16);
+            for i in 0..16 {
+                out.push(dec[i] ^ prev[i]);
+            }
+            prev = blk;
+        }
+    } else {
+        return Err(format!("不支持的 AES 模式: {mode}"));
+    }
+    let pad = *out.last().unwrap_or(&0) as usize;
+    if pad == 0 || pad > 16 || pad > out.len() {
+        return Err("AES PKCS#7 填充无效".to_string());
+    }
+    if !out[out.len() - pad..].iter().all(|&b| b as usize == pad) {
+        return Err("AES PKCS#7 填充字节不一致".to_string());
+    }
+    out.truncate(out.len() - pad);
+    Ok(out)
+}
+
 // ============================================================================
 // HTTP Bridge Executor (Called inside isolated JS thread)
 // ============================================================================
 
-fn execute_bridged_http(
+fn is_loopback_host(url: &url::Url) -> bool {
+    url.host_str()
+        .is_some_and(|h| h.eq_ignore_ascii_case("localhost") || h == "127.0.0.1" || h == "[::1]")
+}
+
+fn same_origin(a: &url::Url, b: &url::Url) -> bool {
+    a.scheme().eq_ignore_ascii_case(b.scheme())
+        && a.host_str()
+            .zip(b.host_str())
+            .is_some_and(|(ha, hb)| ha.eq_ignore_ascii_case(hb))
+        && a.port_or_known_default() == b.port_or_known_default()
+}
+
+/// Executes a bridged HTTP request from the resident QuickJS host.
+///
+/// When `allow_hosts` is `Some(list)`, every request (and every redirect hop) MUST match `list`
+/// via [`crate::plugins::js_host::host_matches_allowlist`]; an empty list denies all outbound HTTP.
+pub(crate) fn execute_bridged_http_with_policy(
     req_json: &str,
     deadline: Instant,
     req_counter: &std::sync::atomic::AtomicUsize,
     rt_handle: &tokio::runtime::Handle,
+    allow_hosts: Option<&[String]>,
 ) -> String {
     let fail = |msg: String| -> String {
         serde_json::to_string(&JsHttpResponsePayload {
@@ -266,16 +333,12 @@ fn execute_bridged_http(
         .unwrap_or_else(|_| r#"{"ok":false,"status_code":0,"headers":{},"body":"","error":"serialize failed"}"#.to_string())
     };
 
-    let count = req_counter.fetch_add(1, Ordering::AcqRel);
-    if count >= MAX_JS_HTTP_REQUESTS_PER_CALL {
-        return fail(format!(
-            "单次脚本调用网络请求次数超出上限 ({MAX_JS_HTTP_REQUESTS_PER_CALL})"
-        ));
-    }
-
-    let remaining = deadline.saturating_duration_since(Instant::now());
-    if remaining.is_zero() {
-        return fail("脚本执行已超时".to_string());
+    if let Some(list) = allow_hosts {
+        if list.is_empty() {
+            return fail(
+                "plugin manifest allow_hosts is empty; outbound network denied".to_string(),
+            );
+        }
     }
 
     let payload: JsHttpRequestPayload = match serde_json::from_str(req_json) {
@@ -288,7 +351,28 @@ fn execute_bridged_http(
         Err(e) => return fail(e),
     };
 
-    let method = match payload.method.trim().to_ascii_uppercase().as_str() {
+    if let Some(list) = allow_hosts {
+        if !crate::plugins::js_host::host_matches_allowlist(&parsed_url, list) {
+            return fail(format!(
+                "outbound host '{}' is not allowed by plugin manifest allow_hosts",
+                parsed_url.host_str().unwrap_or("<none>")
+            ));
+        }
+    }
+
+    let count = req_counter.fetch_add(1, Ordering::AcqRel);
+    if count >= MAX_JS_HTTP_REQUESTS_PER_CALL {
+        return fail(format!(
+            "单次脚本调用网络请求次数超出上限 ({MAX_JS_HTTP_REQUESTS_PER_CALL})"
+        ));
+    }
+
+    let initial_remaining = deadline.saturating_duration_since(Instant::now());
+    if initial_remaining.is_zero() {
+        return fail("脚本执行已超时".to_string());
+    }
+
+    let initial_method = match payload.method.trim().to_ascii_uppercase().as_str() {
         "" | "GET" => reqwest::Method::GET,
         "POST" => reqwest::Method::POST,
         "PUT" => reqwest::Method::PUT,
@@ -298,44 +382,106 @@ fn execute_bridged_http(
         other => return fail(format!("不支持的 HTTP 方法: {other}")),
     };
 
-    let req_timeout = payload
+    let per_req_cap = payload
         .timeout_ms
-        .map(|ms| Duration::from_millis(ms.clamp(200, 12_000)))
-        .unwrap_or(Duration::from_secs(10))
-        .min(remaining);
+        .map(|ms| Duration::from_millis(ms.clamp(50, 12_000)))
+        .unwrap_or(Duration::from_secs(10));
 
-    // Use `local_cdp` no-proxy pool for loopback targets (so tests and local mock servers bypass system proxies)
-    // and `browser_api` for regular internet HTTP/HTTPS endpoints!
-    let is_loopback = parsed_url
-        .host_str()
-        .is_some_and(|h| h.eq_ignore_ascii_case("localhost") || h == "127.0.0.1" || h == "[::1]");
-    let client = if is_loopback {
-        crate::http_client::local_cdp()
-    } else {
-        crate::http_client::browser_api()
-    };
+    let allow_owned: Option<Vec<String>> = allow_hosts.map(|s| s.to_vec());
+    let mut cur_headers = payload.headers;
 
     let resp_result = rt_handle.block_on(async move {
-        let mut builder = client.request(method, parsed_url).timeout(req_timeout);
-        for (k, v) in &payload.headers {
-            let key = k.trim();
-            if key.is_empty() || key.eq_ignore_ascii_case("host") {
-                continue;
+        const MAX_REDIRECTS: usize = 5;
+        let mut cur_url = parsed_url;
+        let mut cur_method = initial_method;
+        let mut cur_body = payload.body;
+        let mut hops = 0usize;
+
+        let mut resp = loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err("脚本执行已超时".to_string());
             }
-            if let (Ok(hn), Ok(hv)) = (
-                reqwest::header::HeaderName::from_bytes(key.as_bytes()),
-                reqwest::header::HeaderValue::from_str(v),
-            ) {
-                builder = builder.header(hn, hv);
+            let req_timeout = per_req_cap.min(remaining);
+
+            // Use `local_cdp` no-proxy pool for loopback targets (so tests and local mock servers
+            // bypass system proxies), `browser_no_redirect` when enforcing `allow_hosts` (so every
+            // redirect hop is validated against the allowlist), and `browser_api` otherwise.
+            let client = if is_loopback_host(&cur_url) {
+                crate::http_client::local_cdp()
+            } else if allow_owned.is_some() {
+                crate::http_client::browser_no_redirect()
+            } else {
+                crate::http_client::browser_api()
+            };
+
+            let mut builder = client.request(cur_method.clone(), cur_url.clone()).timeout(req_timeout);
+            for (k, v) in &cur_headers {
+                let key = k.trim();
+                if key.is_empty() || key.eq_ignore_ascii_case("host") {
+                    continue;
+                }
+                if let (Ok(hn), Ok(hv)) = (
+                    reqwest::header::HeaderName::from_bytes(key.as_bytes()),
+                    reqwest::header::HeaderValue::from_str(v),
+                ) {
+                    builder = builder.header(hn, hv);
+                }
             }
-        }
-        if let Some(body) = payload.body {
-            builder = builder.body(body);
-        }
-        let mut resp = builder
-            .send()
-            .await
-            .map_err(|e| format!("网络请求失败: {e}"))?;
+            if let Some(ref body) = cur_body {
+                builder = builder.body(body.clone());
+            }
+            let resp = builder
+                .send()
+                .await
+                .map_err(|e| format!("网络请求失败: {e}"))?;
+
+            if let Some(ref list) = allow_owned {
+                if !crate::plugins::js_host::host_matches_allowlist(resp.url(), list) {
+                    return Err(format!(
+                        "outbound redirect host '{}' is not allowed by plugin manifest allow_hosts",
+                        resp.url().host_str().unwrap_or("<none>")
+                    ));
+                }
+                let code = resp.status().as_u16();
+                if matches!(code, 301 | 302 | 303 | 307 | 308) {
+                    if let Some(loc_val) = resp.headers().get(reqwest::header::LOCATION) {
+                        if hops >= MAX_REDIRECTS {
+                            return Err("redirect limit exceeded".to_string());
+                        }
+                        let loc_str = loc_val
+                            .to_str()
+                            .map_err(|_| "invalid redirect Location header".to_string())?;
+                        let next_url = cur_url
+                            .join(loc_str)
+                            .map_err(|e| format!("invalid redirect URL: {e}"))?;
+                        if !crate::plugins::js_host::host_matches_allowlist(&next_url, list) {
+                            return Err(format!(
+                                "outbound redirect host '{}' is not allowed by plugin manifest allow_hosts",
+                                next_url.host_str().unwrap_or("<none>")
+                            ));
+                        }
+                        if !same_origin(&cur_url, &next_url) {
+                            cur_headers.retain(|k, _| {
+                                !k.eq_ignore_ascii_case("authorization")
+                                    && !k.eq_ignore_ascii_case("cookie")
+                            });
+                        }
+                        if code == 303
+                            || ((code == 301 || code == 302) && cur_method == reqwest::Method::POST)
+                        {
+                            cur_method = reqwest::Method::GET;
+                            cur_body = None;
+                        }
+                        cur_url = next_url;
+                        hops += 1;
+                        continue;
+                    }
+                }
+            }
+            break resp;
+        };
+
         let status_code = resp.status().as_u16();
         let mut headers_map = HashMap::new();
         for (k, v) in resp.headers() {
@@ -377,7 +523,7 @@ fn execute_bridged_http(
 // JS Sandbox Bootstrap Shims (LX Music + MusicFree + Simple AM-Light JS)
 // ============================================================================
 
-const JS_BOOTSTRAP_SHIM: &str = r#"
+pub(crate) const JS_BOOTSTRAP_SHIM: &str = r#"
 (function(global) {
   'use strict';
 
@@ -417,6 +563,12 @@ const JS_BOOTSTRAP_SHIM: &str = r#"
   };
   global.setImmediate = function(fn) {
     return global.setTimeout(fn, 0);
+  };
+  global.__amlight_reset_call = function() {
+    for (const k in __cancelledTimers) {
+      delete __cancelledTimers[k];
+    }
+    __state.lxUpdateAlerts.length = 0;
   };
 
   // Base64 helpers (atob / btoa)
@@ -865,7 +1017,7 @@ const JS_BOOTSTRAP_SHIM: &str = r#"
 // Core Isolated QuickJS Runner
 // ============================================================================
 
-fn extract_js_error(ctx: &Ctx<'_>, err: rquickjs::Error, timed_out: &AtomicBool) -> String {
+pub(crate) fn extract_js_error(ctx: &Ctx<'_>, err: rquickjs::Error, timed_out: &AtomicBool) -> String {
     if timed_out.load(Ordering::Acquire) {
         return "脚本执行超时，已安全终止".to_string();
     }
@@ -898,7 +1050,7 @@ fn extract_js_error(ctx: &Ctx<'_>, err: rquickjs::Error, timed_out: &AtomicBool)
     }
 }
 
-fn settle_js_value_to_json<'js>(
+pub(crate) fn settle_js_value_to_json<'js>(
     ctx: &Ctx<'js>,
     val: Value<'js>,
     timed_out: &AtomicBool,
@@ -935,16 +1087,17 @@ fn settle_js_value_to_json<'js>(
     }
 }
 
-fn install_rust_bridges(
+pub(crate) fn install_rust_bridges(
     ctx: &Ctx<'_>,
-    deadline: Instant,
+    guard: Arc<crate::plugins::js_host::CallGuardState>,
     rt_handle: tokio::runtime::Handle,
 ) -> Result<(), String> {
     let g = ctx.globals();
-    let req_counter = Arc::new(std::sync::atomic::AtomicUsize::new(0));
 
     let http_fn = Function::new(ctx.clone(), move |req_json: String| -> String {
-        execute_bridged_http(&req_json, deadline, &req_counter, &rt_handle)
+        let remaining = guard.remaining_or(DEFAULT_JS_TIMEOUT);
+        let deadline = Instant::now() + remaining;
+        execute_bridged_http_with_policy(&req_json, deadline, &guard.http_requests, &rt_handle, None)
     })
     .map_err(|e| format!("注册 HTTP 桥失败: {e}"))?;
     g.set("__amlight_http_request", http_fn)
@@ -1057,106 +1210,21 @@ fn install_rust_bridges(
     Ok(())
 }
 
-/// Runs a sandboxed QuickJS session in a fresh isolated OS thread, initializes the shims,
-/// evaluates `script_code`, drains any init microtasks, and then evaluates `driver_js`
-/// returning its settled JSON value.
+/// Returns the OS thread ID of the shared resident QuickJS worker thread (`amlight-qjs-host`).
+pub fn worker_thread_id() -> u64 {
+    crate::plugins::js_host::global_resident_worker_thread_id()
+}
+
+/// Runs a sandboxed QuickJS session on the single resident `"amlight-qjs-host"` worker thread,
+/// reusing a SHA-256-cached isolated `(Runtime, Context)` slot (evicted on timeout/OOM or LRU cap),
+/// and evaluates `driver_js` returning its settled JSON value.
 fn run_isolated_js(
     script_code: &str,
     driver_js: &str,
     timeout: Duration,
 ) -> Result<JsonValue, String> {
-    let script_owned = script_code.to_string();
-    let driver_owned = driver_js.to_string();
     let header_meta = parse_jsdoc_header(script_code);
-
-    let handle = std::thread::Builder::new()
-        .name("amlight-qjs-sandbox".to_string())
-        .stack_size(2 * 1024 * 1024)
-        .spawn(move || -> Result<JsonValue, String> {
-            let rt_handle = JS_HTTP_RUNTIME.handle().clone();
-
-            let deadline = Instant::now() + timeout;
-            let timed_out = Arc::new(AtomicBool::new(false));
-            let timed_out_flag = Arc::clone(&timed_out);
-
-            let rt = Runtime::new().map_err(|e| format!("创建 QuickJS 引擎失败: {e}"))?;
-            rt.set_memory_limit(JS_MEMORY_LIMIT_BYTES);
-            rt.set_max_stack_size(JS_MAX_STACK_BYTES);
-            rt.set_interrupt_handler(Some(Box::new(move || {
-                if Instant::now() >= deadline {
-                    timed_out_flag.store(true, Ordering::Release);
-                    true
-                } else {
-                    false
-                }
-            })));
-
-            let ctx = Context::full(&rt).map_err(|e| format!("创建 QuickJS 上下文失败: {e}"))?;
-            let result = ctx.with(|ctx| -> Result<JsonValue, String> {
-                install_rust_bridges(&ctx, deadline, rt_handle)?;
-
-                // 1. Evaluate sandbox shims
-                let mut shim_opts = EvalOptions::default();
-                shim_opts.global = true;
-                shim_opts.strict = false;
-                shim_opts.filename = Some("amlight_shim.js".to_string());
-                ctx.eval_with_options::<(), _>(JS_BOOTSTRAP_SHIM, shim_opts)
-                    .map_err(|e| extract_js_error(&ctx, e, &timed_out))?;
-
-                // 2. Populate lx.currentScriptInfo from JSDoc header
-                let info_json = serde_json::json!({
-                    "name": header_meta.get("name").cloned().unwrap_or_default(),
-                    "description": header_meta.get("description").cloned().unwrap_or_default(),
-                    "version": header_meta.get("version").cloned().unwrap_or_default(),
-                    "author": header_meta.get("author").cloned().unwrap_or_default(),
-                    "homepage": header_meta.get("homepage").cloned().unwrap_or_default(),
-                });
-                let set_info_script = format!(
-                    "Object.assign(globalThis.lx.currentScriptInfo, {}); globalThis.__amlight_state.headerMeta = {};",
-                    info_json, info_json
-                );
-                ctx.eval::<(), _>(set_info_script)
-                    .map_err(|e| extract_js_error(&ctx, e, &timed_out))?;
-
-                // 3. Evaluate user custom source script (non-strict for broad community script compatibility)
-                let mut user_opts = EvalOptions::default();
-                user_opts.global = true;
-                user_opts.strict = false;
-                user_opts.filename = Some("custom_source.js".to_string());
-                ctx.eval_with_options::<Value<'_>, _>(script_owned, user_opts)
-                    .map_err(|e| extract_js_error(&ctx, e, &timed_out))?;
-
-                if let Err(job_err) = ctx.drain_jobs() {
-                    if timed_out.load(Ordering::Acquire) {
-                        return Err("脚本初始化超时，已安全终止".to_string());
-                    }
-                    if let Ok(v) = job_err.into_value(&ctx) {
-                        let _ = ctx.throw(v);
-                        return Err(extract_js_error(&ctx, rquickjs::Error::Exception, &timed_out));
-                    }
-                    return Err("脚本初始化异步任务失败".to_string());
-                }
-
-                // 4. Run driver snippet & settle result (supports both sync return and Promise)
-                let mut drv_opts = EvalOptions::default();
-                drv_opts.global = true;
-                drv_opts.strict = false;
-                drv_opts.filename = Some("amlight_driver.js".to_string());
-                let val = ctx
-                    .eval_with_options::<Value<'_>, _>(driver_owned, drv_opts)
-                    .map_err(|e| extract_js_error(&ctx, e, &timed_out))?;
-                settle_js_value_to_json(&ctx, val, &timed_out)
-            });
-
-            // Remove interrupt handler before dropping runtime
-            rt.set_interrupt_handler(None);
-            result
-        })
-        .map_err(|e| format!("启动 QuickJS 沙箱线程失败: {e}"))?;
-
-    handle
-        .join()
-        .map_err(|_| "QuickJS 沙箱线程异常退出".to_string())?
+    crate::plugins::js_host::run_custom_source_js(script_code, &header_meta, driver_js, timeout)
 }
 
 // ============================================================================

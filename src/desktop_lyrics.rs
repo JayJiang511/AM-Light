@@ -266,6 +266,7 @@ pub struct DesktopLyricLine {
     pub end_sec: f64,
     pub text: String,
     pub translation: Option<String>,
+    pub romaji: Option<String>,
     /// Empty for line-synced lyrics (whole line highlights at once).
     pub words: Vec<DesktopLyricWord>,
     /// Optional attached background vocal (`x-bg`) text.
@@ -393,6 +394,11 @@ impl DesktopLyricsTrack {
                         .as_ref()
                         .map(|t| t.trim().to_string())
                         .filter(|t| !t.is_empty()),
+                    romaji: l
+                        .romaji
+                        .as_ref()
+                        .map(|t| t.trim().to_string())
+                        .filter(|t| !t.is_empty()),
                     words,
                     bg_text,
                     bg_words,
@@ -440,6 +446,7 @@ pub struct DisplayFrame<'a> {
     pub primary: &'a str,
     pub primary_is_duet_secondary: bool,
     pub primary_is_rtl: bool,
+    pub romaji: Option<&'a str>,
     pub secondary: Option<&'a str>,
     pub secondary_is_translation: bool,
     pub secondary_kind: SecondaryKind,
@@ -529,6 +536,7 @@ pub fn resolve_frame_ex<'a>(
         primary: title_artist,
         primary_is_duet_secondary: false,
         primary_is_rtl: false,
+        romaji: None,
         secondary: None,
         secondary_is_translation: false,
         secondary_kind: SecondaryKind::NextLine,
@@ -583,6 +591,7 @@ pub fn resolve_frame_ex<'a>(
                 primary: top.text.as_str(),
                 primary_is_duet_secondary: top.is_duet_secondary,
                 primary_is_rtl: top.is_rtl,
+                romaji: top.romaji.as_deref(),
                 secondary: Some(bot.text.as_str()),
                 secondary_is_translation: false,
                 secondary_kind: SecondaryKind::DuetVocal,
@@ -608,6 +617,7 @@ pub fn resolve_frame_ex<'a>(
             primary: line.text.as_str(),
             primary_is_duet_secondary: line.is_duet_secondary,
             primary_is_rtl: line.is_rtl,
+            romaji: None,
             secondary: None,
             secondary_is_translation: false,
             secondary_kind: SecondaryKind::NextLine,
@@ -646,6 +656,7 @@ pub fn resolve_frame_ex<'a>(
             primary: line.text.as_str(),
             primary_is_duet_secondary: line.is_duet_secondary,
             primary_is_rtl: line.is_rtl,
+            romaji: line.romaji.as_deref(),
             secondary: bg_txt,
             secondary_is_translation: false,
             secondary_kind: SecondaryKind::BackgroundVocal,
@@ -676,6 +687,7 @@ pub fn resolve_frame_ex<'a>(
         primary: line.text.as_str(),
         primary_is_duet_secondary: line.is_duet_secondary,
         primary_is_rtl: line.is_rtl,
+        romaji: line.romaji.as_deref(),
         secondary,
         secondary_is_translation,
         secondary_kind,
@@ -1062,6 +1074,11 @@ fn secondary_font_size(font_size: f32) -> f32 {
 }
 
 #[inline]
+fn romaji_font_size(font_size: f32) -> f32 {
+    (secondary_font_size(font_size) * 0.80).max(11.0)
+}
+
+#[inline]
 fn primary_line_h(font_size: f32) -> f32 {
     font_size * 1.45
 }
@@ -1273,6 +1290,7 @@ struct CachedFormats {
     font_weight: u16,
     primary: IDWriteTextFormat,
     secondary: IDWriteTextFormat,
+    romaji: IDWriteTextFormat,
     duet_secondary: IDWriteTextFormat,
     control: IDWriteTextFormat,
 }
@@ -1285,6 +1303,7 @@ pub struct OverlayRenderer {
     formats: Option<CachedFormats>,
     primary_layout: Option<CachedLayout>,
     secondary_layout: Option<CachedLayout>,
+    romaji_layout: Option<CachedLayout>,
     end_draw_errors: u64,
 }
 
@@ -1488,6 +1507,7 @@ struct RenderSlice {
 enum LayoutSlot {
     Primary,
     Secondary,
+    Romaji,
     DuetSecondary,
 }
 
@@ -1535,6 +1555,7 @@ impl OverlayRenderer {
                 formats: None,
                 primary_layout: None,
                 secondary_layout: None,
+                romaji_layout: None,
                 end_draw_errors: 0,
             })
         }
@@ -1625,6 +1646,7 @@ impl OverlayRenderer {
         let duet_sec_size = (font_size * 0.78).max(secondary_font_size(font_size));
         let primary = self.make_format(font_size, weight as i32)?;
         let secondary = self.make_format(secondary_font_size(font_size), sec_weight)?;
+        let romaji = self.make_format(romaji_font_size(font_size), sec_weight)?;
         let duet_secondary = self.make_format(duet_sec_size, weight as i32)?;
         let control = self.make_format(13.0, 700)?;
         self.formats = Some(CachedFormats {
@@ -1632,11 +1654,13 @@ impl OverlayRenderer {
             font_weight: weight,
             primary,
             secondary,
+            romaji,
             duet_secondary,
             control,
         });
         self.primary_layout = None;
         self.secondary_layout = None;
+        self.romaji_layout = None;
         Ok(())
     }
 
@@ -1704,6 +1728,11 @@ impl OverlayRenderer {
                     f.font_weight,
                     f.secondary.clone(),
                 ),
+                LayoutSlot::Romaji => (
+                    romaji_font_size(f.font_size),
+                    f.font_weight,
+                    f.romaji.clone(),
+                ),
                 LayoutSlot::DuetSecondary => (
                     (f.font_size * 0.78).max(secondary_font_size(f.font_size)),
                     f.font_weight,
@@ -1711,12 +1740,11 @@ impl OverlayRenderer {
                 ),
             }
         };
-        let is_secondary = !matches!(slot_kind, LayoutSlot::Primary);
         let w_sig = words_signature(words);
-        let slot = if is_secondary {
-            &self.secondary_layout
-        } else {
-            &self.primary_layout
+        let slot = match slot_kind {
+            LayoutSlot::Primary => &self.primary_layout,
+            LayoutSlot::Romaji => &self.romaji_layout,
+            LayoutSlot::Secondary | LayoutSlot::DuetSecondary => &self.secondary_layout,
         };
         if let Some(c) = slot {
             if c.text == text
@@ -1745,10 +1773,10 @@ impl OverlayRenderer {
             word_spans: word_spans.clone(),
             words_sig: w_sig,
         };
-        if is_secondary {
-            self.secondary_layout = Some(entry);
-        } else {
-            self.primary_layout = Some(entry);
+        match slot_kind {
+            LayoutSlot::Primary => self.primary_layout = Some(entry),
+            LayoutSlot::Romaji => self.romaji_layout = Some(entry),
+            LayoutSlot::Secondary | LayoutSlot::DuetSecondary => self.secondary_layout = Some(entry),
         }
         Ok((layout, word_spans))
     }
@@ -1766,9 +1794,29 @@ impl OverlayRenderer {
         let h_dip = h as f32 / scale;
         let text_w = (w_dip - PAD_X * 2.0).max(40.0);
         let line1_h = primary_line_h(font_size);
-        let line2_h = secondary_font_size(font_size) * 1.5;
+        let mut line2_h = secondary_font_size(font_size) * 1.5;
         let line1_y = CONTROL_STRIP_H;
-        let line2_y = line1_y + line1_h + 2.0;
+        let romaji_text = if inp.style.single_line {
+            None
+        } else {
+            inp.frame.romaji.map(str::trim).filter(|s| !s.is_empty())
+        };
+        let has_secondary_text = !inp.style.single_line
+            && inp.frame.secondary.is_some_and(|s| !s.trim().is_empty());
+        let rom_h = romaji_font_size(font_size) * 1.28;
+        let (rom_y, line2_y) = if romaji_text.is_some() {
+            if has_secondary_text {
+                let ry = line1_y + line1_h - 6.0;
+                let ly2 = ry + rom_h - 1.0;
+                let avail = (h_dip - ly2 - 2.0).max(rom_h);
+                line2_h = line2_h.min(avail);
+                (ry, ly2)
+            } else {
+                (line1_y + line1_h + 2.0, line1_y + line1_h + 2.0)
+            }
+        } else {
+            (0.0, line1_y + line1_h + 2.0)
+        };
 
         let duet_split = inp.style.multi_vocal_enabled
             && inp.track.is_some_and(|tr| tr.has_duet);
@@ -1821,6 +1869,20 @@ impl OverlayRenderer {
             LayoutSlot::DuetSecondary
         } else {
             LayoutSlot::Secondary
+        };
+        let romaji_layout = match romaji_text {
+            Some(rt_str) => Some(
+                self.cached_layout(
+                    LayoutSlot::Romaji,
+                    rt_str,
+                    text_w,
+                    rom_h,
+                    primary_align,
+                    &[],
+                )?
+                .0,
+            ),
+            None => None,
         };
         let secondary = if inp.style.single_line {
             None
@@ -1922,6 +1984,32 @@ impl OverlayRenderer {
                     cjk_glow_factor: cjk_primary,
                 },
             );
+
+            if let Some(ref rom_lay) = romaji_layout {
+                let origin_rom = v2(PAD_X, rom_y);
+                Self::draw_legible_text(
+                    rt,
+                    brush,
+                    rom_lay,
+                    origin_rom,
+                    1.0,
+                    opacity,
+                    inp.style.outline_enabled,
+                    None,
+                );
+                brush.SetColor(&color(
+                    unsung_rgb[0],
+                    unsung_rgb[1],
+                    unsung_rgb[2],
+                    0.74 * opacity,
+                ));
+                rt.DrawTextLayout(
+                    origin_rom,
+                    rom_lay,
+                    brush,
+                    D2D1_DRAW_TEXT_OPTIONS_NONE,
+                );
+            }
 
             if let Some((sec_layout, sec_spans)) = secondary.as_ref() {
                 let origin2 = v2(PAD_X, line2_y);
@@ -3323,6 +3411,10 @@ impl OverlayState {
         fnv_mix(&mut h, frame.primary.as_bytes());
         fnv_mix(&mut h, &[0xfe]);
         fnv_mix(&mut h, frame.secondary.unwrap_or("").as_bytes());
+        if let Some(rom) = frame.romaji {
+            fnv_mix(&mut h, &[0xfd]);
+            fnv_mix(&mut h, rom.as_bytes());
+        }
         let mix_sweep = |h: &mut u64, sw: Sweep| {
             let (tag, w, f): (u8, u64, u32) = match sw {
                 Sweep::None => (0, 0, 0),

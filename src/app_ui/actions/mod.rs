@@ -847,7 +847,10 @@ impl AppUi {
             | UiAction::PluginDeleteSecret { .. }
             | UiAction::PluginPickFolderField { .. }
             | UiAction::PluginClearFolderField { .. }
-            | UiAction::PluginInvokeSchemaAction { .. }) => {
+            | UiAction::PluginInvokeSchemaAction { .. }
+            | UiAction::PluginInvokeMenuAction { .. }
+            | UiAction::PluginSchemaAction { .. }
+            | UiAction::SelectPluginBackend(_)) => {
                 self.execute_plugin_action(act);
             }
             UiAction::CustomSourceImportUrl => {
@@ -3771,6 +3774,18 @@ impl AppUi {
             UiAction::OpenTrackContextMenu { track, anchor } => {
                 self.show_more_popover = false;
                 self.show_queue_popover = false;
+                if crate::plugins::bridge::has_extension_hooks() && self.is_plugins_live_io_allowed() {
+                    crate::plugins::bridge::refresh_menu_items_with_context_async(
+                        crate::plugins::js_host::PluginMenuTarget::Track,
+                        serde_json::json!({
+                            "id": track.id,
+                            "title": track.name,
+                            "artist": track.artist_name,
+                            "album": track.album_name,
+                        }),
+                        self.wake_hwnd,
+                    );
+                }
                 self.context_menu = Some(ContextMenuState {
                     anchor,
                     target: ContextMenuTarget::Track(track),

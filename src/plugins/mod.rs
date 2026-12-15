@@ -5,7 +5,10 @@
 //! directory scanning with symlink/junction containment, and the `PluginRegistry`.
 
 pub mod crash_guard;
+pub mod bridge;
 pub mod discovery;
+pub mod js_host;
+pub mod rpc_adapter;
 pub mod secret_store;
 
 pub use crash_guard::{

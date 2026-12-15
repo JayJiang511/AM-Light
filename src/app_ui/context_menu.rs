@@ -1767,6 +1767,77 @@ impl AppUi {
             }
         }
 
+        if crate::plugins::bridge::has_extension_hooks() {
+            let plugin_ctx = match &cm.target {
+                ContextMenuTarget::Track(tr) => Some((
+                    crate::plugins::js_host::PluginMenuTarget::Track,
+                    serde_json::json!({
+                        "id": tr.id,
+                        "title": tr.name,
+                        "artist": tr.artist_name,
+                        "album": tr.album_name,
+                        "duration_ms": (tr.duration_sec.max(0.0) * 1000.0).round() as u64,
+                    }),
+                )),
+                ContextMenuTarget::PlaylistCard { card, .. } => Some((
+                    crate::plugins::js_host::PluginMenuTarget::Playlist,
+                    serde_json::json!({
+                        "id": card.id,
+                        "kind": card.kind,
+                        "title": card.title,
+                    }),
+                )),
+                ContextMenuTarget::Container {
+                    kind, id, title, ..
+                } => {
+                    let target = if kind.contains("album") {
+                        crate::plugins::js_host::PluginMenuTarget::Album
+                    } else {
+                        crate::plugins::js_host::PluginMenuTarget::Playlist
+                    };
+                    Some((
+                        target,
+                        serde_json::json!({
+                            "id": id,
+                            "kind": kind,
+                            "title": title,
+                        }),
+                    ))
+                }
+                ContextMenuTarget::NowPlaying => Some((
+                    crate::plugins::js_host::PluginMenuTarget::NowPlaying,
+                    serde_json::json!({
+                        "id": self.smtc.adam_id,
+                        "title": self.smtc.title,
+                        "artist": self.smtc.artist,
+                        "album": self.smtc.album,
+                        "is_playing": self.smtc.status == "Playing",
+                    }),
+                )),
+                ContextMenuTarget::MinimalNowPlaying => None,
+            };
+            if let Some((target, payload)) = plugin_ctx {
+                let plugin_items = crate::plugins::bridge::cached_menu_items(target);
+                if !plugin_items.is_empty() {
+                    items.push(CtxMenuItem::Divider);
+                    let payload_json = payload.to_string();
+                    for pi in plugin_items {
+                        items.push(CtxMenuItem::Action {
+                            label: pi.label,
+                            action: UiAction::PluginInvokeMenuAction {
+                                plugin_id: pi.plugin_id,
+                                action_id: pi.id,
+                                target,
+                                payload_json: payload_json.clone(),
+                            },
+                            accent: false,
+                            toggle_state: None,
+                        });
+                    }
+                }
+            }
+        }
+
         let pls_shown: Vec<MediaCardItem> =
             if cm.show_playlist_submenu && playlist_track_opt.is_some() {
                 Self::filter_writable_context_playlists(
@@ -2290,6 +2361,68 @@ impl AppUi {
             self.closing_context_menu = Some(cm);
         } else {
             self.context_menu = Some(cm);
+        }
+    }
+
+    /// Renders optional subtle `StatusPill` chips registered by enabled `ExtensionHooks` plugins.
+    /// Zero work when no plugin exposes a status pill.
+    pub(in crate::app_ui) fn draw_plugin_status_pills(
+        &mut self,
+        r: &mut D2DRenderer,
+        area: RectF,
+    ) {
+        if !crate::plugins::bridge::has_status_pills() {
+            return;
+        }
+        let pills = crate::plugins::bridge::cached_status_pills();
+        if pills.is_empty() {
+            return;
+        }
+        let pill_h = 24.0f32;
+        let gap = 6.0f32;
+        let y = area.bottom() - Theme::MINI_PLAYER_BOTTOM_MARGIN - pill_h - 4.0;
+        let min_x = area.x + 16.0;
+        let mut right_x = area.right() - 18.0;
+        let (mx, my) = self.mouse_pos;
+        for pill in pills.into_iter().take(3) {
+            let tw = r.measure_single_line_text_width(&pill.label, 11.2, 500).ceil();
+            let pw = (tw + 20.0).clamp(48.0, 160.0);
+            let px = right_x - pw;
+            if px < min_x {
+                break;
+            }
+            let rect = RectF::new(px, y, pw, pill_h);
+            let hov = rect.contains(mx, my);
+            r.fill_rounded_rect(
+                rect,
+                pill_h * 0.5,
+                if hov {
+                    Theme::control_fill_hover()
+                } else {
+                    Theme::glass_regular_fill()
+                },
+            );
+            r.stroke_rounded_rect(rect.inset(0.5, 0.5), (pill_h - 1.0) * 0.5, Theme::glass_rim_light(), 1.0);
+            r.draw_text(
+                &pill.label,
+                rect.inset(8.0, 0.0),
+                11.2,
+                500,
+                Theme::text_secondary(),
+                TextAlign::Center,
+                true,
+                false,
+            );
+            self.hit_regions.push(HitRegion {
+                rect,
+                action: UiAction::PluginInvokeMenuAction {
+                    plugin_id: pill.plugin_id,
+                    action_id: pill.id,
+                    target: crate::plugins::js_host::PluginMenuTarget::StatusPill,
+                    payload_json: "{}".to_string(),
+                },
+            });
+            right_x = px - gap;
         }
     }
 }

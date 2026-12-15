@@ -889,10 +889,48 @@ impl AppUi {
         .0
     }
 
+    /// Switches the active browse (and idle playing) backend to a dynamically registered
+    /// third-party `MusicSource` plugin [`backends::BackendId`].
+    pub fn switch_plugin_backend(&mut self, id: backends::BackendId) {
+        let Some(handle) = backends::backend_by_id(id) else {
+            self.set_banner("该插件音源当前未启用或已卸载".to_string(), true);
+            return;
+        };
+        if get_active_playback_backend_id() == id {
+            return;
+        }
+        let display_name = handle.display_name().to_string();
+        if self.settings.playback_backend != PlaybackBackend::CustomSource {
+            self.switch_playback_backend(PlaybackBackend::CustomSource);
+        } else {
+            self.clear_page_mem_cache();
+            self.home_sections.clear();
+            self.home_shelves.clear();
+            self.home_shelves_rev = self.home_shelves_rev.wrapping_add(1);
+            self.search_songs.clear();
+            self.search_artists.clear();
+            self.search_albums.clear();
+            self.search_playlists.clear();
+            self.search_results_rev = self.search_results_rev.wrapping_add(1);
+            self.search_completed_query.clear();
+            self.last_dispatched_query.clear();
+        }
+        set_active_playback_backend_id(id);
+        if !self.has_active_playback() && !self.playback_loading {
+            set_active_playing_backend_id(id);
+        }
+        self.plugins_ui.bump_rev();
+        if self.wake_hwnd != 0 {
+            self.fetch_home_charts();
+        }
+        self.set_banner(format!("已切换播放后端：{display_name}"), false);
+    }
+
     pub fn switch_playback_backend(&mut self, next: PlaybackBackend) {
         let prev = self.settings.playback_backend;
         let prev_playing = self.effective_playing_backend();
         if prev == next
+            && !get_active_playback_backend_id().is_plugin()
             && !(next == PlaybackBackend::ExternalSmtc
                 && prev_playing != PlaybackBackend::ExternalSmtc)
         {
@@ -2090,7 +2128,32 @@ impl AppUi {
                 });
                 return;
             }
-            PlaybackBackend::CustomSource => return,
+            PlaybackBackend::CustomSource => {
+                let active_bid = get_active_playback_backend_id();
+                if active_bid.is_plugin() && hwnd != 0 {
+                    if let Some(adapter) = backends::backend_by_id(active_bid) {
+                        let ctx = backends::BackendFetchContext::default();
+                        let g_home = InFlightGuard::acquire(&self.home_in_flight, hwnd);
+                        self.rt.spawn(async move {
+                            let _gh = g_home;
+                            match adapter.fetch_home(ctx).await {
+                                Ok(data) => {
+                                    let _ = tx
+                                        .send(AsyncMsg::BackendHomeSectionsLoaded { backend, data });
+                                    Self::post_ui_wake(hwnd);
+                                }
+                                Err(e) => {
+                                    let _ = tx.send(AsyncMsg::BannerError(format!(
+                                        "获取插件主页失败: {e}"
+                                    )));
+                                    Self::post_ui_wake(hwnd);
+                                }
+                            }
+                        });
+                    }
+                }
+                return;
+            }
             _ => {}
         }
 
@@ -2717,7 +2780,15 @@ impl AppUi {
                     PlaybackBackend::CustomSource => backends::BackendFetchContext::default(),
                     _ => unreachable!(),
                 };
-                let adapter = backends::backend_for(backend);
+                let active_bid = get_active_playback_backend_id();
+                let adapter = if backend == PlaybackBackend::CustomSource && active_bid.is_plugin()
+                {
+                    backends::backend_by_id(active_bid).unwrap_or_else(|| {
+                        backends::BackendHandle::Static(backends::backend_for(backend))
+                    })
+                } else {
+                    backends::BackendHandle::Static(backends::backend_for(backend))
+                };
                 let handle = self.rt.spawn(async move {
                     match adapter.search_catalog(q.clone(), ctx).await {
                         Ok(sr) => {

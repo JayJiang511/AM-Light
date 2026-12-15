@@ -17,34 +17,53 @@ const QQ_REFERER: &str = "https://y.qq.com/";
 const NE_REFERER: &str = "https://music.163.com/";
 const BILI_REFERER: &str = "https://www.bilibili.com";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum CommentPlatform {
     Ncm,
     Qm,
     Kg,
     Bili,
+    Plugin { id: String, label: String },
 }
 
 impl CommentPlatform {
     pub const ALL: [CommentPlatform; 4] = [Self::Ncm, Self::Qm, Self::Kg, Self::Bili];
 
-    pub fn short_label(self) -> &'static str {
+    pub fn short_label(&self) -> &str {
         match self {
             Self::Ncm => "NCM",
             Self::Qm => "QM",
             Self::Kg => "KG",
             Self::Bili => "BILI",
+            Self::Plugin { id, label } => {
+                let t = label.trim();
+                if t.is_empty() { id.as_str() } else { t }
+            }
         }
     }
 
-    pub fn display_name(self) -> &'static str {
+    pub fn display_name(&self) -> &str {
         match self {
             Self::Ncm => "网易云音乐",
             Self::Qm => "QQ 音乐",
             Self::Kg => "酷狗音乐",
             Self::Bili => "哔哩哔哩",
+            Self::Plugin { id, label } => {
+                let t = label.trim();
+                if t.is_empty() { id.as_str() } else { t }
+            }
         }
     }
+}
+
+/// Returns the built-in comment platforms followed by every currently enabled `CommentSource` plugin.
+pub fn available_platforms() -> Vec<CommentPlatform> {
+    let mut out = Vec::with_capacity(CommentPlatform::ALL.len());
+    out.extend(CommentPlatform::ALL);
+    for (id, label) in crate::plugins::bridge::comment_sources_snapshot() {
+        out.push(CommentPlatform::Plugin { id, label });
+    }
+    out
 }
 
 /// Picks the comment source matching the active playback backend (NetEase, QQ Music, and Bilibili
@@ -638,26 +657,28 @@ pub fn bili_comments_legacy_url(oid: &str, tab: CommentSortTab, page: u32, page_
     )
 }
 
-fn comments_url(platform: CommentPlatform, id: &str, tab: CommentSortTab, page: u32, ps: u32) -> String {
+fn comments_url(platform: &CommentPlatform, id: &str, tab: CommentSortTab, page: u32, ps: u32) -> String {
     match platform {
         CommentPlatform::Ncm => ncm_comments_url(id, tab, page, ps),
         CommentPlatform::Qm => qm_comments_url(id, tab, page, ps),
         CommentPlatform::Kg => kg_comments_url(id, tab, page, ps),
         CommentPlatform::Bili => bili_comments_legacy_url(id, tab, page, ps),
+        CommentPlatform::Plugin { .. } => String::new(),
     }
 }
 
-fn referer_for(platform: CommentPlatform) -> Option<&'static str> {
+fn referer_for(platform: &CommentPlatform) -> Option<&'static str> {
     match platform {
         CommentPlatform::Ncm => Some(NE_REFERER),
         CommentPlatform::Qm => Some(QQ_REFERER),
         CommentPlatform::Kg => None,
         CommentPlatform::Bili => Some(BILI_REFERER),
+        CommentPlatform::Plugin { .. } => None,
     }
 }
 
 fn parse_page(
-    platform: CommentPlatform,
+    platform: &CommentPlatform,
     json: &Value,
     tab: CommentSortTab,
 ) -> Result<(Vec<SongCommentItem>, u64), String> {
@@ -666,6 +687,7 @@ fn parse_page(
         CommentPlatform::Qm => parse_qm_comments(json),
         CommentPlatform::Kg => parse_kg_comments(json),
         CommentPlatform::Bili => parse_bili_comments_page(json),
+        CommentPlatform::Plugin { .. } => Err("插件评论平台由插件桥接直接处理".to_string()),
     }
 }
 
@@ -708,7 +730,7 @@ async fn qq_musicu(body: Value) -> Result<Value, String> {
 const NO_MATCH_ERR: &str = "未在该平台找到匹配的歌曲";
 
 async fn resolve_song_id(
-    platform: CommentPlatform,
+    platform: &CommentPlatform,
     query: &CommentTrackQuery,
     ncm_cookie: Option<&str>,
     bili_cookie: Option<&str>,
@@ -806,6 +828,7 @@ async fn resolve_song_id(
                 .map(|c| c.id.clone())
                 .ok_or_else(|| NO_MATCH_ERR.to_string())
         }
+        CommentPlatform::Plugin { .. } => Ok(String::new()),
     }
 }
 
@@ -848,14 +871,14 @@ async fn fetch_bili_tab_page(
 }
 
 async fn fetch_tab_page(
-    platform: CommentPlatform,
+    platform: &CommentPlatform,
     song_id: &str,
     tab: CommentSortTab,
     page: u32,
     page_size: u32,
     bili_cookie: Option<&str>,
 ) -> Result<(Vec<SongCommentItem>, u64), String> {
-    if platform == CommentPlatform::Bili {
+    if matches!(platform, CommentPlatform::Bili) {
         return fetch_bili_tab_page(song_id, tab, page, page_size, bili_cookie).await;
     }
     let url = comments_url(platform, song_id, tab, page, page_size);
@@ -879,8 +902,23 @@ pub struct CommentsFetchRequest {
 
 pub async fn fetch_comments_page(req: CommentsFetchRequest) -> CommentsPageResult {
     let page = req.page.max(1);
+    if let CommentPlatform::Plugin { ref id, ref label } = req.platform {
+        let pq = crate::plugins::js_host::PluginCommentQuery {
+            title: req.query.title.clone(),
+            artist: req.query.artist.clone(),
+            album: String::new(),
+            track_id: req.resolved_song_id.clone().unwrap_or_default(),
+            sort: match req.tab {
+                CommentSortTab::Hot => "hot".to_string(),
+                CommentSortTab::Latest => "latest".to_string(),
+            },
+            page,
+            page_size: COMMENTS_PAGE_SIZE,
+        };
+        return crate::plugins::bridge::fetch_plugin_comments(id, label, req.tab, &pq).await;
+    }
     let mut out = CommentsPageResult {
-        platform: req.platform,
+        platform: req.platform.clone(),
         tab: req.tab,
         resolved_song_id: req.resolved_song_id.clone().unwrap_or_default(),
         hot_total: None,
@@ -894,7 +932,7 @@ pub async fn fetch_comments_page(req: CommentsFetchRequest) -> CommentsPageResul
     let song_id = match req.resolved_song_id.clone() {
         Some(id) if !id.is_empty() => id,
         _ => match resolve_song_id(
-            req.platform,
+            &req.platform,
             &req.query,
             req.ncm_cookie.as_deref(),
             req.bili_cookie.as_deref(),
@@ -911,11 +949,11 @@ pub async fn fetch_comments_page(req: CommentsFetchRequest) -> CommentsPageResul
     out.resolved_song_id = song_id.clone();
 
     let bili_ck = req.bili_cookie.as_deref();
-    let main = fetch_tab_page(req.platform, &song_id, req.tab, page, COMMENTS_PAGE_SIZE, bili_ck);
+    let main = fetch_tab_page(&req.platform, &song_id, req.tab, page, COMMENTS_PAGE_SIZE, bili_ck);
     let other_tab = req.tab.other();
     let other = async {
         if req.want_other_total {
-            fetch_tab_page(req.platform, &song_id, other_tab, 1, 1, bili_ck)
+            fetch_tab_page(&req.platform, &song_id, other_tab, 1, 1, bili_ck)
                 .await
                 .ok()
                 .map(|(_, total)| total)

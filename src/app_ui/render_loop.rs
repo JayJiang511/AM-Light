@@ -2268,6 +2268,7 @@ impl AppUi {
         if self.show_queue_popover || self.queue_popover_open_spring.value > 0.012 {
             self.draw_queue_popover(r, content_area);
         }
+        self.draw_plugin_status_pills(r, content_area);
         if self.show_more_popover || self.more_popover_open_spring.value > 0.012 {
             self.draw_more_popover(r, content_area);
         }

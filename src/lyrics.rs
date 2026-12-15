@@ -500,6 +500,8 @@ pub struct LyricLine {
     #[serde(default)]
     pub bg_char_units: Vec<LyricCharUnit>,
     pub translation: Option<String>,
+    #[serde(default)]
+    pub romaji: Option<String>,
     pub is_duet_secondary: bool,
     pub is_rtl: bool,
 }
@@ -658,6 +660,10 @@ impl ParsedLyrics {
             }
             if let Some(ref tr) = line.translation {
                 mix_bytes(&mut h, tr.as_bytes());
+            }
+            if let Some(ref rom) = line.romaji {
+                mix_bytes(&mut h, b"rom:");
+                mix_bytes(&mut h, rom.as_bytes());
             }
             mix_u64(&mut h, line.syllables.len() as u64);
             if let Some(first_s) = line.syllables.first() {
@@ -1788,7 +1794,7 @@ fn unescape_xml_entities(input: &str) -> String {
         .replace("&gt;", ">")
 }
 
-fn contains_rtl_chars(s: &str) -> bool {
+pub(crate) fn contains_rtl_chars(s: &str) -> bool {
     s.chars()
         .any(|c| matches!(c as u32, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF))
 }
@@ -3028,6 +3034,7 @@ pub fn parse_ttml_lyrics(ttml: &str, source_label: &str) -> Option<ParsedLyrics>
             bg_word_cjk_units,
             bg_char_units,
             translation,
+            romaji: None,
             is_duet_secondary,
             is_rtl,
         });
@@ -3478,6 +3485,7 @@ pub fn parse_yrc_lyrics(yrc: &str, tlyric: Option<&str>) -> Option<ParsedLyrics>
             bg_word_cjk_units: Vec::new(),
             bg_char_units: Vec::new(),
             translation,
+            romaji: None,
             is_duet_secondary: false,
             is_rtl,
         });
@@ -3791,6 +3799,7 @@ pub fn parse_lrc_lyrics(lrc: &str, tlyric: Option<&str>, source_label: &str) -> 
             bg_word_cjk_units: Vec::new(),
             bg_char_units: Vec::new(),
             translation: tr.clone(),
+            romaji: None,
             is_duet_secondary: false,
             is_rtl,
         });
@@ -4109,6 +4118,7 @@ pub fn parse_unsynced_plain_lyrics(
             bg_word_cjk_units: Vec::new(),
             bg_char_units: Vec::new(),
             translation: None,
+            romaji: None,
             is_duet_secondary: false,
             is_rtl,
         });
@@ -5516,6 +5526,79 @@ struct LocalOfflineLyricsProbe {
 }
 
 pub async fn fetch_lyrics_with_pref_ex(
+    pref: LyricsSourcePref,
+    adam_id: Option<String>,
+    title: String,
+    artist: String,
+    album: String,
+    duration_sec: f64,
+    storefront: String,
+    user_token: Option<String>,
+    bypass_cache: bool,
+    connect_agent_if_needed: bool,
+) -> Option<ParsedLyrics> {
+    let want_plugin_src =
+        pref == LyricsSourcePref::Auto && crate::plugins::bridge::has_lyrics_sources();
+    let plugin_meta = want_plugin_src.then(|| {
+        (
+            adam_id.clone(),
+            title.clone(),
+            artist.clone(),
+            album.clone(),
+            duration_sec,
+        )
+    });
+
+    let mut result = fetch_lyrics_with_pref_ex_inner(
+        pref,
+        adam_id,
+        title,
+        artist,
+        album,
+        duration_sec,
+        storefront,
+        user_token,
+        bypass_cache,
+        connect_agent_if_needed,
+    )
+    .await;
+
+    if let Some((aid, t, ar, al, dur)) = plugin_meta {
+        let needs_plugin = result.as_ref().is_none_or(|p| !p.is_syllable_synced);
+        if needs_plugin && !t.trim().is_empty() && crate::plugins::bridge::has_lyrics_sources() {
+            #[cfg(target_os = "windows")]
+            let backend_tag = crate::app_ui::get_active_playing_backend_id().to_string();
+            #[cfg(not(target_os = "windows"))]
+            let backend_tag = String::new();
+            let query = crate::plugins::js_host::PluginLyricsQuery {
+                title: t,
+                artist: ar,
+                album: al,
+                duration_ms: if dur.is_finite() && dur > 0.0 {
+                    (dur * 1000.0).round() as u64
+                } else {
+                    0
+                },
+                track_id: aid.unwrap_or_default(),
+                backend_tag,
+            };
+            if let Some(plugin_lyrics) = crate::plugins::bridge::fetch_plugin_lyrics(&query).await {
+                if result.is_none() || plugin_lyrics.is_syllable_synced {
+                    result = Some(plugin_lyrics);
+                }
+            }
+        }
+    }
+
+    match result {
+        Some(parsed) if crate::plugins::bridge::has_lyrics_transforms() => {
+            Some(crate::plugins::bridge::apply_plugin_lyrics_transforms(parsed).await)
+        }
+        other => other,
+    }
+}
+
+async fn fetch_lyrics_with_pref_ex_inner(
     pref: LyricsSourcePref,
     adam_id: Option<String>,
     title: String,
@@ -8152,6 +8235,7 @@ mod bg_vocal_blur_regression_tests {
                 bg_word_cjk_units: Vec::new(),
                 bg_char_units: Vec::new(),
                 translation: None,
+                romaji: None,
                 is_duet_secondary: false,
                 is_rtl: false,
             }
@@ -8169,6 +8253,7 @@ mod bg_vocal_blur_regression_tests {
             bg_char_units: build_char_units_from_syllables(&bg0_syls),
             bg_syllables: bg0_syls,
             translation: None,
+            romaji: None,
             is_duet_secondary: false,
             is_rtl: false,
         };

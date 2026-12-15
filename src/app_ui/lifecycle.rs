@@ -794,7 +794,7 @@ impl AppUi {
         ui
     }
 
-    pub(in crate::app_ui) fn post_ui_wake(hwnd_val: usize) {
+    pub(crate) fn post_ui_wake(hwnd_val: usize) {
         if hwnd_val != 0 {
             unsafe {
                 let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
@@ -1040,6 +1040,7 @@ impl AppUi {
             mon.stop();
         }
         local_media::stop_watcher();
+        crate::plugins::bridge::shutdown_rpc_plugins();
     }
 
     pub fn cancel_am_library_sync(&mut self, show_banner: bool) {
@@ -4083,6 +4084,14 @@ impl AppUi {
             return;
         }
         let tracks = self.active_queue_tracks_cached();
+        if crate::plugins::bridge::has_extension_hooks() && self.wake_hwnd != 0 {
+            let cur_idx = self.smtc.adam_id.as_deref().and_then(|aid| {
+                tracks
+                    .iter()
+                    .position(|t| t.effective_adam_id_str() == aid)
+            });
+            crate::plugins::bridge::emit_queue_changed_if_enabled(tracks.len(), cur_idx);
+        }
         self.lyrics_view.set_queue_tracks(tracks.to_vec());
         self.lyrics_queue_sync_epoch = self.lyrics_queue_version;
         self.last_lyrics_queue_sig = self.cached_queue_sig;

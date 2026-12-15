@@ -180,6 +180,12 @@ impl AppUi {
                 }
             }
             PlaybackBackend::CustomSource => {
+                let active_bid = get_active_playback_backend_id();
+                if active_bid.is_plugin() {
+                    if let Some(handle) = backends::backend_by_id(active_bid) {
+                        return (true, "插件音源", handle.display_name().to_string());
+                    }
+                }
                 if let Some(active) = self.custom_source_ui.registry.active_source() {
                     (
                         true,
@@ -1103,9 +1109,25 @@ impl AppUi {
         view_h: f32,
     ) -> f32 {
         let active_be = self.settings.playback_backend;
-        let be_accent = active_be.accent_color();
+        let active_bid = get_active_playback_backend_id();
+        let active_is_plugin = active_bid.is_plugin();
+        let plugin_backends = crate::plugins::bridge::list_active_plugin_backends();
+        let plugin_row_extra_h = if plugin_backends.is_empty() {
+            0.0f32
+        } else {
+            42.0f32
+        };
+        let be_accent = if active_is_plugin {
+            plugin_backends
+                .iter()
+                .find(|(id, _, _, _)| *id == active_bid)
+                .map(|(_, _, _, c)| *c)
+                .unwrap_or_else(|| active_be.accent_color())
+        } else {
+            active_be.accent_color()
+        };
         let is_light = Theme::is_light();
-        let card_h = 152.0f32;
+        let card_h = 152.0f32 + plugin_row_extra_h;
         let foot_h =
             if matches!(active_be, PlaybackBackend::AppleMusicWeb | PlaybackBackend::Spotify) {
                 40.0f32
@@ -1129,7 +1151,7 @@ impl AppUi {
                 let be = be_row1[i];
                 (
                     be.short_label(),
-                    active_be == be,
+                    !active_is_plugin && active_be == be,
                     UiAction::SetPlaybackBackend(be),
                 )
             });
@@ -1153,7 +1175,7 @@ impl AppUi {
                 let be = be_row2[i];
                 (
                     be.short_label(),
-                    active_be == be,
+                    !active_is_plugin && active_be == be,
                     UiAction::SetPlaybackBackend(be),
                 )
             });
@@ -1165,11 +1187,35 @@ impl AppUi {
                 false,
             );
 
-            Self::draw_ipad_divider(r, cx, cw, cy + 98.0);
+            if !plugin_backends.is_empty() {
+                let mut px = cx + 16.0;
+                let py = cy + 96.0;
+                let max_x = cx + cw - 16.0;
+                for (bid, _pid, name, accent) in &plugin_backends {
+                    let tw = r.measure_single_line_text_width(name, 11.8, 550).ceil();
+                    let pw = (tw + 26.0).clamp(72.0, 180.0);
+                    if px + pw > max_x && px > cx + 16.0 {
+                        break;
+                    }
+                    let pill_r = RectF::new(px, py, pw.min(max_x - px), 30.0);
+                    let selected = *bid == active_bid;
+                    self.draw_ipad_pill_btn(
+                        r,
+                        pill_r,
+                        name,
+                        selected.then_some(*accent),
+                        false,
+                        Some(UiAction::SelectPluginBackend(*bid)),
+                    );
+                    px += pill_r.w + 8.0;
+                }
+            }
+
+            Self::draw_ipad_divider(r, cx, cw, cy + 98.0 + plugin_row_extra_h);
 
             // Row 3: Live active backend connection status pill + one-click jump into Sources sub-page
             let (ready, status_lbl, detail) = self.active_backend_connection_status();
-            let row_y = cy + 98.0;
+            let row_y = cy + 98.0 + plugin_row_extra_h;
             let row_h = 54.0;
 
             let badge_txt = i18n::translate_ui_text(status_lbl);

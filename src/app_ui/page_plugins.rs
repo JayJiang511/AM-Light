@@ -904,6 +904,7 @@ impl AppUi {
                 if rescan {
                     reg.reload();
                 }
+                crate::plugins::bridge::sync_runtime_from_registry();
                 snapshot_registry(reg)
             })
             .await;
@@ -916,6 +917,22 @@ impl AppUi {
                 });
                 Self::post_ui_wake(hwnd);
             }
+        });
+    }
+
+    /// Synchronizes the global plugin runtime bridge on a background thread after live registry
+    /// mutations (enable/disable, trust, reset-breaker, remove). No-op in offscreen/test sandboxes.
+    pub(in crate::app_ui) fn spawn_plugin_runtime_sync(&self) {
+        if !self.is_plugins_live_io_allowed() || self.plugins_ui.registry_override.is_some() {
+            return;
+        }
+        let tx = self.tx.clone();
+        let hwnd = self.wake_hwnd;
+        self.rt.spawn(async move {
+            let _ = tokio::task::spawn_blocking(crate::plugins::bridge::sync_runtime_from_registry)
+                .await;
+            let _ = tx.send(AsyncMsg::PluginRuntimeSynced);
+            Self::post_ui_wake(hwnd);
         });
     }
 
@@ -1450,6 +1467,7 @@ impl AppUi {
                 let en_key = format!("en::{id}");
                 self.plugins_ui
                     .set_toggle_target(&en_key, enabled, self.settings.reduce_motion);
+                self.spawn_plugin_runtime_sync();
                 self.set_plugin_feedback(
                     if enabled {
                         "已启用插件".to_string()
@@ -1490,6 +1508,7 @@ impl AppUi {
                         slot.status = PluginRuntimeStatus::Ready;
                     }
                 }
+                self.spawn_plugin_runtime_sync();
                 self.set_plugin_feedback("已信任此插件".to_string(), false, true);
             }
             UiAction::PluginResetBreaker(id) => {
@@ -1509,6 +1528,7 @@ impl AppUi {
                         };
                     }
                 }
+                self.spawn_plugin_runtime_sync();
                 self.set_plugin_feedback("已重置插件熔断状态".to_string(), false, true);
             }
             UiAction::PluginReloadOne(id) => {
@@ -1553,6 +1573,7 @@ impl AppUi {
                 self.plugins_ui
                     .toggle_targets
                     .retain(|k, _| !k.starts_with(&cfg_prefix));
+                self.spawn_plugin_runtime_sync();
                 self.set_plugin_feedback("已移除插件".to_string(), false, true);
             }
             UiAction::PluginSetConfigBool { id, key, value } => {
@@ -1678,8 +1699,8 @@ impl AppUi {
                 self.plugins_ui.next_action_seq = self.plugins_ui.next_action_seq.wrapping_add(1);
                 let seq = self.plugins_ui.next_action_seq;
                 self.plugins_ui.pending_actions.push(PluginPendingAction {
-                    plugin_id: id,
-                    key,
+                    plugin_id: id.clone(),
+                    key: key.clone(),
                     label: label.clone(),
                     seq,
                 });
@@ -1687,7 +1708,53 @@ impl AppUi {
                     let drop_n = self.plugins_ui.pending_actions.len() - 64;
                     self.plugins_ui.pending_actions.drain(..drop_n);
                 }
+                if self.is_plugins_live_io_allowed() && self.plugins_ui.registry_override.is_none()
+                {
+                    crate::plugins::bridge::invoke_settings_action_async(
+                        self.rt.handle(),
+                        id,
+                        key,
+                        self.tx.clone(),
+                        self.wake_hwnd,
+                    );
+                }
                 self.set_plugin_feedback(format!("已触发操作「{label}」"), false, false);
+            }
+            UiAction::PluginSchemaAction { plugin_id, key } => {
+                if self.is_plugins_live_io_allowed() && self.plugins_ui.registry_override.is_none()
+                {
+                    crate::plugins::bridge::invoke_settings_action_async(
+                        self.rt.handle(),
+                        plugin_id,
+                        key,
+                        self.tx.clone(),
+                        self.wake_hwnd,
+                    );
+                }
+            }
+            UiAction::PluginInvokeMenuAction {
+                plugin_id,
+                action_id,
+                target,
+                payload_json,
+            } => {
+                self.context_menu = None;
+                if self.wake_hwnd != 0 && crate::plugins::bridge::has_extension_hooks() {
+                    let payload = serde_json::from_str::<serde_json::Value>(&payload_json)
+                        .unwrap_or(serde_json::Value::Null);
+                    crate::plugins::bridge::invoke_menu_action_async(
+                        self.rt.handle(),
+                        plugin_id,
+                        action_id,
+                        target,
+                        payload,
+                        self.tx.clone(),
+                        self.wake_hwnd,
+                    );
+                }
+            }
+            UiAction::SelectPluginBackend(backend_id) => {
+                self.switch_plugin_backend(backend_id);
             }
             _ => {}
         }

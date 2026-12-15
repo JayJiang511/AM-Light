@@ -654,6 +654,12 @@ pub enum AsyncMsg {
         key: String,
         path: PathBuf,
     },
+    PluginActionResult {
+        plugin_id: String,
+        message: String,
+        is_error: bool,
+    },
+    PluginRuntimeSynced,
     PlaybackUpdated(SmtcState),
     AgentStatusUpdated(AgentStatus),
     AudioPrefsLoaded(AudioPrefs),
@@ -1347,6 +1353,18 @@ pub enum UiAction {
         key: String,
         label: String,
     },
+    // Plugins & Extensions runtime wiring actions (Phase 2b)
+    PluginInvokeMenuAction {
+        plugin_id: String,
+        action_id: String,
+        target: crate::plugins::js_host::PluginMenuTarget,
+        payload_json: String,
+    },
+    PluginSchemaAction {
+        plugin_id: String,
+        key: String,
+    },
+    SelectPluginBackend(backends::BackendId),
     // Settings actions
     SettingsJumpSection(settings_nav::SettingsSectionId),
     SettingsNavigateRoot,

@@ -1371,10 +1371,12 @@ struct CachedLyricLineLayout {
     align: TextAlign,
     main_layout: windows::Win32::Graphics::DirectWrite::IDWriteTextLayout,
     bg_layout: Option<windows::Win32::Graphics::DirectWrite::IDWriteTextLayout>,
+    romaji_layout: Option<windows::Win32::Graphics::DirectWrite::IDWriteTextLayout>,
     trans_layout: Option<windows::Win32::Graphics::DirectWrite::IDWriteTextLayout>,
     main_h: f32,
     total_h: f32,
     bg_dy: f32,
+    romaji_dy: f32,
     tr_dy: f32,
     main_font_sz: f32,
     bg_font_sz: f32,
@@ -4021,7 +4023,9 @@ impl LyricsViewState {
             None
         };
         let bg_top_gap = (LyricsAnimator::BG_VOCALS_TOP_SPACING * font_scale).clamp(4.0, 14.0);
+        let rom_top_gap = (5.0 * font_scale).clamp(3.0, 10.0);
         let tr_top_gap = (8.0 * font_scale).clamp(5.0, 14.0);
+        let rom_font_sz = (base_font_sz * 0.46).clamp(12.5, 24.0);
 
         self.cached_line_layouts.clear();
         self.cached_line_layouts.reserve(lyr.lines.len());
@@ -4060,6 +4064,21 @@ impl LyricsViewState {
             } else {
                 None
             };
+            let romaji_layout_opt = line
+                .romaji
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .and_then(|rom_t| {
+                    r.create_lyrics_text_layout_with_spacing(
+                        rom_t,
+                        rom_font_sz,
+                        400,
+                        vocal_max_w,
+                        align,
+                        LyricsLatinLetterSpacing::Standard,
+                    )
+                });
             let trans_layout_opt =
                 if should_render_line_translation(show_trans, trad_filter.as_ref(), line) {
                     line.translation.as_deref().and_then(|tr_t| {
@@ -4081,6 +4100,10 @@ impl LyricsViewState {
             if let Some((_, bh)) = &bg_layout_opt {
                 total_h = bg_dy + *bh;
             }
+            let romaji_dy = total_h + rom_top_gap;
+            if let Some((_, rh)) = &romaji_layout_opt {
+                total_h = romaji_dy + *rh;
+            }
             let tr_dy = total_h + tr_top_gap;
             if let Some((_, th)) = &trans_layout_opt {
                 total_h = tr_dy + *th;
@@ -4094,10 +4117,12 @@ impl LyricsViewState {
                 align,
                 main_layout,
                 bg_layout: bg_layout_opt.map(|(l, _)| l),
+                romaji_layout: romaji_layout_opt.map(|(l, _)| l),
                 trans_layout: trans_layout_opt.map(|(l, _)| l),
                 main_h,
                 total_h,
                 bg_dy,
+                romaji_dy,
                 tr_dy,
                 main_font_sz: (base_font_sz * font_scale).clamp(10.0, 120.0),
                 bg_font_sz: (bg_font_sz * font_scale).clamp(10.0, 120.0),
@@ -4669,6 +4694,14 @@ impl LyricsViewState {
                             Color::rgba(255, 255, 255, draw_a * 0.72),
                         );
                     }
+                    if let Some(ref rom_lay) = cl.romaji_layout {
+                        r.draw_text_layout_subpixel(
+                            rom_lay,
+                            pl.origin_x,
+                            pl.screen_y + cl.romaji_dy,
+                            Color::rgba(255, 255, 255, draw_a * 0.56),
+                        );
+                    }
                     if self.effective_show_translation() {
                         if let Some(ref tr_lay) = cl.trans_layout {
                             r.draw_text_layout_subpixel(
@@ -4679,6 +4712,13 @@ impl LyricsViewState {
                             );
                         }
                     }
+                } else if let Some(ref rom_lay) = cl.romaji_layout {
+                    r.draw_text_layout_subpixel(
+                        rom_lay,
+                        pl.origin_x,
+                        pl.screen_y + cl.romaji_dy,
+                        Color::rgba(255, 255, 255, draw_a * 0.46),
+                    );
                 }
             } else {
                 if let Some(slot) = pl.glow_slot {
@@ -4805,6 +4845,19 @@ impl LyricsViewState {
                     } else {
                         r.draw_text_layout_subpixel(bg_lay, pl.origin_x, bg_y, bg_sung);
                     }
+                }
+
+                // Optional Native Romaji Line (populated by LyricsSource / LyricsTransform plugins)
+                if let Some(ref rom_lay) = cl.romaji_layout {
+                    let rom_alpha =
+                        (inactive_base_alpha * 0.58 + (0.56 - inactive_base_alpha * 0.58) * pl.active_w)
+                            * line_vis_alpha;
+                    r.draw_text_layout_subpixel(
+                        rom_lay,
+                        pl.origin_x,
+                        pl.screen_y + cl.romaji_dy,
+                        Color::rgba(255, 255, 255, rom_alpha),
+                    );
                 }
 
                 // Active Translation Line

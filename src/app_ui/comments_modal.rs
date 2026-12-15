@@ -153,7 +153,7 @@ impl CommentsModalState {
                 self.dropdown_open = false;
                 let key = self.page_key();
                 self.page_cache.remove(&key);
-                self.totals.remove(&(self.track_key.clone(), self.platform));
+                self.totals.remove(&(self.track_key.clone(), self.platform.clone()));
                 self.request(true)
             }
             CommentsModalAction::PrevPage => {
@@ -176,7 +176,7 @@ impl CommentsModalState {
     /// Stores `result` in the per-track cache and displays it only when it answers the latest request.
     pub fn ingest(&mut self, epoch: u64, track_key: &str, result: CommentsPageResult) -> bool {
         if result.error.is_none() {
-            let tp = (track_key.to_string(), result.platform);
+            let tp = (track_key.to_string(), result.platform.clone());
             if !result.resolved_song_id.is_empty() {
                 self.resolved_ids
                     .insert(tp.clone(), result.resolved_song_id.clone());
@@ -194,7 +194,7 @@ impl CommentsModalState {
             self.page_cache.insert(
                 PageKey {
                     track: track_key.to_string(),
-                    platform: result.platform,
+                    platform: result.platform.clone(),
                     tab: result.tab,
                     page: result.page,
                 },
@@ -212,7 +212,7 @@ impl CommentsModalState {
     pub fn tab_total(&self, tab: CommentSortTab) -> Option<u64> {
         let (hot, latest) = self
             .totals
-            .get(&(self.track_key.clone(), self.platform))
+            .get(&(self.track_key.clone(), self.platform.clone()))
             .copied()
             .unwrap_or((None, None));
         match tab {
@@ -245,7 +245,7 @@ impl CommentsModalState {
     fn page_key(&self) -> PageKey {
         PageKey {
             track: self.track_key.clone(),
-            platform: self.platform,
+            platform: self.platform.clone(),
             tab: self.tab,
             page: self.page,
         }
@@ -264,7 +264,7 @@ impl CommentsModalState {
         }
         self.loading = true;
         self.current = None;
-        let tp = (self.track_key.clone(), self.platform);
+        let tp = (self.track_key.clone(), self.platform.clone());
         let (hot, latest) = self.totals.get(&tp).copied().unwrap_or((None, None));
         let want_other_total = match self.tab {
             CommentSortTab::Hot => latest.is_none(),
@@ -274,7 +274,7 @@ impl CommentsModalState {
             self.epoch,
             CommentsFetchRequest {
                 query: self.query.clone(),
-                platform: self.platform,
+                platform: self.platform.clone(),
                 tab: self.tab,
                 page: self.page,
                 resolved_song_id: self.resolved_ids.get(&tp).cloned(),
@@ -321,11 +321,22 @@ pub(in crate::app_ui) fn compute_comments_modal_layout(win: RectF) -> CommentsMo
         34.0,
     );
     let tabs_row = RectF::new(modal.x + 28.0, modal.y + 66.0, refresh_btn.x - 16.0 - (modal.x + 28.0), 32.0);
+    let platforms = comments::available_platforms();
+    let max_label_chars = platforms
+        .iter()
+        .map(|p| p.short_label().chars().count())
+        .max()
+        .unwrap_or(4);
+    let dropdown_w = if platforms.len() > CommentPlatform::ALL.len() && max_label_chars > 6 {
+        148.0f32.max(platform_pill.w)
+    } else {
+        platform_pill.w
+    };
     let dropdown = RectF::new(
-        platform_pill.x,
+        platform_pill.right() - dropdown_w,
         platform_pill.bottom() + 6.0,
-        platform_pill.w,
-        8.0 + COMMENTS_DROPDOWN_ROW_H * CommentPlatform::ALL.len() as f32 + 8.0,
+        dropdown_w,
+        8.0 + COMMENTS_DROPDOWN_ROW_H * platforms.len().max(CommentPlatform::ALL.len()) as f32 + 8.0,
     );
     let footer_top = modal.bottom() - 62.0;
     let list = RectF::new(modal.x + 20.0, modal.y + 112.0, modal.w - 40.0, footer_top - (modal.y + 112.0));
@@ -509,7 +520,7 @@ impl AppUi {
         if query.title.is_empty() || query.track_key() == self.comments_modal.track_key {
             return;
         }
-        let platform = self.comments_modal.platform;
+        let platform = self.comments_modal.platform.clone();
         if let Some(plan) = self.comments_modal.open_for(query, platform) {
             self.dispatch_comments_fetch(plan);
         }
@@ -782,7 +793,7 @@ impl AppUi {
             rect: menu,
             action: UiAction::SwallowClick,
         });
-        for (i, p) in CommentPlatform::ALL.into_iter().enumerate() {
+        for (i, p) in comments::available_platforms().into_iter().enumerate() {
             let row = RectF::new(
                 menu.x + 6.0,
                 menu.y + 8.0 + i as f32 * COMMENTS_DROPDOWN_ROW_H,

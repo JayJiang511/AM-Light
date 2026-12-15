@@ -1776,6 +1776,18 @@ impl AppUi {
                     let path_str = path.to_string_lossy().to_string();
                     self.set_plugin_config_string(&id, &key, path_str, true);
                 }
+                AsyncMsg::PluginActionResult {
+                    plugin_id: _,
+                    message,
+                    is_error,
+                } => {
+                    self.plugins_ui.status_msg = Some((message.clone(), is_error));
+                    self.plugins_ui.bump_rev();
+                    self.set_banner(message, is_error);
+                }
+                AsyncMsg::PluginRuntimeSynced => {
+                    self.plugins_ui.bump_rev();
+                }
                 AsyncMsg::PlaybackUpdated(mut st) => {
                     // Monotonic native-stream guard: never let an out-of-order/stale async snapshot
                     // (e.g. intermediate `"Paused"` from `control("next")` or older track) clobber
@@ -4392,13 +4404,85 @@ impl AppUi {
         if same_song && (self.smtc.status == "Playing") != (st.status == "Playing") {
             self.lyrics_view.reset_on_pause_resume();
         }
-        if !queue_same_song || status_changed || self.last_queue_backend != Some(active_be) {
+        let queue_bumped =
+            !queue_same_song || status_changed || self.last_queue_backend != Some(active_be);
+        if queue_bumped {
             self.lyrics_queue_version = self.lyrics_queue_version.wrapping_add(1);
             self.last_queue_backend = Some(active_be);
         }
 
+        let prev_plugin_snap =
+            if crate::plugins::bridge::has_extension_hooks() && self.wake_hwnd != 0 {
+                let prev_track = (!self.smtc.title.trim().is_empty()).then(|| {
+                    crate::plugins::js_host::PluginTrack {
+                        id: self.smtc.adam_id.clone().unwrap_or_default(),
+                        title: self.smtc.title.clone(),
+                        artist: self.smtc.artist.clone(),
+                        album: self.smtc.album.clone(),
+                        duration_ms: (self.smtc.duration_sec.max(0.0) * 1000.0).round() as u64,
+                        artwork_url: self.smtc.artwork_url.clone(),
+                        qualities: Vec::new(),
+                        source_platform: Some(active_be.mode_tag().to_string()),
+                        opaque_json: None,
+                    }
+                });
+                let prev_played_sec = self
+                    .active_play_session
+                    .as_ref()
+                    .map(|s| s.accumulated_sec)
+                    .unwrap_or(0.0);
+                Some((
+                    prev_track,
+                    self.smtc.status == "Playing",
+                    self.smtc.position_sec,
+                    self.smtc.duration_sec,
+                    prev_played_sec,
+                ))
+            } else {
+                None
+            };
+
         self.smtc = st;
         self.update_active_play_session(active_be);
+
+        if let Some((prev_track, prev_playing, prev_pos, prev_dur, prev_played)) = prev_plugin_snap
+        {
+            let cur_track = (!self.smtc.title.trim().is_empty()).then(|| {
+                crate::plugins::js_host::PluginTrack {
+                    id: self.smtc.adam_id.clone().unwrap_or_default(),
+                    title: self.smtc.title.clone(),
+                    artist: self.smtc.artist.clone(),
+                    album: self.smtc.album.clone(),
+                    duration_ms: (self.smtc.duration_sec.max(0.0) * 1000.0).round() as u64,
+                    artwork_url: self.smtc.artwork_url.clone(),
+                    qualities: Vec::new(),
+                    source_platform: Some(active_be.mode_tag().to_string()),
+                    opaque_json: None,
+                }
+            });
+            let backend_tag = get_active_playing_backend_id().to_string();
+            let track_changed_or_cleared = !same_song
+                && (prev_track.is_some() || cur_track.is_some());
+            crate::plugins::bridge::notify_playback_transition(
+                prev_track,
+                prev_playing,
+                prev_pos,
+                prev_dur,
+                prev_played,
+                cur_track,
+                self.smtc.status == "Playing",
+                self.smtc.position_sec,
+                !track_changed_or_cleared,
+                &backend_tag,
+            );
+            if queue_bumped {
+                let q = self.active_queue_tracks_cached();
+                let cur_idx = self.smtc.adam_id.as_deref().and_then(|aid| {
+                    q.iter().position(|t| t.effective_adam_id_str() == aid)
+                });
+                crate::plugins::bridge::emit_queue_changed_if_enabled(q.len(), cur_idx);
+            }
+        }
         if self.smtc.title != self.last_tray_tooltip_title {
             self.last_tray_tooltip_title = self.smtc.title.clone();
             Self::post_win_msg(self.wake_hwnd, WM_APP_TRAY_UPDATE_TOOLTIP);
