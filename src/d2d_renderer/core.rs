@@ -1099,7 +1099,10 @@ impl D2DRenderer {
 
             // Cached GPU effects + horizontal opacity ramp for frosted sidebar right-content reflection
             let sidebar_reflect_crop_effect = dc.CreateEffect(&CLSID_D2D1Crop).ok();
-            let sidebar_reflect_down_effect = dc.CreateEffect(&CLSID_D2D12DAffineTransform).ok();
+            let sidebar_reflect_down_effect = dc
+                .CreateEffect(&CLSID_D2D12DAffineTransform)
+                .ok()
+                .inspect(set_fp16_precision);
             if let Some(ref e) = sidebar_reflect_down_effect {
                 let interp = (D2D1_2DAFFINETRANSFORM_INTERPOLATION_MODE_LINEAR.0 as u32).to_le_bytes();
                 let bmode = (D2D1_BORDER_MODE_HARD.0 as u32).to_le_bytes();
@@ -1114,8 +1117,14 @@ impl D2DRenderer {
                     &bmode,
                 );
             }
-            let sidebar_reflect_blur_effect = dc.CreateEffect(&CLSID_D2D1GaussianBlur).ok();
-            let sidebar_reflect_vibrancy_effect = dc.CreateEffect(&CLSID_D2D1ColorMatrix).ok();
+            let sidebar_reflect_blur_effect = dc
+                .CreateEffect(&CLSID_D2D1GaussianBlur)
+                .ok()
+                .inspect(set_fp16_precision);
+            let sidebar_reflect_vibrancy_effect = dc
+                .CreateEffect(&CLSID_D2D1ColorMatrix)
+                .ok()
+                .inspect(set_fp16_precision);
             let sidebar_reflect_stops = [
                 D2D1_GRADIENT_STOP {
                     position: 0.00,
@@ -1383,6 +1392,8 @@ impl D2DRenderer {
                 sidebar_reflect_baked_bmp: None,
                 sidebar_reflect_baked_w: 0,
                 sidebar_reflect_baked_h: 0,
+                sidebar_reflect_baked_alloc_gen: 0,
+                sidebar_reflect_baked_gen: 0,
                 sidebar_reflect_baked_key: None,
                 motion_textures: HashMap::new(),
                 motion_lru_clock: 0,
@@ -2277,6 +2288,9 @@ impl D2DRenderer {
             self.sidebar_reflect_baked_w = 0;
             self.sidebar_reflect_baked_h = 0;
             self.sidebar_reflect_baked_key = None;
+            if let Some(ref mut gpu) = self.liquid_glass_gpu {
+                gpu.release_sidebar_composite_surfaces();
+            }
             self.glass_disp_maps.clear();
             self.release_lyrics_transition_surfaces();
             for slot in &mut self.active_glow_slots {
@@ -3029,7 +3043,7 @@ impl D2DRenderer {
         }
     }
 
-    fn write_bgra_to_png(
+    pub(in crate::d2d_renderer) fn write_bgra_to_png(
         &self,
         w: u32,
         h: u32,

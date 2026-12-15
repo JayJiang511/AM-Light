@@ -4089,6 +4089,138 @@ impl D2DRenderer {
         true
     }
 
+    /// Renders a single-pass 32-bit float HLSL + zero-mean IGN TPDF spatial-dithered frosted
+    /// sidebar composite at exact 1:1 physical pixels, clipping with the cached unit squircle
+    /// geometric mask when `rad > 0.25`. Repeated frames with unchanged inputs hit the cached
+    /// `BGRA8_UNORM` surface in `LiquidGlassGpu` with 0 D3D11 draw calls.
+    pub(in crate::d2d_renderer) fn draw_dithered_sidebar_composite_to_rect(
+        &mut self,
+        dst_rect: RectF,
+        rad: f32,
+        params: &SidebarCompositeParams,
+        reflect_bmp: Option<&ID2D1Bitmap1>,
+        alloc_gen: u64,
+    ) -> bool {
+        if self.liquid_glass_gpu.is_none() || dst_rect.w <= 0.5 || dst_rect.h <= 0.5 {
+            return false;
+        }
+        let squircle_mask = if rad > 0.25 {
+            let Some((unit_geom, qw, qh)) =
+                self.get_or_create_unit_squircle_geometry(dst_rect.w, dst_rect.h, rad)
+            else {
+                return false;
+            };
+            let Ok(geo_mask) = unit_geom.cast::<ID2D1Geometry>() else {
+                return false;
+            };
+            let mask_xf = squircle::unit_squircle_to_rect_matrix(dst_rect, qw, qh);
+            Some((geo_mask, mask_xf))
+        } else {
+            None
+        };
+
+        let (bmp, used_w, used_h) = {
+            let cur_seq = self.dc_flush_seq.get();
+            let first = match self.liquid_glass_gpu.as_mut() {
+                Some(gpu) => gpu.render_dithered_sidebar_composite_from_bmp(
+                    &self.dc,
+                    params,
+                    reflect_bmp,
+                    alloc_gen,
+                    cur_seq,
+                ),
+                None => return false,
+            };
+            match first {
+                Ok(b) => b,
+                Err(GlassRenderError::AtlasFull) => {
+                    self.flush_dc();
+                    let next_seq = self.dc_flush_seq.get();
+                    match self.liquid_glass_gpu.as_mut() {
+                        Some(gpu) => match gpu.render_dithered_sidebar_composite_from_bmp(
+                            &self.dc,
+                            params,
+                            reflect_bmp,
+                            alloc_gen,
+                            next_seq,
+                        ) {
+                            Ok(b) => b,
+                            Err(_) => return false,
+                        },
+                        None => return false,
+                    }
+                }
+                Err(GlassRenderError::Unavailable) => return false,
+            }
+        };
+
+        let s = self.dpi_scale.max(1.0);
+        unsafe {
+            let mut layer_params_opt: Option<D2D1_LAYER_PARAMETERS1> = None;
+            if let Some((geo_mask, mask_xf)) = squircle_mask {
+                let lp = D2D1_LAYER_PARAMETERS1 {
+                    contentBounds: to_d2d_rect(dst_rect),
+                    geometricMask: std::mem::ManuallyDrop::new(Some(geo_mask)),
+                    maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                    maskTransform: mask_xf,
+                    opacity: 1.0,
+                    opacityBrush: std::mem::ManuallyDrop::new(None),
+                    layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+                };
+                self.dc.PushLayer(&lp, None);
+                layer_params_opt = Some(lp);
+            }
+
+            let mut saved_xf = Matrix3x2::identity();
+            self.dc.GetTransform(&mut saved_xf);
+            let is_axis_unscaled = (saved_xf.M11 - 1.0).abs() < 1e-4
+                && saved_xf.M12.abs() < 1e-4
+                && saved_xf.M21.abs() < 1e-4
+                && (saved_xf.M22 - 1.0).abs() < 1e-4;
+            let xf_px = Matrix3x2 {
+                M11: saved_xf.M11,
+                M12: saved_xf.M12,
+                M21: saved_xf.M21,
+                M22: saved_xf.M22,
+                M31: saved_xf.M31 * s,
+                M32: saved_xf.M32 * s,
+            };
+            self.dc.SetDpi(96.0, 96.0);
+            self.dc.SetTransform(&xf_px);
+            let dst_x = (dst_rect.x * s).floor();
+            let dst_y = (dst_rect.y * s).floor();
+            let dst_rc = D2D_RECT_F {
+                left: dst_x,
+                top: dst_y,
+                right: dst_x + (used_w as f32),
+                bottom: dst_y + (used_h as f32),
+            };
+            let interp = if is_axis_unscaled {
+                D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR
+            } else {
+                D2D1_INTERPOLATION_MODE_LINEAR
+            };
+            let src_rc = D2D_RECT_F {
+                left: 0.0,
+                top: 0.0,
+                right: used_w as f32,
+                bottom: used_h as f32,
+            };
+            self.dc
+                .DrawBitmap(&bmp, Some(&dst_rc), 1.0, interp, Some(&src_rc), None);
+            let main_dpi = 96.0 * s;
+            self.dc.SetDpi(main_dpi, main_dpi);
+            self.dc.SetTransform(&saved_xf);
+
+            if let Some(lp) = layer_params_opt {
+                self.dc.PopLayer();
+                let _ = std::mem::ManuallyDrop::into_inner(lp.geometricMask);
+                let _ = std::mem::ManuallyDrop::into_inner(lp.opacityBrush);
+            }
+        }
+        true
+    }
+
     /// Renders a general zero-banding 32-bit float HLSL + IGN TPDF spatial-dithered ambient
     /// gradient backdrop with up to 4 smooth Gaussian orbs.
     #[allow(clippy::too_many_arguments)]
@@ -4322,6 +4454,210 @@ impl D2DRenderer {
             base_opt
         };
         (down_div, sigma_down, opt)
+    }
+
+    /// Resolves isotropic downsampled sidebar reflection dimensions `(down_w, down_h, eff_sigma)`
+    /// with minimum resolution floors (`48.min(cap_w) × 64.min(cap_h)`) so coarse tiers (`Eco`)
+    /// retain smooth horizontal fidelity while keeping world-space Gaussian blur sigma invariant.
+    #[inline]
+    pub(in crate::d2d_renderer) fn resolve_sidebar_downscale(
+        cap_w: u32,
+        cap_h: u32,
+        down_div: f32,
+        sigma_down: f32,
+        max_down_w: f32,
+        max_down_h: f32,
+    ) -> (u32, u32, f32) {
+        let cw = cap_w.max(1) as f32;
+        let ch = cap_h.max(1) as f32;
+        let max_w = max_down_w.max(1.0);
+        let max_h = max_down_h.max(1.0);
+        let min_w = cw.min(48.0).min(max_w);
+        let min_h = ch.min(64.0).min(max_h);
+        let base_div = down_div.max(1.0);
+        let eff_div = base_div
+            .min((cw / min_w.max(1.0)).max(1.0))
+            .min((ch / min_h.max(1.0)).max(1.0))
+            .max(1.0);
+        let down_w = (cw / eff_div).ceil().clamp(min_w, max_w) as u32;
+        let down_h = (ch / eff_div).ceil().clamp(min_h, max_h) as u32;
+        let world_sigma = sigma_down * base_div;
+        let eff_sigma = (world_sigma / eff_div).clamp(3.0, 48.0);
+        (down_w, down_h, eff_sigma)
+    }
+
+    /// Allocates a premultiplied D2D render-target bitmap for sidebar reflection/frost passes,
+    /// preferring `DXGI_FORMAT_R16G16B16A16_FLOAT` whenever supported by `self.dc` (falling back
+    /// to `DXGI_FORMAT_B8G8R8A8_UNORM` on legacy GPUs). When `share_d3d11_srv` is `true`, wraps a
+    /// `BIND_RENDER_TARGET | BIND_SHADER_RESOURCE` `ID3D11Texture2D` via
+    /// `CreateBitmapFromDxgiSurface` so `LiquidGlassGpu` samples it directly with zero copies.
+    fn create_sidebar_target_bitmap(
+        &self,
+        w: u32,
+        h: u32,
+        share_d3d11_srv: bool,
+    ) -> Option<ID2D1Bitmap1> {
+        use windows::Win32::Graphics::Direct3D11::{
+            D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_TEXTURE2D_DESC,
+            D3D11_USAGE_DEFAULT,
+        };
+        use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT;
+
+        unsafe {
+            let supports_fp16 = self
+                .dc
+                .IsDxgiFormatSupported(DXGI_FORMAT_R16G16B16A16_FLOAT)
+                .as_bool();
+            let formats: &[DXGI_FORMAT] = if supports_fp16 {
+                &[DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_B8G8R8A8_UNORM]
+            } else {
+                &[DXGI_FORMAT_B8G8R8A8_UNORM]
+            };
+            for &fmt in formats {
+                let props = D2D1_BITMAP_PROPERTIES1 {
+                    pixelFormat: D2D1_PIXEL_FORMAT {
+                        format: fmt,
+                        alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                    },
+                    dpiX: 96.0,
+                    dpiY: 96.0,
+                    bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET,
+                    colorContext: std::mem::ManuallyDrop::new(None),
+                };
+                if share_d3d11_srv {
+                    let desc = D3D11_TEXTURE2D_DESC {
+                        Width: w,
+                        Height: h,
+                        MipLevels: 1,
+                        ArraySize: 1,
+                        Format: fmt,
+                        SampleDesc: DXGI_SAMPLE_DESC {
+                            Count: 1,
+                            Quality: 0,
+                        },
+                        Usage: D3D11_USAGE_DEFAULT,
+                        BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0)
+                            as u32,
+                        CPUAccessFlags: 0,
+                        MiscFlags: 0,
+                    };
+                    let mut tex_opt: Option<ID3D11Texture2D> = None;
+                    if self
+                        .d3d_device
+                        .CreateTexture2D(&desc, None, Some(&mut tex_opt))
+                        .is_ok()
+                    {
+                        if let Some(tex) = tex_opt {
+                            if let Ok(surface) = tex.cast::<IDXGISurface>() {
+                                if let Ok(bmp) =
+                                    self.dc.CreateBitmapFromDxgiSurface(&surface, Some(&props))
+                                {
+                                    return Some(bmp);
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Ok(bmp) = self.dc.CreateBitmap(
+                    D2D_SIZE_U {
+                        width: w,
+                        height: h,
+                    },
+                    None,
+                    0,
+                    &props,
+                ) {
+                    return Some(bmp);
+                }
+            }
+            None
+        }
+    }
+
+    fn ensure_sidebar_cap_bmp(&mut self, cap_w: u32, cap_h: u32) {
+        let want_premul = self.premultiplied_swapchain || self.in_lyrics_transition_sheet;
+        if self.sidebar_reflect_cap_bmp.is_some()
+            && cap_w <= self.sidebar_reflect_cap_w
+            && cap_h <= self.sidebar_reflect_cap_h
+            && self.sidebar_reflect_cap_premul == want_premul
+        {
+            return;
+        }
+        let alloc_w = ((cap_w + 31) & !31).clamp(64, self.width_px.max(64));
+        let alloc_h = ((cap_h + 31) & !31).clamp(64, self.height_px.max(64));
+        let alpha_mode = if want_premul {
+            D2D1_ALPHA_MODE_PREMULTIPLIED
+        } else {
+            D2D1_ALPHA_MODE_IGNORE
+        };
+        let props = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: alpha_mode,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
+            colorContext: std::mem::ManuallyDrop::new(None),
+        };
+        unsafe {
+            if let Ok(bmp) = self.dc.CreateBitmap(
+                D2D_SIZE_U {
+                    width: alloc_w,
+                    height: alloc_h,
+                },
+                None,
+                0,
+                &props,
+            ) {
+                self.sidebar_reflect_cap_bmp = Some(bmp);
+                self.sidebar_reflect_cap_w = alloc_w;
+                self.sidebar_reflect_cap_h = alloc_h;
+                self.sidebar_reflect_cap_premul = want_premul;
+                self.gpu_staging_dirty = true;
+            }
+        }
+    }
+
+    fn ensure_sidebar_down_bmp(&mut self, down_w: u32, down_h: u32) {
+        if self.sidebar_reflect_down_bmp.is_some()
+            && self.sidebar_reflect_down_w == down_w
+            && self.sidebar_reflect_down_h == down_h
+        {
+            return;
+        }
+        unsafe {
+            if let Some(ref blur) = self.sidebar_reflect_blur_effect {
+                blur.SetInput(0, None::<&ID2D1Image>, true);
+            }
+            if let Some(ref vib) = self.sidebar_reflect_vibrancy_effect {
+                vib.SetInput(0, None::<&ID2D1Image>, true);
+            }
+        }
+        if let Some(dbmp) = self.create_sidebar_target_bitmap(down_w, down_h, false) {
+            self.sidebar_reflect_down_bmp = Some(dbmp);
+            self.sidebar_reflect_down_w = down_w;
+            self.sidebar_reflect_down_h = down_h;
+            self.gpu_staging_dirty = true;
+        }
+    }
+
+    fn ensure_sidebar_baked_bmp(&mut self, down_w: u32, down_h: u32) {
+        if self.sidebar_reflect_baked_bmp.is_some()
+            && self.sidebar_reflect_baked_w == down_w
+            && self.sidebar_reflect_baked_h == down_h
+        {
+            return;
+        }
+        if let Some(bbmp) = self.create_sidebar_target_bitmap(down_w, down_h, true) {
+            self.sidebar_reflect_baked_bmp = Some(bbmp);
+            self.sidebar_reflect_baked_w = down_w;
+            self.sidebar_reflect_baked_h = down_h;
+            self.sidebar_reflect_baked_alloc_gen =
+                self.sidebar_reflect_baked_alloc_gen.wrapping_add(1).max(1);
+            self.sidebar_reflect_baked_key = None;
+            self.gpu_staging_dirty = true;
+        }
     }
 
     /// Computes `(base_top, base_bot, top_sheen_alpha, base_alpha)` for the docked frosted sidebar
@@ -4565,27 +4901,50 @@ impl D2DRenderer {
         let cap_w = src_r_px.saturating_sub(src_x_px);
         let cap_h = src_b_px.saturating_sub(src_y_px);
 
-        let (down_div, sigma_down, blur_opt) = self.sidebar_blur_params(render_tier, s);
+        let (raw_down_div, raw_sigma_down, _) = self.sidebar_blur_params(render_tier, s);
         let (max_down_w, max_down_h) = if self.surface_style == UiSurfaceStyle::FrostedGlass {
             (512.0, 1024.0)
         } else {
             (256.0, 512.0)
         };
-        let down_w = ((cap_w as f32) / down_div).ceil().clamp(8.0, max_down_w) as u32;
-        let down_h = ((cap_h as f32) / down_div).ceil().clamp(16.0, max_down_h) as u32;
+        let (down_w, down_h, sigma_down) = Self::resolve_sidebar_downscale(
+            cap_w,
+            cap_h,
+            raw_down_div,
+            raw_sigma_down,
+            max_down_w,
+            max_down_h,
+        );
+        // Always use BALANCED Gaussian blur optimization for the cached sidebar reflection to avoid
+        // SPEED mode's coarse directional/box approximation stripes (idle cost stays 0 when cached).
+        let blur_opt = D2D1_GAUSSIANBLUR_OPTIMIZATION_BALANCED.0 as u32;
 
-        let desired_cache_key = right_content_fp.map(|fp| {
-            (
-                fp,
-                src_x_px,
-                src_y_px,
-                cap_w,
-                cap_h,
-                down_w,
-                down_h,
-                is_light,
-                render_tier.as_u8(),
-            )
+        let (base_top, base_bot, top_sheen_a, sb_base_alpha) =
+            self.frosted_sidebar_base_colors(is_light, frosted_tint, reduce_transparency);
+        let frosted_sb_active =
+            !reduce_transparency && self.surface_style == UiSurfaceStyle::FrostedGlass;
+        let peak_alpha = if is_light { 0.30f32 } else { 0.44f32 };
+        let f32_key = |v: f32| if v == 0.0 { 0u32 } else { v.to_bits() };
+
+        let desired_cache_key = right_content_fp.map(|fp| SidebarReflectBakedKey {
+            fp,
+            src_x_px,
+            src_y_px,
+            cap_w,
+            cap_h,
+            down_w,
+            down_h,
+            is_light,
+            render_tier: render_tier.as_u8(),
+            surface_style: self.surface_style.as_u8(),
+            sb_base_alpha_bits: f32_key(sb_base_alpha),
+            frosted_res_bits: f32_key(self.frosted_glass_resolution_clamped()),
+            frosted_tint_bits: [
+                f32_key(frosted_tint.r),
+                f32_key(frosted_tint.g),
+                f32_key(frosted_tint.b),
+                f32_key(frosted_tint.a),
+            ],
         });
         let baked_cache_hit = desired_cache_key.is_some()
             && self.sidebar_reflect_baked_key == desired_cache_key
@@ -4601,126 +4960,22 @@ impl D2DRenderer {
             if cap_w >= 4
                 && cap_h >= 4
                 && self.sidebar_reflect_blur_effect.is_some()
-                && self.sidebar_reflect_mask_brush.is_some()
+                && (self.liquid_glass_gpu.is_some() || self.sidebar_reflect_mask_brush.is_some())
             {
                 if let Some(active_tgt) = active_tgt_opt {
+                    self.ensure_sidebar_cap_bmp(cap_w, cap_h);
+                    let use_single_pass_downscale = self.sidebar_reflect_crop_effect.is_some()
+                        && self.sidebar_reflect_down_effect.is_some();
+                    if !use_single_pass_downscale {
+                        self.ensure_sidebar_down_bmp(down_w, down_h);
+                    }
+                    self.ensure_sidebar_baked_bmp(down_w, down_h);
+
                     unsafe {
-                        let want_premul =
-                            self.premultiplied_swapchain || self.in_lyrics_transition_sheet;
-                        if self.sidebar_reflect_cap_bmp.is_none()
-                            || cap_w > self.sidebar_reflect_cap_w
-                            || cap_h > self.sidebar_reflect_cap_h
-                            || self.sidebar_reflect_cap_premul != want_premul
-                        {
-                            let alloc_w = ((cap_w + 31) & !31).clamp(64, self.width_px.max(64));
-                            let alloc_h = ((cap_h + 31) & !31).clamp(64, self.height_px.max(64));
-                            let alpha_mode = if want_premul {
-                                D2D1_ALPHA_MODE_PREMULTIPLIED
-                            } else {
-                                D2D1_ALPHA_MODE_IGNORE
-                            };
-                            let props = D2D1_BITMAP_PROPERTIES1 {
-                                pixelFormat: D2D1_PIXEL_FORMAT {
-                                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                                    alphaMode: alpha_mode,
-                                },
-                                dpiX: 96.0,
-                                dpiY: 96.0,
-                                bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
-                                colorContext: std::mem::ManuallyDrop::new(None),
-                            };
-                            if let Ok(bmp) = self.dc.CreateBitmap(
-                                D2D_SIZE_U {
-                                    width: alloc_w,
-                                    height: alloc_h,
-                                },
-                                None,
-                                0,
-                                &props,
-                            ) {
-                                self.sidebar_reflect_cap_bmp = Some(bmp);
-                                self.sidebar_reflect_cap_w = alloc_w;
-                                self.sidebar_reflect_cap_h = alloc_h;
-                                self.sidebar_reflect_cap_premul = want_premul;
-                                self.gpu_staging_dirty = true;
-                            }
-                        }
-
-                        let use_single_pass_downscale = self.sidebar_reflect_crop_effect.is_some()
-                            && self.sidebar_reflect_down_effect.is_some();
-                        if !use_single_pass_downscale
-                            && (self.sidebar_reflect_down_bmp.is_none()
-                                || self.sidebar_reflect_down_w != down_w
-                                || self.sidebar_reflect_down_h != down_h)
-                        {
-                            if let Some(ref blur) = self.sidebar_reflect_blur_effect {
-                                blur.SetInput(0, None::<&ID2D1Image>, true);
-                            }
-                            if let Some(ref vib) = self.sidebar_reflect_vibrancy_effect {
-                                vib.SetInput(0, None::<&ID2D1Image>, true);
-                            }
-                            let down_props = D2D1_BITMAP_PROPERTIES1 {
-                                pixelFormat: D2D1_PIXEL_FORMAT {
-                                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-                                },
-                                dpiX: 96.0,
-                                dpiY: 96.0,
-                                bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET,
-                                colorContext: std::mem::ManuallyDrop::new(None),
-                            };
-                            if let Ok(dbmp) = self.dc.CreateBitmap(
-                                D2D_SIZE_U {
-                                    width: down_w,
-                                    height: down_h,
-                                },
-                                None,
-                                0,
-                                &down_props,
-                            ) {
-                                self.sidebar_reflect_down_bmp = Some(dbmp);
-                                self.sidebar_reflect_down_w = down_w;
-                                self.sidebar_reflect_down_h = down_h;
-                                self.gpu_staging_dirty = true;
-                            }
-                        }
-
-                        if self.sidebar_reflect_baked_bmp.is_none()
-                            || self.sidebar_reflect_baked_w != down_w
-                            || self.sidebar_reflect_baked_h != down_h
-                        {
-                            let baked_props = D2D1_BITMAP_PROPERTIES1 {
-                                pixelFormat: D2D1_PIXEL_FORMAT {
-                                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-                                },
-                                dpiX: 96.0,
-                                dpiY: 96.0,
-                                bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET,
-                                colorContext: std::mem::ManuallyDrop::new(None),
-                            };
-                            if let Ok(bbmp) = self.dc.CreateBitmap(
-                                D2D_SIZE_U {
-                                    width: down_w,
-                                    height: down_h,
-                                },
-                                None,
-                                0,
-                                &baked_props,
-                            ) {
-                                self.sidebar_reflect_baked_bmp = Some(bbmp);
-                                self.sidebar_reflect_baked_w = down_w;
-                                self.sidebar_reflect_baked_h = down_h;
-                                self.sidebar_reflect_baked_key = None;
-                                self.gpu_staging_dirty = true;
-                            }
-                        }
-
-                        if let (Some(cap_bmp), Some(baked_bmp), Some(blur), Some(mask_brush)) = (
+                        if let (Some(cap_bmp), Some(baked_bmp), Some(blur)) = (
                             self.sidebar_reflect_cap_bmp.clone(),
                             self.sidebar_reflect_baked_bmp.clone(),
                             self.sidebar_reflect_blur_effect.clone(),
-                            self.sidebar_reflect_mask_brush.clone(),
                         ) {
                             let down_bmp_opt = self.sidebar_reflect_down_bmp.clone();
                             let crop_opt = self.sidebar_reflect_crop_effect.clone();
@@ -4757,9 +5012,10 @@ impl D2DRenderer {
                                         right: down_w as f32,
                                         bottom: down_h as f32,
                                     };
-                                    // Single-pass GPU effect chain `cap_bmp -> Crop -> 2DAffineTransform(downscale)
-                                    // -> GaussianBlur -> ColorMatrix -> baked_bmp` eliminates intermediate `down_bmp`
-                                    // SetTarget + Clear + DrawBitmap + Flush #2!
+                                    // Single-pass FP16 GPU effect chain `cap_bmp -> Crop ->
+                                    // 2DAffineTransform(downscale) -> GaussianBlur -> ColorMatrix
+                                    // -> baked_bmp` (unmasked; full-res smooth mask + TPDF dither
+                                    // are applied in FP32 by `HLSL_PS_SIDEBAR_COMPOSITE`).
                                     if let (Some(ref crop), Some(ref down_eff)) =
                                         (&crop_opt, &down_eff_opt)
                                     {
@@ -4859,9 +5115,6 @@ impl D2DRenderer {
                                         };
 
                                     if let Some(reflect_img) = reflect_img {
-                                        let dw_f = down_w as f32;
-                                        let dh_f = down_h as f32;
-                                        let peak_alpha = if is_light { 0.30f32 } else { 0.44f32 };
                                         self.dc.SetTarget(&baked_bmp);
                                         self.dc.SetDpi(96.0, 96.0);
                                         self.dc.SetTransform(&Matrix3x2::identity());
@@ -4872,59 +5125,16 @@ impl D2DRenderer {
                                             a: 0.0,
                                         };
                                         self.dc.Clear(Some(&clear_zero));
-
-                                        mask_brush.SetStartPoint(pt2(0.0, 0.0));
-                                        mask_brush.SetEndPoint(pt2(dw_f, 0.0));
-                                        mask_brush.SetOpacity(1.0);
-                                        let layer_params = D2D1_LAYER_PARAMETERS1 {
-                                            contentBounds: down_rc,
-                                            geometricMask: std::mem::ManuallyDrop::new(None),
-                                            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-                                            maskTransform: Matrix3x2::identity(),
-                                            opacity: peak_alpha,
-                                            opacityBrush: std::mem::ManuallyDrop::new(Some(
-                                                mask_brush.cast().unwrap(),
-                                            )),
-                                            layerOptions: D2D1_LAYER_OPTIONS1_NONE,
-                                        };
-                                        self.dc.PushLayer(&layer_params, None);
-                                        let u0 = (dw_f * 0.20).min(dw_f - 1.5).max(0.5);
-                                        let u1 = (dw_f - 0.5).max(u0 + 0.5);
-                                        let v0 = 0.5f32.min(dh_f * 0.1);
-                                        let v1 = (dh_f - 0.5).max(v0 + 0.5);
-                                        let src_w = (u1 - u0).max(0.5);
-                                        let src_h = (v1 - v0).max(0.5);
-                                        let src_rc = D2D_RECT_F {
-                                            left: u0,
-                                            top: v0,
-                                            right: u1,
-                                            bottom: v1,
-                                        };
-                                        let mirror_xf = Matrix3x2 {
-                                            M11: -(dw_f / src_w),
-                                            M12: 0.0,
-                                            M21: 0.0,
-                                            M22: dh_f / src_h,
-                                            M31: dw_f,
-                                            M32: 0.0,
-                                        };
-                                        self.dc.SetTransform(&mirror_xf);
                                         self.dc.DrawImage(
                                             &reflect_img,
                                             Some(&pt2(0.0, 0.0)),
-                                            Some(&src_rc),
+                                            Some(&down_rc),
                                             D2D1_INTERPOLATION_MODE_LINEAR,
                                             D2D1_COMPOSITE_MODE_SOURCE_OVER,
                                         );
-                                        self.dc.SetTransform(&Matrix3x2::identity());
-                                        self.dc.PopLayer();
-                                        let _ = std::mem::ManuallyDrop::into_inner(
-                                            layer_params.geometricMask,
-                                        );
-                                        let _ = std::mem::ManuallyDrop::into_inner(
-                                            layer_params.opacityBrush,
-                                        );
                                         self.flush_dc();
+                                        self.sidebar_reflect_baked_gen =
+                                            self.sidebar_reflect_baked_gen.wrapping_add(1).max(1);
                                         self.sidebar_reflect_baked_key = desired_cache_key;
                                         self.bump_stat(|st| st.sidebar_reflect_captures += 1);
                                         reflection_ready = true;
@@ -4943,107 +5153,15 @@ impl D2DRenderer {
             }
         }
 
-        // 2. Render smooth frosted-glass base inside `sb_rect` (zero-banding HLSL dither when
-        //    docked; continuous squircle clip when `is_floating_card`). Skipped when
-        //    `preserve_underlay` is true because Z=0 already drew the matching base + album wave.
-        let (base_top, base_bot, top_sheen_a, sb_base_alpha) =
-            self.frosted_sidebar_base_colors(is_light, frosted_tint, reduce_transparency);
-        let frosted_sb_active =
-            !reduce_transparency && self.surface_style == UiSurfaceStyle::FrostedGlass;
-        if !preserve_underlay {
-            let drew_dithered_base = if !is_floating_card && rad <= 0.25 {
-                let w_px = (sb_rect.w * s).ceil().clamp(2.0, 4096.0) as u32;
-                let h_px = (sb_rect.h * s).ceil().clamp(2.0, 4096.0) as u32;
-                let params = DitherAmbientParams {
-                    width_px: w_px,
-                    height_px: h_px,
-                    mode: 0,
-                    dpr: s,
-                    base_top,
-                    base_bot,
-                    orb_pos_rad: [[0.0; 4]; 4],
-                    orb_col: [Color::rgba(0, 0, 0, 0.0); 4],
-                    top_sheen_h_px: 96.0 * s,
-                    top_sheen_alpha: top_sheen_a,
-                    dither_amp_lsb: 1.25,
-                    global_alpha: sb_base_alpha,
-                    origin_geom_px: [0.0; 4],
-                    expand_params: [0.0; 4],
-                };
-                self.draw_dithered_surface_to_rect(DitherSurfaceSlot::Sidebar, sb_rect, params)
-            } else {
-                false
-            };
-            if !drew_dithered_base {
-                self.fill_linear_gradient_rect(
-                    sb_rect,
-                    rad,
-                    sb_rect.x,
-                    sb_rect.y,
-                    sb_rect.x,
-                    sb_rect.bottom(),
-                    base_top.with_alpha(sb_base_alpha),
-                    base_bot.with_alpha(sb_base_alpha),
-                );
-            }
-        }
-
-        // 3. Composite pre-baked mirrored+masked reflection onto `sb_rect` (0 full-res PushLayer
-        //    when docked; single squircle geometric mask only when `is_floating_card`).
+        // 2-4. Single-pass 32-bit float HLSL + zero-mean IGN TPDF spatial-dithered sidebar
+        //      composite: base gradient (when `!preserve_underlay`) + mirrored & smoothly masked
+        //      FP16 reflection + top diffusion glaze. Cached in `LiquidGlassGpu` so repeated
+        //      frames execute a single `DrawBitmap` with 0 D3D11 work!
         let refl_draw_op = if frosted_sb_active {
             (1.22 - 0.65 * sb_base_alpha).clamp(0.40, 1.0)
         } else {
             1.0
         };
-        if reflection_ready {
-            if let Some(baked_bmp) = self.sidebar_reflect_baked_bmp.clone() {
-                unsafe {
-                    let dst_rc = to_d2d_rect(sb_rect);
-                    if rad > 0.25 {
-                        if let Some((unit_geom, qw, qh)) =
-                            self.get_or_create_unit_squircle_geometry(sb_rect.w, sb_rect.h, rad)
-                        {
-                            let geo_mask = unit_geom.cast::<ID2D1Geometry>().ok();
-                            let mask_xf = squircle::unit_squircle_to_rect_matrix(sb_rect, qw, qh);
-                            let layer_params = D2D1_LAYER_PARAMETERS1 {
-                                contentBounds: dst_rc,
-                                geometricMask: std::mem::ManuallyDrop::new(geo_mask),
-                                maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-                                maskTransform: mask_xf,
-                                opacity: 1.0,
-                                opacityBrush: std::mem::ManuallyDrop::new(None),
-                                layerOptions: D2D1_LAYER_OPTIONS1_NONE,
-                            };
-                            self.dc.PushLayer(&layer_params, None);
-                            self.dc.DrawBitmap(
-                                &baked_bmp,
-                                Some(&dst_rc),
-                                refl_draw_op,
-                                D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
-                                None,
-                                None,
-                            );
-                            self.dc.PopLayer();
-                            let _ = std::mem::ManuallyDrop::into_inner(layer_params.geometricMask);
-                            let _ = std::mem::ManuallyDrop::into_inner(layer_params.opacityBrush);
-                        }
-                    } else {
-                        self.dc.DrawBitmap(
-                            &baked_bmp,
-                            Some(&dst_rc),
-                            refl_draw_op,
-                            D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
-                            None,
-                            None,
-                        );
-                    }
-                }
-            }
-        }
-
-        // 4. Frosted glass top diffusion glaze (guarantees >= 4.5:1 WCAG AA contrast even beside
-        //    pure white/yellow/cyan cards in Dark Mode or pure black cards in Light Mode) + crisp
-        //    1 DIP right-edge specular / hairline divider.
         let glaze_col = if frosted_sb_active {
             frosted_tint.with_alpha(if is_light {
                 (0.24 * sb_base_alpha).clamp(0.05, 0.30)
@@ -5055,8 +5173,149 @@ impl D2DRenderer {
         } else {
             frosted_tint.with_alpha(0.18)
         };
+
+        let dw_f = down_w.max(1) as f32;
+        let dh_f = down_h.max(1) as f32;
+        let u0 = (dw_f * 0.20).min(dw_f - 1.5).max(0.5);
+        let u1 = (dw_f - 0.5).max(u0 + 0.5).min(dw_f);
+        let v0 = 0.5f32.min(dh_f * 0.1);
+        let v1 = (dh_f - 0.5).max(v0 + 0.5).min(dh_f);
+        let crop_uv = [u0 / dw_f, v0 / dh_f, u1 / dw_f, v1 / dh_f];
+
+        let w_px = (sb_rect.w * s).ceil().clamp(2.0, 4096.0) as u32;
+        let h_px = (sb_rect.h * s).ceil().clamp(2.0, 4096.0) as u32;
+        let refl_bmp_for_gpu = if reflection_ready {
+            self.sidebar_reflect_baked_bmp.clone()
+        } else {
+            None
+        };
+        let comp_params = SidebarCompositeParams {
+            width_px: w_px,
+            height_px: h_px,
+            mode: 0,
+            reflect_gen: if refl_bmp_for_gpu.is_some() {
+                self.sidebar_reflect_baked_gen
+            } else {
+                0
+            },
+            base_top,
+            base_bot,
+            top_sheen_h_px: 96.0 * s,
+            top_sheen_alpha: top_sheen_a,
+            sb_base_alpha,
+            peak_alpha,
+            refl_draw_op,
+            glaze_col,
+            dither_amp_lsb: 1.25,
+            preserve_underlay,
+            is_mirror: true,
+            crop_uv,
+        };
+        let alloc_gen = self.sidebar_reflect_baked_alloc_gen;
+        let drew_composite = self.draw_dithered_sidebar_composite_to_rect(
+            sb_rect,
+            rad,
+            &comp_params,
+            refl_bmp_for_gpu.as_ref(),
+            alloc_gen,
+        );
+
+        if !drew_composite {
+            if !preserve_underlay {
+                self.fill_linear_gradient_rect(
+                    sb_rect,
+                    rad,
+                    sb_rect.x,
+                    sb_rect.y,
+                    sb_rect.x,
+                    sb_rect.bottom(),
+                    base_top.with_alpha(sb_base_alpha),
+                    base_bot.with_alpha(sb_base_alpha),
+                );
+            }
+            if reflection_ready {
+                if let (Some(baked_bmp), Some(mask_brush)) = (
+                    self.sidebar_reflect_baked_bmp.clone(),
+                    self.sidebar_reflect_mask_brush.clone(),
+                ) {
+                    let geo_mask = if rad > 0.25 {
+                        self.get_or_create_unit_squircle_geometry(sb_rect.w, sb_rect.h, rad)
+                            .and_then(|(g, qw, qh)| {
+                                Some((
+                                    g.cast::<ID2D1Geometry>().ok()?,
+                                    squircle::unit_squircle_to_rect_matrix(sb_rect, qw, qh),
+                                ))
+                            })
+                    } else {
+                        None
+                    };
+                    if rad <= 0.25 || geo_mask.is_some() {
+                        unsafe {
+                            let dst_rc = to_d2d_rect(sb_rect);
+                            mask_brush.SetStartPoint(pt2(sb_rect.x, sb_rect.y));
+                            mask_brush.SetEndPoint(pt2(sb_rect.right(), sb_rect.y));
+                            mask_brush.SetOpacity(1.0);
+                            let (gmask, mxf) = match geo_mask {
+                                Some((g, m)) => (Some(g), m),
+                                None => (None, Matrix3x2::identity()),
+                            };
+                            let layer_params = D2D1_LAYER_PARAMETERS1 {
+                                contentBounds: dst_rc,
+                                geometricMask: std::mem::ManuallyDrop::new(gmask),
+                                maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                                maskTransform: mxf,
+                                opacity: (peak_alpha * refl_draw_op).clamp(0.0, 1.0),
+                                opacityBrush: std::mem::ManuallyDrop::new(Some(
+                                    mask_brush.cast().unwrap(),
+                                )),
+                                layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+                            };
+                            self.dc.PushLayer(&layer_params, None);
+                            let mut saved_xf = Matrix3x2::identity();
+                            self.dc.GetTransform(&mut saved_xf);
+                            let mx = sb_rect.x + sb_rect.right();
+                            let mirror_xf = Matrix3x2 {
+                                M11: -saved_xf.M11,
+                                M12: -saved_xf.M12,
+                                M21: saved_xf.M21,
+                                M22: saved_xf.M22,
+                                M31: mx * saved_xf.M11 + saved_xf.M31,
+                                M32: mx * saved_xf.M12 + saved_xf.M32,
+                            };
+                            self.dc.SetTransform(&mirror_xf);
+                            let src_rc = D2D_RECT_F {
+                                left: u0,
+                                top: v0,
+                                right: u1,
+                                bottom: v1,
+                            };
+                            // Use LINEAR (never HIGH_QUALITY_CUBIC) on the fallback path to avoid
+                            // cubic ringing overshoot on quantized 8-bit targets and keep the
+                            // heavily Gaussian-blurred FP16 field smooth.
+                            self.dc.DrawBitmap(
+                                &baked_bmp,
+                                Some(&dst_rc),
+                                1.0,
+                                D2D1_INTERPOLATION_MODE_LINEAR,
+                                Some(&src_rc),
+                                None,
+                            );
+                            self.dc.SetTransform(&saved_xf);
+                            self.dc.PopLayer();
+                            let _ = std::mem::ManuallyDrop::into_inner(layer_params.geometricMask);
+                            let _ = std::mem::ManuallyDrop::into_inner(layer_params.opacityBrush);
+                        }
+                    }
+                }
+            }
+            if rad > 0.25 {
+                self.fill_rounded_rect(sb_rect, rad, glaze_col);
+            } else {
+                self.fill_rect(sb_rect, glaze_col);
+            }
+        }
+
         if rad > 0.25 {
-            self.fill_rounded_rect(sb_rect, rad, glaze_col);
             let card_rim = if is_light {
                 Color::rgba(0, 0, 0, 0.10)
             } else {
@@ -5064,7 +5323,6 @@ impl D2DRenderer {
             };
             self.stroke_rounded_rect(sb_rect, rad, card_rim, 1.0);
         } else {
-            self.fill_rect(sb_rect, glaze_col);
             if is_light {
                 // Subtle frosted inner highlight + crisp hairline separator
                 self.draw_line(
@@ -5186,7 +5444,7 @@ impl D2DRenderer {
             let cap_h = src_b_px.saturating_sub(src_y_px);
             if cap_w >= 4 && cap_h >= 4 {
                 if let Some(active_tgt) = self.active_draw_target().cloned() {
-                    let (down_div, sigma_down, blur_opt) =
+                    let (raw_down_div, raw_sigma_down, _) =
                         self.sidebar_blur_params(render_tier, s);
                     let (max_down_w, max_down_h) =
                         if self.surface_style == UiSurfaceStyle::FrostedGlass {
@@ -5194,114 +5452,20 @@ impl D2DRenderer {
                         } else {
                             (256.0, 512.0)
                         };
-                    let down_w = ((cap_w as f32) / down_div).ceil().clamp(8.0, max_down_w) as u32;
-                    let down_h = ((cap_h as f32) / down_div).ceil().clamp(16.0, max_down_h) as u32;
-                    unsafe {
-                        let want_premul =
-                            self.premultiplied_swapchain || self.in_lyrics_transition_sheet;
-                        if self.sidebar_reflect_cap_bmp.is_none()
-                            || cap_w > self.sidebar_reflect_cap_w
-                            || cap_h > self.sidebar_reflect_cap_h
-                            || self.sidebar_reflect_cap_premul != want_premul
-                        {
-                            let alloc_w = ((cap_w + 31) & !31).clamp(64, self.width_px.max(64));
-                            let alloc_h = ((cap_h + 31) & !31).clamp(64, self.height_px.max(64));
-                            let props = D2D1_BITMAP_PROPERTIES1 {
-                                pixelFormat: D2D1_PIXEL_FORMAT {
-                                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                                    alphaMode: if want_premul {
-                                        D2D1_ALPHA_MODE_PREMULTIPLIED
-                                    } else {
-                                        D2D1_ALPHA_MODE_IGNORE
-                                    },
-                                },
-                                dpiX: 96.0,
-                                dpiY: 96.0,
-                                bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
-                                colorContext: std::mem::ManuallyDrop::new(None),
-                            };
-                            if let Ok(bmp) = self.dc.CreateBitmap(
-                                D2D_SIZE_U {
-                                    width: alloc_w,
-                                    height: alloc_h,
-                                },
-                                None,
-                                0,
-                                &props,
-                            ) {
-                                self.sidebar_reflect_cap_bmp = Some(bmp);
-                                self.sidebar_reflect_cap_w = alloc_w;
-                                self.sidebar_reflect_cap_h = alloc_h;
-                                self.sidebar_reflect_cap_premul = want_premul;
-                                self.gpu_staging_dirty = true;
-                            }
-                        }
-                        if self.sidebar_reflect_down_bmp.is_none()
-                            || self.sidebar_reflect_down_w != down_w
-                            || self.sidebar_reflect_down_h != down_h
-                        {
-                            if let Some(ref blur) = self.sidebar_reflect_blur_effect {
-                                blur.SetInput(0, None::<&ID2D1Image>, true);
-                            }
-                            if let Some(ref vib) = self.sidebar_reflect_vibrancy_effect {
-                                vib.SetInput(0, None::<&ID2D1Image>, true);
-                            }
-                            let down_props = D2D1_BITMAP_PROPERTIES1 {
-                                pixelFormat: D2D1_PIXEL_FORMAT {
-                                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-                                },
-                                dpiX: 96.0,
-                                dpiY: 96.0,
-                                bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET,
-                                colorContext: std::mem::ManuallyDrop::new(None),
-                            };
-                            if let Ok(dbmp) = self.dc.CreateBitmap(
-                                D2D_SIZE_U {
-                                    width: down_w,
-                                    height: down_h,
-                                },
-                                None,
-                                0,
-                                &down_props,
-                            ) {
-                                self.sidebar_reflect_down_bmp = Some(dbmp);
-                                self.sidebar_reflect_down_w = down_w;
-                                self.sidebar_reflect_down_h = down_h;
-                                self.gpu_staging_dirty = true;
-                            }
-                        }
-                        if self.sidebar_reflect_baked_bmp.is_none()
-                            || self.sidebar_reflect_baked_w != down_w
-                            || self.sidebar_reflect_baked_h != down_h
-                        {
-                            let baked_props = D2D1_BITMAP_PROPERTIES1 {
-                                pixelFormat: D2D1_PIXEL_FORMAT {
-                                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-                                },
-                                dpiX: 96.0,
-                                dpiY: 96.0,
-                                bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET,
-                                colorContext: std::mem::ManuallyDrop::new(None),
-                            };
-                            if let Ok(bbmp) = self.dc.CreateBitmap(
-                                D2D_SIZE_U {
-                                    width: down_w,
-                                    height: down_h,
-                                },
-                                None,
-                                0,
-                                &baked_props,
-                            ) {
-                                self.sidebar_reflect_baked_bmp = Some(bbmp);
-                                self.sidebar_reflect_baked_w = down_w;
-                                self.sidebar_reflect_baked_h = down_h;
-                                self.sidebar_reflect_baked_key = None;
-                                self.gpu_staging_dirty = true;
-                            }
-                        }
+                    let (down_w, down_h, sigma_down) = Self::resolve_sidebar_downscale(
+                        cap_w,
+                        cap_h,
+                        raw_down_div,
+                        raw_sigma_down,
+                        max_down_w,
+                        max_down_h,
+                    );
+                    let blur_opt = D2D1_GAUSSIANBLUR_OPTIMIZATION_BALANCED.0 as u32;
+                    self.ensure_sidebar_cap_bmp(cap_w, cap_h);
+                    self.ensure_sidebar_down_bmp(down_w, down_h);
+                    self.ensure_sidebar_baked_bmp(down_w, down_h);
 
+                    unsafe {
                         if let (
                             Some(cap_bmp),
                             Some(down_bmp),
@@ -5362,7 +5526,7 @@ impl D2DRenderer {
                                     self.flush_dc();
 
                                     blur.SetInput(0, &down_bmp, true);
-                                    let frost_sigma = (sigma_down * 0.72).clamp(2.5, 18.0);
+                                    let frost_sigma = (sigma_down * 0.72).clamp(2.5, 28.0);
                                     let border_mode = D2D1_BORDER_MODE_HARD.0 as u32;
                                     let _ = blur.SetValue(
                                         D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32,
@@ -5427,6 +5591,8 @@ impl D2DRenderer {
                                             D2D1_COMPOSITE_MODE_SOURCE_OVER,
                                         );
                                         self.flush_dc();
+                                        self.sidebar_reflect_baked_gen =
+                                            self.sidebar_reflect_baked_gen.wrapping_add(1).max(1);
                                         self.sidebar_reflect_baked_key = None;
                                         drew_live_blur = true;
                                     }
@@ -5436,18 +5602,6 @@ impl D2DRenderer {
                                     self.dc.SetDpi(main_dpi, main_dpi);
                                     self.dc.SetTransform(&saved_xf);
                                     self.resume_dirty_clip();
-
-                                    if drew_live_blur {
-                                        let dst_rc = to_d2d_rect(vis_rect);
-                                        self.dc.DrawBitmap(
-                                            &baked_bmp,
-                                            Some(&dst_rc),
-                                            1.0,
-                                            D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
-                                            None,
-                                            None,
-                                        );
-                                    }
                                 }
                             }
                         }
@@ -5521,29 +5675,86 @@ impl D2DRenderer {
             Some(t) => t.glaze_color(veil_bot),
             None => veil_bot,
         };
-        self.fill_linear_gradient_rect(
+        let sheen_h = 88.0f32.min(vis_rect.h);
+        let sheen_a = if sheen_h > 4.0 {
+            if is_light { 0.14 } else { 0.045 }
+        } else {
+            0.0
+        };
+        let w_px = (vis_rect.w * s).ceil().clamp(2.0, 4096.0) as u32;
+        let h_px = (vis_rect.h * s).ceil().clamp(2.0, 4096.0) as u32;
+        let blur_bmp_for_gpu = if drew_live_blur {
+            self.sidebar_reflect_baked_bmp.clone()
+        } else {
+            None
+        };
+        let comp_params = SidebarCompositeParams {
+            width_px: w_px,
+            height_px: h_px,
+            mode: 1,
+            reflect_gen: if blur_bmp_for_gpu.is_some() {
+                self.sidebar_reflect_baked_gen
+            } else {
+                0
+            },
+            base_top: veil_top,
+            base_bot: veil_bot,
+            top_sheen_h_px: sheen_h * s,
+            top_sheen_alpha: sheen_a,
+            sb_base_alpha: 1.0,
+            peak_alpha: 1.0,
+            refl_draw_op: 1.0,
+            glaze_col: Color::rgba(0, 0, 0, 0.0),
+            dither_amp_lsb: 1.25,
+            preserve_underlay: false,
+            is_mirror: false,
+            crop_uv: [0.0, 0.0, 1.0, 1.0],
+        };
+        let alloc_gen = self.sidebar_reflect_baked_alloc_gen;
+        let drew_composite = self.draw_dithered_sidebar_composite_to_rect(
             vis_rect,
             0.0,
-            vis_rect.x,
-            vis_rect.y,
-            vis_rect.x,
-            vis_rect.bottom(),
-            veil_top,
-            veil_bot,
+            &comp_params,
+            blur_bmp_for_gpu.as_ref(),
+            alloc_gen,
         );
-        // Whisper-soft top glass sheen + crisp right-edge separator
-        let sheen_h = 88.0f32.min(vis_rect.h);
-        if sheen_h > 4.0 {
+        if !drew_composite {
+            if let Some(ref baked_bmp) = blur_bmp_for_gpu {
+                unsafe {
+                    let dst_rc = to_d2d_rect(vis_rect);
+                    self.dc.DrawBitmap(
+                        baked_bmp,
+                        Some(&dst_rc),
+                        1.0,
+                        D2D1_INTERPOLATION_MODE_LINEAR,
+                        None,
+                        None,
+                    );
+                }
+            }
             self.fill_linear_gradient_rect(
-                RectF::new(vis_rect.x, vis_rect.y, vis_rect.w, sheen_h),
+                vis_rect,
                 0.0,
                 vis_rect.x,
                 vis_rect.y,
                 vis_rect.x,
-                vis_rect.y + sheen_h,
-                Color::rgba(255, 255, 255, if is_light { 0.14 } else { 0.045 }),
-                Color::rgba(255, 255, 255, 0.0),
+                vis_rect.bottom(),
+                veil_top,
+                veil_bot,
             );
+            // Whisper-soft top glass sheen + crisp right-edge separator
+            if sheen_h > 4.0 {
+                self.fill_linear_gradient_rect(
+                    RectF::new(vis_rect.x, vis_rect.y, vis_rect.w, sheen_h),
+                    0.0,
+                    vis_rect.x,
+                    vis_rect.y,
+                    vis_rect.x,
+                    vis_rect.y + sheen_h,
+                    Color::rgba(255, 255, 255, sheen_a),
+                    Color::rgba(255, 255, 255, 0.0),
+                );
+            }
         }
         if is_light {
             self.draw_line(
@@ -5908,5 +6119,454 @@ impl D2DRenderer {
             Color::rgba(0, 0, 0, 0.0),
         );
     }
+}
 
+#[cfg(test)]
+mod sidebar_banding_tests {
+    use super::*;
+    use windows::core::{w, PCWSTR};
+    use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassW, CS_HREDRAW, CS_VREDRAW,
+        WNDCLASSW, WS_EX_NOREDIRECTIONBITMAP, WS_POPUP,
+    };
+
+    struct BandingMetrics {
+        median_std_y: f64,
+        median_detrended_std_y: f64,
+        max_col_jump: f64,
+        mean_luma_left: f64,
+        mean_luma_right: f64,
+    }
+
+    fn measure_sidebar_banding(
+        bgra: &[u8],
+        stride_w: u32,
+        x_start: u32,
+        x_end: u32,
+        y_start: u32,
+        y_end: u32,
+    ) -> BandingMetrics {
+        let mut col_means = Vec::with_capacity((x_end - x_start) as usize);
+        let mut col_stds = Vec::with_capacity((x_end - x_start) as usize);
+        let mut col_detrended_stds = Vec::with_capacity((x_end - x_start) as usize);
+        let n = (y_end - y_start) as f64;
+        let t_mean = (n - 1.0) * 0.5;
+        let t_var: f64 = (0..(y_end - y_start))
+            .map(|k| {
+                let d = k as f64 - t_mean;
+                d * d
+            })
+            .sum::<f64>()
+            .max(1e-9);
+
+        for x in x_start..x_end {
+            let mut vals = Vec::with_capacity((y_end - y_start) as usize);
+            let mut sum = 0.0f64;
+            for y in y_start..y_end {
+                let i = ((y * stride_w + x) * 4) as usize;
+                let b = bgra[i] as f64;
+                let g = bgra[i + 1] as f64;
+                let r = bgra[i + 2] as f64;
+                let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                vals.push(luma);
+                sum += luma;
+            }
+            let mean = sum / n;
+            let var = vals.iter().map(|&v| (v - mean) * (v - mean)).sum::<f64>() / n;
+            let cov: f64 = vals
+                .iter()
+                .enumerate()
+                .map(|(k, &v)| (k as f64 - t_mean) * (v - mean))
+                .sum();
+            let slope = cov / t_var;
+            let dvar: f64 = vals
+                .iter()
+                .enumerate()
+                .map(|(k, &v)| {
+                    let fit = mean + slope * (k as f64 - t_mean);
+                    (v - fit) * (v - fit)
+                })
+                .sum::<f64>()
+                / n;
+            col_means.push(mean);
+            col_stds.push(var.sqrt());
+            col_detrended_stds.push(dvar.sqrt());
+        }
+        col_stds.sort_by(|a, b| a.total_cmp(b));
+        col_detrended_stds.sort_by(|a, b| a.total_cmp(b));
+        let mid = col_stds.len() / 2;
+        let max_col_jump = col_means
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0f64, f64::max);
+        BandingMetrics {
+            median_std_y: col_stds[mid],
+            median_detrended_std_y: col_detrended_stds[mid],
+            max_col_jump,
+            mean_luma_left: col_means.first().copied().unwrap_or(0.0),
+            mean_luma_right: col_means.last().copied().unwrap_or(0.0),
+        }
+    }
+
+    fn draw_realistic_cards(r: &mut D2DRenderer, is_light: bool) {
+        if is_light {
+            r.fill_rounded_rect(RectF::new(268.0, 28.0, 260.0, 112.0), 14.0, Color::rgb(138, 92, 198));
+            r.fill_rounded_rect(RectF::new(244.0, 170.0, 290.0, 380.0), 14.0, Color::rgb(78, 128, 212));
+            r.fill_rounded_rect(RectF::new(268.0, 584.0, 260.0, 196.0), 14.0, Color::rgb(218, 118, 52));
+        } else {
+            r.fill_rounded_rect(RectF::new(268.0, 28.0, 260.0, 112.0), 14.0, Color::rgb(148, 86, 218));
+            r.fill_rounded_rect(RectF::new(244.0, 170.0, 290.0, 380.0), 14.0, Color::rgb(46, 152, 228));
+            r.fill_rounded_rect(RectF::new(268.0, 584.0, 260.0, 196.0), 14.0, Color::rgb(232, 132, 54));
+        }
+    }
+
+    fn blit_boosted_strip(
+        dst: &mut [u8],
+        dst_w: usize,
+        dst_x0: usize,
+        src: &[u8],
+        src_w: usize,
+        strip_w: usize,
+        h: usize,
+        gain: f32,
+    ) {
+        let mut sum_r = 0.0f64;
+        let mut sum_g = 0.0f64;
+        let mut sum_b = 0.0f64;
+        let count = ((strip_w - 4) * (h - 200)) as f64;
+        for y in 100..(h - 100) {
+            for x in 2..(strip_w - 2) {
+                let i = (y * src_w + x) * 4;
+                sum_b += src[i] as f64;
+                sum_g += src[i + 1] as f64;
+                sum_r += src[i + 2] as f64;
+            }
+        }
+        let mr = (sum_r / count) as f32;
+        let mg = (sum_g / count) as f32;
+        let mb = (sum_b / count) as f32;
+        for y in 0..h {
+            for x in 0..strip_w {
+                let si = (y * src_w + x) * 4;
+                let di = (y * dst_w + dst_x0 + x) * 4;
+                dst[di] = (128.0 + (src[si] as f32 - mb) * gain).clamp(0.0, 255.0).round() as u8;
+                dst[di + 1] =
+                    (128.0 + (src[si + 1] as f32 - mg) * gain).clamp(0.0, 255.0).round() as u8;
+                dst[di + 2] =
+                    (128.0 + (src[si + 2] as f32 - mr) * gain).clamp(0.0, 255.0).round() as u8;
+                dst[di + 3] = 255;
+            }
+        }
+    }
+
+    #[test]
+    fn sidebar_frosted_glass_zero_banding_fp16_and_tpdf_dither_proof() {
+        // 1. Verify backward-compatible `sidebar_reflect_tier_params` & isotropic downscale floor
+        let (eco_div, eco_sig, _) =
+            D2DRenderer::sidebar_reflect_tier_params(VisualRenderTier::Eco, 1.0);
+        assert_eq!(eco_div, 8.0);
+        let (dw, dh, eff_sig) =
+            D2DRenderer::resolve_sidebar_downscale(168, 820, eco_div, eco_sig, 256.0, 512.0);
+        assert_eq!(dw, 48, "Eco tier must keep at least 48 horizontal texels");
+        assert!(dh >= 200, "Eco tier must scale down_h isotropically, got {dh}");
+        assert!(
+            ((eff_sig * (168.0 / dw as f32)) - (eco_sig * eco_div)).abs() < 2.0,
+            "World-space blur sigma must stay invariant after floor clamping: eff_sig={eff_sig}"
+        );
+
+        // 2. Spin up real 1280x820 offscreen D2D/D3D11 renderer
+        unsafe extern "system" fn wnd_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+            DefWindowProcW(h, m, w, l)
+        }
+        let com_ok = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok() };
+        let hwnd = unsafe {
+            let hinst: HINSTANCE = GetModuleHandleW(None).unwrap_or_default().into();
+            let cls = w!("AMLightSidebarBandingQaHost");
+            let wc = WNDCLASSW {
+                style: CS_HREDRAW | CS_VREDRAW,
+                lpfnWndProc: Some(wnd_proc),
+                hInstance: hinst,
+                lpszClassName: cls,
+                ..Default::default()
+            };
+            let _ = RegisterClassW(&wc);
+            CreateWindowExW(
+                WS_EX_NOREDIRECTIONBITMAP,
+                cls,
+                PCWSTR(w!("AM Light Sidebar Banding QA").as_ptr()),
+                WS_POPUP,
+                0,
+                0,
+                1280,
+                820,
+                None,
+                None,
+                Some(hinst),
+                None,
+            )
+            .expect("CreateWindowExW for sidebar banding QA")
+        };
+
+        const W: u32 = 1280;
+        const H: u32 = 820;
+        let sb_rect = RectF::new(0.0, 0.0, 240.0, H as f32);
+        let mut renderer = D2DRenderer::new(hwnd, W, H, 1.0).expect("D2DRenderer::new");
+        let proof_dir = std::env::var("AM_LIGHT_SIDEBAR_PROOF_DIR")
+            .ok()
+            .map(std::path::PathBuf::from);
+        if let Some(ref d) = proof_dir {
+            let _ = std::fs::create_dir_all(d);
+        }
+
+        let dark_tint = Theme::SIDEBAR_GLASS;
+        let light_tint = Color::rgb(242, 242, 247);
+
+        let run_reflect_case = |r: &mut D2DRenderer,
+                                label: &str,
+                                is_light: bool,
+                                style: UiSurfaceStyle,
+                                tier: VisualRenderTier,
+                                fp: u64,
+                                png_name: Option<&str>|
+         -> (Vec<u8>, BandingMetrics) {
+            r.set_light_mode(is_light);
+            r.set_surface_style(style);
+            r.set_frosted_glass_opacity(DEFAULT_FROSTED_GLASS_OPACITY);
+            r.set_frosted_glass_resolution(DEFAULT_FROSTED_GLASS_RESOLUTION);
+            r.begin_draw(if is_light {
+                Color::rgb(248, 249, 252)
+            } else {
+                Theme::BG_PRIMARY
+            });
+            draw_realistic_cards(r, is_light);
+            r.draw_frosted_sidebar_with_right_reflection_ex(
+                sb_rect,
+                168.0,
+                is_light,
+                if is_light { light_tint } else { dark_tint },
+                false,
+                tier,
+                false,
+                0.0,
+                Some(fp),
+                false,
+            );
+            r.end_draw_and_present(false);
+            assert_eq!(r.total_d2d_end_draw_errors(), 0, "{label}: end_draw error");
+            if let (Some(ref d), Some(name)) = (&proof_dir, png_name) {
+                r.save_backbuffer_to_png(&d.join(name))
+                    .unwrap_or_else(|e| panic!("save {name}: {e}"));
+            }
+            let (bw, _bh, bgra) = r.readback_backbuffer_bgra().expect("readback");
+            let m = measure_sidebar_banding(&bgra, bw, 40, 220, 280, 440);
+            eprintln!(
+                "[sidebar-banding {label}] median_std_y={:.3} detrended_std_y={:.3} max_col_jump={:.3} luma_40={:.1} luma_219={:.1}",
+                m.median_std_y, m.median_detrended_std_y, m.max_col_jump, m.mean_luma_left, m.mean_luma_right
+            );
+            (bgra, m)
+        };
+
+        // Case 1: Dark Mode + Eco Tier + FrostedGlass (worst-case vertical stripes)
+        let (px_df, m_df) = run_reflect_case(
+            &mut renderer,
+            "dark_eco_frosted",
+            false,
+            UiSurfaceStyle::FrostedGlass,
+            VisualRenderTier::Eco,
+            0x1001,
+            Some("sb_dark_eco_frosted_1280x820.png"),
+        );
+        // Confirm FP16 baked target when supported by the D2D device context
+        unsafe {
+            if renderer
+                .dc
+                .IsDxgiFormatSupported(DXGI_FORMAT_R16G16B16A16_FLOAT)
+                .as_bool()
+            {
+                let bmp = renderer
+                    .sidebar_reflect_baked_bmp
+                    .as_ref()
+                    .expect("baked bmp");
+                assert_eq!(
+                    bmp.GetPixelFormat().format,
+                    DXGI_FORMAT_R16G16B16A16_FLOAT,
+                    "sidebar_reflect_baked_bmp must use FP16 when supported"
+                );
+            }
+        }
+        // Cache hit verification on identical second frame (0 captures, 1 hit)
+        let (px_df2, _) = run_reflect_case(
+            &mut renderer,
+            "dark_eco_frosted_cached",
+            false,
+            UiSurfaceStyle::FrostedGlass,
+            VisualRenderTier::Eco,
+            0x1001,
+            None,
+        );
+        let st_hit = renderer.frame_stats();
+        assert_eq!(st_hit.sidebar_reflect_captures, 0);
+        assert_eq!(st_hit.sidebar_reflect_cache_hits, 1);
+        assert_eq!(px_df, px_df2, "cached composite must match freshly baked frame bit-for-bit");
+
+        // Changing opacity with same fp must invalidate the baked cache key and never serve stale pixels
+        renderer.set_frosted_glass_opacity(0.32);
+        renderer.begin_draw(Theme::BG_PRIMARY);
+        draw_realistic_cards(&mut renderer, false);
+        renderer.draw_frosted_sidebar_with_right_reflection_ex(
+            sb_rect,
+            168.0,
+            false,
+            dark_tint,
+            false,
+            VisualRenderTier::Eco,
+            false,
+            0.0,
+            Some(0x1001),
+            false,
+        );
+        renderer.end_draw_and_present(false);
+        assert_eq!(renderer.frame_stats().sidebar_reflect_cache_hits, 0);
+        assert_eq!(renderer.frame_stats().sidebar_reflect_captures, 1);
+        renderer.set_frosted_glass_opacity(DEFAULT_FROSTED_GLASS_OPACITY);
+
+        // Case 2: Dark Mode + Eco Tier + LiquidGlass
+        let (px_dl, m_dl) = run_reflect_case(
+            &mut renderer,
+            "dark_eco_liquid",
+            false,
+            UiSurfaceStyle::LiquidGlass,
+            VisualRenderTier::Eco,
+            0x1002,
+            Some("sb_dark_eco_liquid_1280x820.png"),
+        );
+
+        // Case 3: Light Mode + Eco Tier + FrostedGlass
+        let (px_lf, m_lf) = run_reflect_case(
+            &mut renderer,
+            "light_eco_frosted",
+            true,
+            UiSurfaceStyle::FrostedGlass,
+            VisualRenderTier::Eco,
+            0x1003,
+            Some("sb_light_eco_frosted_1280x820.png"),
+        );
+
+        // Also smoke Balanced, Lossless, preserve_underlay, and floating squircle card
+        for &(tier, preserve, floating, fp) in &[
+            (VisualRenderTier::Balanced, false, false, 0x2001u64),
+            (VisualRenderTier::Lossless, false, false, 0x2002u64),
+            (VisualRenderTier::Eco, true, false, 0x2003u64),
+            (VisualRenderTier::Eco, false, true, 0x2004u64),
+        ] {
+            renderer.set_light_mode(false);
+            renderer.set_surface_style(UiSurfaceStyle::FrostedGlass);
+            renderer.begin_draw(Color::rgb(18, 48, 42));
+            draw_realistic_cards(&mut renderer, false);
+            renderer.draw_frosted_sidebar_with_right_reflection_ex(
+                if floating {
+                    RectF::new(10.0, 10.0, 224.0, (H - 20) as f32)
+                } else {
+                    sb_rect
+                },
+                168.0,
+                false,
+                dark_tint,
+                false,
+                tier,
+                floating,
+                if floating { 18.0 } else { 0.0 },
+                Some(fp),
+                preserve,
+            );
+            renderer.end_draw_and_present(false);
+            assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+        }
+
+        // Case 4: Custom-bg smooth horizontal gradient behind frosted sidebar
+        renderer.set_light_mode(false);
+        renderer.set_surface_style(UiSurfaceStyle::FrostedGlass);
+        renderer.set_frosted_glass_opacity(0.45);
+        renderer.set_glass_refraction_blend(1.0);
+        renderer.begin_draw(Theme::BG_PRIMARY);
+        renderer.fill_linear_gradient_rect(
+            RectF::new(0.0, 0.0, W as f32, H as f32),
+            0.0,
+            0.0,
+            0.0,
+            420.0,
+            0.0,
+            Color::rgb(24, 28, 44),
+            Color::rgb(78, 124, 178),
+        );
+        renderer.draw_frosted_custom_bg_sidebar(
+            sb_rect,
+            false,
+            dark_tint,
+            false,
+            VisualRenderTier::Eco,
+            false,
+            true,
+        );
+        renderer.end_draw_and_present(false);
+        assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+        let (bw_cb, _, px_cb) = renderer.readback_backbuffer_bgra().expect("readback custom bg");
+        let m_cb = measure_sidebar_banding(&px_cb, bw_cb, 40, 220, 280, 440);
+        eprintln!(
+            "[sidebar-banding custom_bg_eco_frosted] median_std_y={:.3} detrended_std_y={:.3} max_col_jump={:.3} luma_40={:.1} luma_219={:.1}",
+            m_cb.median_std_y, m_cb.median_detrended_std_y, m_cb.max_col_jump, m_cb.mean_luma_left, m_cb.mean_luma_right
+        );
+
+        for (label, m) in [
+            ("dark_eco_frosted", &m_df),
+            ("dark_eco_liquid", &m_dl),
+            ("light_eco_frosted", &m_lf),
+            ("custom_bg_eco_frosted", &m_cb),
+        ] {
+            assert!(
+                (0.15..=1.5).contains(&m.median_detrended_std_y),
+                "{label}: expected sub-LSB vertical dither variation in [0.15, 1.5], got detrended={:.3} raw={:.3}",
+                m.median_detrended_std_y,
+                m.median_std_y
+            );
+            assert!(
+                m.max_col_jump < 0.75,
+                "{label}: vertical staircase column-mean jump must stay < 0.75 LSB, got {:.3}",
+                m.max_col_jump
+            );
+        }
+
+        if let Some(ref d) = proof_dir {
+            let mut compare = vec![0u8; (W as usize) * (H as usize) * 4];
+            for px in compare.chunks_exact_mut(4) {
+                px[0] = 24;
+                px[1] = 22;
+                px[2] = 22;
+                px[3] = 255;
+            }
+            for (idx, src) in [&px_df, &px_dl, &px_lf, &px_cb].iter().enumerate() {
+                let x0 = 64 + idx * (240 + 64);
+                blit_boosted_strip(&mut compare, W as usize, x0, src, W as usize, 240, H as usize, 4.0);
+            }
+            renderer
+                .write_bgra_to_png(
+                    W,
+                    H,
+                    &compare,
+                    &d.join("sb_banding_contrast_boost_compare_1280x820.png"),
+                )
+                .expect("save sb_banding_contrast_boost_compare_1280x820.png");
+        }
+
+        drop(renderer);
+        unsafe {
+            let _ = DestroyWindow(hwnd);
+            if com_ok {
+                CoUninitialize();
+            }
+        }
+    }
 }

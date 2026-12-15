@@ -264,6 +264,43 @@ pub struct DitherAmbientParams {
     pub expand_params: [f32; 4],
 }
 
+/// Parameters for the 32-bit float HLSL + zero-mean IGN TPDF spatial-dithered sidebar
+/// reflection and custom-background frosted-glass composite shader.
+#[derive(Clone, Copy, Debug)]
+pub struct SidebarCompositeParams {
+    pub width_px: u32,
+    pub height_px: u32,
+    /// `0` = right-content reflection (`base [+ sheen] -> mirrored/masked reflect -> glaze`),
+    /// `1` = custom-background frosted sidebar (`[optional blurred bg] -> vertical veil -> sheen`).
+    pub mode: u32,
+    /// Monotonic generation ID of the sampled reflection/blur texture (`0` when absent).
+    /// Included in the surface cache hash so repeated frames with unchanged inputs do 0 D3D11 work.
+    pub reflect_gen: u64,
+    /// Mode 0: top base gradient color; Mode 1: top veil color (`.a` = top veil opacity).
+    pub base_top: Color,
+    /// Mode 0: bottom base gradient color; Mode 1: bottom veil color (`.a` = bottom veil opacity).
+    pub base_bot: Color,
+    pub top_sheen_h_px: f32,
+    pub top_sheen_alpha: f32,
+    /// Mode 0 base gradient opacity (`1.0` for `LiquidGlass`, `frosted_fill_alpha` for `FrostedGlass`).
+    pub sb_base_alpha: f32,
+    /// Mode 0 horizontal mask peak opacity (`0.44` dark / `0.30` light).
+    pub peak_alpha: f32,
+    /// Mode 0 reflection draw opacity multiplier.
+    pub refl_draw_op: f32,
+    /// Mode 0 top diffusion glaze color (`.a` = glaze opacity).
+    pub glaze_col: Color,
+    /// Spatial TPDF dither amplitude in 8-bit LSB units (e.g. `1.25` -> `[-1.25/255, +1.25/255]`).
+    pub dither_amp_lsb: f32,
+    /// Mode 0: when `true`, skips the base gradient and outputs premultiplied reflection + glaze
+    /// so an expanding album-color underlay remains visible underneath.
+    pub preserve_underlay: bool,
+    /// When `true`, flips horizontal texture sampling (`crop_uv[2] -> crop_uv[0]`).
+    pub is_mirror: bool,
+    /// Normalized `[u0, v0, u1, v1]` crop rectangle inside the sampled reflection texture.
+    pub crop_uv: [f32; 4],
+}
+
 /// Result of rendering a Liquid Glass tile into the shared DXGI/D2D atlas.
 #[derive(Clone, Copy, Debug)]
 pub struct RenderedGlassTile {
@@ -1182,12 +1219,29 @@ float4 main(PSIn i) : SV_Target {
 }
 "#;
 
+/// Shared zero-mean Interleaved Gradient Noise (IGN) Triangular-PDF (TPDF) spatial dither helper
+/// reused across ambient backdrop and frosted sidebar composite pixel shaders.
+macro_rules! hlsl_ign_tpdf_dither {
+    () => {
+        r#"float ign(float2 p) {
+    return frac(52.9829189 * frac(dot(p, float2(0.06711056, 0.00583715))));
+}
+
+float tpdfDither(float2 px) {
+    float u1 = ign(px);
+    float u2 = ign(px.yx + float2(37.0, 17.0));
+    return u1 + u2 - 1.0; // zero-mean triangular PDF in [-1.0, +1.0]
+}"#
+    };
+}
+
 /// 32-bit float HLSL + zero-mean Interleaved Gradient Noise (IGN) Triangular-PDF (TPDF) spatial
 /// dither shader eliminating 8-bit & 6-bit+FRC staircase banding on:
 /// - Mode 0: Left Sidebar & Solid Custom Background gradients + smooth Gaussian artwork ambient orbs
 /// - Mode 1: Album-click expanding multi-lobe album-color backdrop wash
 /// - Mode 2: Airy rounded-rectangle SDF elevation shadow for Lyrics / Hero album covers
-const HLSL_PS_AMBIENT_BACKDROP: &str = r#"
+const HLSL_PS_AMBIENT_BACKDROP: &str = concat!(
+    r#"
 cbuffer AmbientCB : register(b0) {
     float4 uRectInfo;     // xy = surface size px, z = mode (0=ambient/sidebar, 1=album_expand, 2=cover_shadow), w = dpr
     float4 uBaseTop;      // rgb = top base color, a = base opacity / tint weight
@@ -1199,15 +1253,9 @@ cbuffer AmbientCB : register(b0) {
     float4 uExpandParams; // x = expand_t, y = radius_px, z = spread_px, w = vertical_fade_strength
 };
 
-float ign(float2 p) {
-    return frac(52.9829189 * frac(dot(p, float2(0.06711056, 0.00583715))));
-}
-
-float tpdfDither(float2 px) {
-    float u1 = ign(px);
-    float u2 = ign(px.yx + float2(37.0, 17.0));
-    return u1 + u2 - 1.0; // zero-mean triangular PDF in [-1.0, +1.0]
-}
+"#,
+    hlsl_ign_tpdf_dither!(),
+    r#"
 
 static const float AMB_SQUIRCLE_SHOULDER_MULT = 1.528665;
 static const float AMB_SQUIRCLE_SMOOTHING = 0.60;
@@ -1401,7 +1449,144 @@ float4 main(PSIn i) : SV_Target {
     float outA = saturate(uSheen.w);
     return float4(col * outA, outA);
 }
-"#;
+"#
+);
+
+/// 32-bit float HLSL + zero-mean IGN TPDF spatial-dithered frosted sidebar composite shader.
+/// Eliminates vertical staircase banding on 8-bit swapchains by evaluating the smooth C1 monotone
+/// cubic horizontal reflection fade mask, blending base/reflection/glaze (or custom-bg blur/veil)
+/// in full FP32, and dithering once immediately before `BGRA8_UNORM` quantization.
+const HLSL_PS_SIDEBAR_COMPOSITE: &str = concat!(
+    r#"
+Texture2D<float4> gReflect : register(t0);
+SamplerState gLin : register(s0);
+
+cbuffer SidebarCompositeCB : register(b0) {
+    float4 uRectInfo;     // xy = output size px, z = mode (0=reflection, 1=custom_bg), w = has_reflect (0/1)
+    float4 uFlags;        // x = preserve_underlay (0/1), y = is_mirror (0/1), z = sb_base_alpha, w = peak_alpha * refl_draw_op
+    float4 uBaseTop;      // rgba
+    float4 uBaseBot;      // rgba
+    float4 uGlazeCol;     // rgba
+    float4 uSheenDither;  // x = top_sheen_h_px, y = top_sheen_alpha, z = dither_amp_lsb, w = unused
+    float4 uCropUv;       // [u0, v0, u1, v1]
+};
+
+struct PSIn {
+    float4 pos : SV_Position;
+    float2 uv  : TEXCOORD0;
+};
+
+"#,
+    hlsl_ign_tpdf_dither!(),
+    r#"
+
+float hermiteSeg(float t, float h, float y0, float y1, float m0, float m1) {
+    float t2 = t * t;
+    float t3 = t2 * t;
+    return (2.0 * t3 - 3.0 * t2 + 1.0) * y0
+         + (t3 - 2.0 * t2 + t) * (h * m0)
+         + (-2.0 * t3 + 3.0 * t2) * y1
+         + (t3 - t2) * (h * m1);
+}
+
+// Strictly monotonic C1 Fritsch-Carlson cubic Hermite through the 6 sidebar reflection stops:
+// (0.00, 0.00), (0.28, 0.03), (0.54, 0.18), (0.78, 0.56), (0.92, 0.88), (1.00, 1.00).
+// Eliminates piecewise-linear slope-kink Mach bands while matching the exact visual falloff.
+float evalSidebarMask(float u) {
+    float x = saturate(u);
+    if (x <= 0.28) {
+        return saturate(hermiteSeg(x / 0.28, 0.28, 0.00, 0.03, 0.0, 0.18227));
+    }
+    if (x <= 0.54) {
+        return saturate(hermiteSeg((x - 0.28) / 0.26, 0.26, 0.03, 0.18, 0.18227, 0.85100));
+    }
+    if (x <= 0.78) {
+        return saturate(hermiteSeg((x - 0.54) / 0.24, 0.24, 0.18, 0.56, 0.85100, 1.90105));
+    }
+    if (x <= 0.92) {
+        return saturate(hermiteSeg((x - 0.78) / 0.14, 0.14, 0.56, 0.88, 1.90105, 1.77778));
+    }
+    return saturate(hermiteSeg((x - 0.92) / 0.08, 0.08, 0.88, 1.00, 1.77778, 1.20000));
+}
+
+float4 sampleRefl(float2 uv) {
+    float sx = (uFlags.y > 0.5)
+        ? lerp(uCropUv.z, uCropUv.x, uv.x)
+        : lerp(uCropUv.x, uCropUv.z, uv.x);
+    float sy = lerp(uCropUv.y, uCropUv.w, uv.y);
+    float4 s = gReflect.SampleLevel(gLin, float2(sx, sy), 0.0);
+    // Clamp FP16 ColorMatrix overshoot so vibrancy contrast matches standard [0, 1] premultiplied range.
+    float sa = saturate(s.a);
+    return float4(clamp(s.rgb, 0.0, sa), sa);
+}
+
+float4 main(PSIn i) : SV_Target {
+    float2 sz = max(uRectInfo.xy, float2(1.0, 1.0));
+    float2 px = i.pos.xy;
+    float2 uv = saturate(px / sz);
+    float4 acc = float4(0.0, 0.0, 0.0, 0.0);
+
+    if (uRectInfo.z > 0.5) {
+        // Mode 1: Custom-background frosted sidebar (optional blurred FP16 bg + vertical veil + linear sheen)
+        if (uRectInfo.w > 0.5) {
+            acc = sampleRefl(uv);
+        }
+        float4 veil = lerp(uBaseTop, uBaseBot, uv.y);
+        float va = saturate(veil.a);
+        float4 veilPm = float4(saturate(veil.rgb) * va, va);
+        acc = veilPm + acc * (1.0 - va);
+        if (uSheenDither.x > 0.5 && uSheenDither.y > 0.0005) {
+            float st = saturate(1.0 - px.y / uSheenDither.x);
+            float sa = saturate(st * uSheenDither.y);
+            acc = float4(sa, sa, sa, sa) + acc * (1.0 - sa);
+        }
+    } else {
+        // Mode 0: Docked/floating right-content reflection sidebar (base -> mirrored/masked reflect -> glaze)
+        if (uFlags.x < 0.5) {
+            float3 baseRgb = lerp(uBaseTop.rgb, uBaseBot.rgb, uv.y);
+            if (uSheenDither.x > 0.5 && uSheenDither.y > 0.0005) {
+                float st = saturate(1.0 - px.y / uSheenDither.x);
+                baseRgb += float3(1.0, 1.0, 1.0) * (st * st) * uSheenDither.y;
+            }
+            baseRgb = saturate(baseRgb);
+            float ba = saturate(uFlags.z);
+            acc = float4(baseRgb * ba, ba);
+        }
+        if (uRectInfo.w > 0.5) {
+            float maskW = evalSidebarMask(uv.x) * saturate(uFlags.w);
+            if (maskW > 0.00001) {
+                float4 reflPm = sampleRefl(uv) * maskW;
+                acc = reflPm + acc * (1.0 - reflPm.a);
+            }
+        }
+        float ga = saturate(uGlazeCol.a);
+        if (ga > 0.00001) {
+            float4 glazePm = float4(saturate(uGlazeCol.rgb) * ga, ga);
+            acc = glazePm + acc * (1.0 - ga);
+        }
+    }
+
+    float amp = max(uSheenDither.z, 0.0) / 255.0;
+    float2 ipx = floor(px);
+    float dither = tpdfDither(ipx) * amp;
+    float outA = saturate(acc.a);
+    if (outA >= 0.999) {
+        float3 rgbMask = step(0.001, acc.rgb);
+        return float4(saturate(acc.rgb + dither * rgbMask), 1.0);
+    }
+    if (outA <= 0.001) {
+        return float4(0.0, 0.0, 0.0, 0.0);
+    }
+    // Independent alpha TPDF dither preserves sub-LSB variation over bright Light Mode underlays
+    // while keeping the valid premultiplied invariant `rgb <= a` intact.
+    float ditherA = tpdfDither(ipx + float2(17.0, 41.0)) * amp;
+    float finalA = saturate(outA + ditherA);
+    float3 rgbMask = step(0.001, acc.rgb);
+    float3 outRgb = clamp(acc.rgb + dither * rgbMask, 0.0, finalA);
+    return float4(outRgb, finalA);
+}
+"#
+);
 
 // ============================================================================
 // Constant Buffers (strictly 16-byte aligned)
@@ -1483,6 +1668,39 @@ fn hash_ambient_cb(w: u32, h: u32, cb: &AmbientCB) -> u64 {
         std::slice::from_raw_parts(
             cb as *const AmbientCB as *const u8,
             std::mem::size_of::<AmbientCB>(),
+        )
+    };
+    mix(&mut hash, raw_bytes);
+    hash
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct SidebarCompositeCB {
+    rect_info: [f32; 4],
+    flags: [f32; 4],
+    base_top: [f32; 4],
+    base_bot: [f32; 4],
+    glaze_col: [f32; 4],
+    sheen_dither: [f32; 4],
+    crop_uv: [f32; 4],
+}
+
+fn hash_sidebar_composite_cb(w: u32, h: u32, reflect_gen: u64, cb: &SidebarCompositeCB) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mix = |h: &mut u64, b: &[u8]| {
+        for &byte in b {
+            *h ^= byte as u64;
+            *h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    mix(&mut hash, &w.to_le_bytes());
+    mix(&mut hash, &h.to_le_bytes());
+    mix(&mut hash, &reflect_gen.to_le_bytes());
+    let raw_bytes = unsafe {
+        std::slice::from_raw_parts(
+            cb as *const SidebarCompositeCB as *const u8,
+            std::mem::size_of::<SidebarCompositeCB>(),
         )
     };
     mix(&mut hash, raw_bytes);
@@ -2326,10 +2544,12 @@ pub struct LiquidGlassGpu {
     ps_frost_blur: ID3D11PixelShader,
     ps_glass: ID3D11PixelShader,
     ps_ambient: ID3D11PixelShader,
+    ps_sidebar_composite: ID3D11PixelShader,
     cb_down: ID3D11Buffer,
     cb_frost_blur: ID3D11Buffer,
     cb_glass: ID3D11Buffer,
     cb_ambient: ID3D11Buffer,
+    cb_sidebar_composite: ID3D11Buffer,
     sampler_lin: ID3D11SamplerState,
     blend_replace: ID3D11BlendState,
     raster_scissor: ID3D11RasterizerState,
@@ -2341,6 +2561,8 @@ pub struct LiquidGlassGpu {
 
     atlas: Option<TileAtlas>,
     sidebar_surface: Option<CachedDitherSurface>,
+    sidebar_composite_surface: Option<CachedDitherSurface>,
+    sidebar_reflect_srv_cache: Option<(u64, ID3D11ShaderResourceView)>,
     ambient_surface: Option<CachedDitherSurface>,
     solid_bg_surface: Option<CachedDitherSurface>,
     cover_shadow_surface: Option<CachedDitherSurface>,
@@ -2468,6 +2690,31 @@ impl LiquidGlassGpu {
                 .map_err(|e| format!("CreatePixelShader ps_ambient failed: {e}"))?;
             let ps_ambient = ps_amb_opt.ok_or_else(|| "ps_ambient null".to_string())?;
 
+            let try_create_sidebar_ps =
+                |profile: crate::viz_shader_cache::ShaderProfile| -> Result<ID3D11PixelShader, String> {
+                    let key = profile.scoped_cache_key("lg_ps_sidebar_composite");
+                    let bc = compile_cached_glass_hlsl(
+                        &key,
+                        HLSL_PS_SIDEBAR_COMPOSITE,
+                        b"sidebar_composite_dither.hlsl\0",
+                        profile.ps_target_nul(),
+                    )?;
+                    let mut ps_opt: Option<ID3D11PixelShader> = None;
+                    device
+                        .CreatePixelShader(&bc, None, Some(&mut ps_opt))
+                        .map_err(|e| format!("CreatePixelShader ps_sidebar_composite ({key}): {e}"))?;
+                    ps_opt.ok_or_else(|| format!("ps_sidebar_composite null ({key})"))
+                };
+            let sb_profile = crate::viz_shader_cache::ShaderProfile::for_feature_level(fl);
+            let ps_sidebar_composite = match try_create_sidebar_ps(sb_profile) {
+                Ok(ps) => ps,
+                Err(first_err) => match sb_profile.fallback_profile() {
+                    Some(fb) => try_create_sidebar_ps(fb)
+                        .map_err(|fb_err| format!("{first_err}; fallback: {fb_err}"))?,
+                    None => return Err(first_err),
+                },
+            };
+
             let make_cb = |byte_w: u32| -> Result<ID3D11Buffer, String> {
                 let desc = D3D11_BUFFER_DESC {
                     ByteWidth: (byte_w + 15) & !15,
@@ -2487,6 +2734,7 @@ impl LiquidGlassGpu {
             let cb_frost_blur = make_cb(std::mem::size_of::<FrostBlurCB>() as u32)?;
             let cb_glass = make_cb(std::mem::size_of::<GlassCB>() as u32)?;
             let cb_ambient = make_cb(std::mem::size_of::<AmbientCB>() as u32)?;
+            let cb_sidebar_composite = make_cb(std::mem::size_of::<SidebarCompositeCB>() as u32)?;
 
             let samp_desc = D3D11_SAMPLER_DESC {
                 Filter: D3D11_FILTER_MIN_MAG_MIP_LINEAR,
@@ -2564,10 +2812,12 @@ impl LiquidGlassGpu {
                 ps_frost_blur,
                 ps_glass,
                 ps_ambient,
+                ps_sidebar_composite,
                 cb_down,
                 cb_frost_blur,
                 cb_glass,
                 cb_ambient,
+                cb_sidebar_composite,
                 sampler_lin,
                 blend_replace,
                 raster_scissor,
@@ -2577,6 +2827,8 @@ impl LiquidGlassGpu {
                 local_region: None,
                 atlas,
                 sidebar_surface: None,
+                sidebar_composite_surface: None,
+                sidebar_reflect_srv_cache: None,
                 ambient_surface: None,
                 solid_bg_surface: None,
                 cover_shadow_surface: None,
@@ -2640,10 +2892,17 @@ impl LiquidGlassGpu {
         self.ambient_surface = None;
         self.solid_bg_surface = None;
         self.cover_shadow_surface = None;
+        self.sidebar_composite_surface = None;
+        self.sidebar_reflect_srv_cache = None;
         if include_atlas {
             self.atlas = None;
             self.sidebar_surface = None;
         }
+    }
+
+    pub fn release_sidebar_composite_surfaces(&mut self) {
+        self.sidebar_composite_surface = None;
+        self.sidebar_reflect_srv_cache = None;
     }
 
     pub fn release_ambient_expand_surface(&mut self) {
@@ -2655,6 +2914,8 @@ impl LiquidGlassGpu {
         self.ambient_surface = None;
         self.solid_bg_surface = None;
         self.cover_shadow_surface = None;
+        self.sidebar_composite_surface = None;
+        self.sidebar_reflect_srv_cache = None;
     }
 
     pub fn release_cover_shadow_surface(&mut self) {
@@ -3559,6 +3820,197 @@ impl LiquidGlassGpu {
 
         Ok((out_bmp, w, h))
     }
+
+    fn build_sidebar_composite_cb(
+        params: &SidebarCompositeParams,
+        has_reflect: bool,
+    ) -> (u32, u32, SidebarCompositeCB, u64) {
+        let w = params.width_px.clamp(2, 4096);
+        let h = params.height_px.clamp(2, 4096);
+        let refl_weight = (params.peak_alpha * params.refl_draw_op).clamp(0.0, 1.0);
+        let cb = SidebarCompositeCB {
+            rect_info: [
+                w as f32,
+                h as f32,
+                params.mode as f32,
+                if has_reflect { 1.0 } else { 0.0 },
+            ],
+            flags: [
+                if params.preserve_underlay { 1.0 } else { 0.0 },
+                if params.is_mirror { 1.0 } else { 0.0 },
+                params.sb_base_alpha.clamp(0.0, 1.0),
+                refl_weight,
+            ],
+            base_top: [
+                params.base_top.r,
+                params.base_top.g,
+                params.base_top.b,
+                params.base_top.a,
+            ],
+            base_bot: [
+                params.base_bot.r,
+                params.base_bot.g,
+                params.base_bot.b,
+                params.base_bot.a,
+            ],
+            glaze_col: [
+                params.glaze_col.r,
+                params.glaze_col.g,
+                params.glaze_col.b,
+                params.glaze_col.a,
+            ],
+            sheen_dither: [
+                params.top_sheen_h_px.max(0.0),
+                params.top_sheen_alpha.clamp(0.0, 1.0),
+                params.dither_amp_lsb.clamp(0.0, 3.0),
+                0.0,
+            ],
+            crop_uv: params.crop_uv,
+        };
+        let reflect_gen = if has_reflect { params.reflect_gen } else { 0 };
+        let content_hash = hash_sidebar_composite_cb(w, h, reflect_gen, &cb);
+        (w, h, cb, content_hash)
+    }
+
+    /// Renders a 32-bit float HLSL + zero-mean IGN TPDF spatial-dithered sidebar composite
+    /// (base + mirrored/masked reflection + glaze, or custom-bg blur + vertical veil + sheen)
+    /// into a dedicated cached `BGRA8_UNORM` DXGI/D2D bitmap at exact 1:1 physical pixels.
+    ///
+    /// Returns the cached `ID2D1Bitmap1` immediately with **0 D3D11 work** when `params` and
+    /// `reflect_gen` are unchanged. Returns `Err(GlassRenderError::AtlasFull)` if the surface
+    /// was already written in the same unflushed D2D batch so the caller can flush once first.
+    pub fn render_dithered_sidebar_composite(
+        &mut self,
+        dc: &ID2D1DeviceContext,
+        params: &SidebarCompositeParams,
+        reflect_srv: Option<&ID3D11ShaderResourceView>,
+        dc_flush_seq: u64,
+    ) -> Result<(ID2D1Bitmap1, u32, u32), GlassRenderError> {
+        let (w, h, cb, content_hash) = Self::build_sidebar_composite_cb(params, reflect_srv.is_some());
+        if let Some(ref s) = self.sidebar_composite_surface {
+            if s.valid && s.used_w == w && s.used_h == h && s.last_hash == content_hash {
+                return Ok((s.d2d_bmp.clone(), w, h));
+            }
+            if s.valid && s.written_at_flush_seq == dc_flush_seq {
+                return Err(GlassRenderError::AtlasFull);
+            }
+        }
+
+        let need_alloc = match self.sidebar_composite_surface {
+            Some(ref s) => high_watermark_needs_realloc(s.cap_w, s.cap_h, w, h),
+            None => true,
+        };
+        if need_alloc {
+            let created = CachedDitherSurface::create(
+                &self.device,
+                dc,
+                bucket_dim_64(w).clamp(64, 4096),
+                bucket_dim_64(h).clamp(64, 4096),
+            )
+            .map_err(|_| GlassRenderError::Unavailable)?;
+            self.sidebar_composite_surface = Some(created);
+        }
+        let Some(surf) = self.sidebar_composite_surface.as_mut() else {
+            return Err(GlassRenderError::Unavailable);
+        };
+        let rtv = surf.rtv.clone();
+        let out_bmp = surf.d2d_bmp.clone();
+
+        unsafe {
+            let _guard = ContextStateGuard::enter(&self.ctx, &self.ctx1, &self.ctx_state);
+            if !self.write_cb(&self.cb_sidebar_composite, &cb) {
+                return Err(GlassRenderError::Unavailable);
+            }
+            self.ctx
+                .IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            self.ctx.VSSetShader(&self.vs_quad, None);
+            self.ctx.PSSetShader(&self.ps_sidebar_composite, None);
+            self.ctx.RSSetState(&self.raster_scissor);
+            self.ctx.OMSetBlendState(&self.blend_replace, None, 0xFFFF_FFFF);
+            let cbs = [Some(self.cb_sidebar_composite.clone())];
+            self.ctx.PSSetConstantBuffers(0, Some(&cbs));
+            let samps = [Some(self.sampler_lin.clone())];
+            self.ctx.PSSetSamplers(0, Some(&samps));
+            let srvs = [reflect_srv.cloned()];
+            self.ctx.PSSetShaderResources(0, Some(&srvs));
+
+            let rtvs = [Some(rtv)];
+            self.ctx.OMSetRenderTargets(Some(&rtvs), None);
+            let vp = D3D11_VIEWPORT {
+                TopLeftX: 0.0,
+                TopLeftY: 0.0,
+                Width: w as f32,
+                Height: h as f32,
+                MinDepth: 0.0,
+                MaxDepth: 1.0,
+            };
+            let sc = RECT {
+                left: 0,
+                top: 0,
+                right: w as i32,
+                bottom: h as i32,
+            };
+            self.ctx.RSSetViewports(Some(&[vp]));
+            self.ctx.RSSetScissorRects(Some(&[sc]));
+            self.ctx.Draw(3, 0);
+        }
+
+        if let Some(surf) = self.sidebar_composite_surface.as_mut() {
+            surf.used_w = w;
+            surf.used_h = h;
+            surf.last_hash = content_hash;
+            surf.valid = true;
+            surf.written_at_flush_seq = dc_flush_seq;
+        }
+        Ok((out_bmp, w, h))
+    }
+
+    /// Zero-copy wrapper around [`Self::render_dithered_sidebar_composite`] that checks the cached
+    /// composite before resolving/caching the `ID3D11ShaderResourceView` of a DXGI-backed D2D bitmap.
+    pub fn render_dithered_sidebar_composite_from_bmp(
+        &mut self,
+        dc: &ID2D1DeviceContext,
+        params: &SidebarCompositeParams,
+        reflect_bmp: Option<&ID2D1Bitmap1>,
+        alloc_gen: u64,
+        dc_flush_seq: u64,
+    ) -> Result<(ID2D1Bitmap1, u32, u32), GlassRenderError> {
+        let has_reflect = reflect_bmp.is_some();
+        let (w, h, _, content_hash) = Self::build_sidebar_composite_cb(params, has_reflect);
+        if let Some(ref s) = self.sidebar_composite_surface {
+            if s.valid && s.used_w == w && s.used_h == h && s.last_hash == content_hash {
+                return Ok((s.d2d_bmp.clone(), w, h));
+            }
+        }
+        let srv_opt = if let Some(bmp) = reflect_bmp {
+            if let Some((cached_gen, ref srv)) = self.sidebar_reflect_srv_cache {
+                if cached_gen == alloc_gen {
+                    Some(srv.clone())
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+            .or_else(|| unsafe {
+                let surface = bmp.GetSurface().ok()?;
+                let tex: ID3D11Texture2D = surface.cast().ok()?;
+                let mut created: Option<ID3D11ShaderResourceView> = None;
+                self.device
+                    .CreateShaderResourceView(&tex, None, Some(&mut created))
+                    .ok()?;
+                let srv = created?;
+                self.sidebar_reflect_srv_cache = Some((alloc_gen, srv.clone()));
+                Some(srv)
+            })
+        } else {
+            None
+        };
+        if has_reflect && srv_opt.is_none() {
+            return Err(GlassRenderError::Unavailable);
+        }
+        self.render_dithered_sidebar_composite(dc, params, srv_opt.as_ref(), dc_flush_seq)
+    }
 }
 
 #[cfg(test)]
@@ -3651,7 +4103,7 @@ mod tests {
 
     #[test]
     fn hlsl_shaders_compile_cleanly_on_d3dcompiler() {
-        let shaders: [(&str, &str, &[u8], &[u8], usize); 7] = [
+        let shaders: [(&str, &str, &[u8], &[u8], usize); 9] = [
             ("VS_FULLSCREEN", HLSL_VS_FULLSCREEN, b"glass_vs.hlsl\0", b"vs_4_0\0", 64),
             ("PS_DOWN", HLSL_PS_DOWN, b"glass_down.hlsl\0", b"ps_4_0\0", 64),
             ("PS_DOWN_FAST", HLSL_PS_DOWN_FAST, b"glass_down_fast.hlsl\0", b"ps_4_0\0", 64),
@@ -3659,6 +4111,20 @@ mod tests {
             ("PS_FROST_BLUR", HLSL_PS_FROST_BLUR, b"glass_frost_blur.hlsl\0", b"ps_4_0\0", 64),
             ("PS_LIQUID_GLASS", HLSL_PS_LIQUID_GLASS, b"glass_v2.hlsl\0", b"ps_4_0\0", 256),
             ("PS_AMBIENT", HLSL_PS_AMBIENT_BACKDROP, b"ambient_dither.hlsl\0", b"ps_4_0\0", 128),
+            (
+                "PS_SIDEBAR_COMPOSITE_SM40",
+                HLSL_PS_SIDEBAR_COMPOSITE,
+                b"sidebar_composite_dither.hlsl\0",
+                b"ps_4_0\0",
+                128,
+            ),
+            (
+                "PS_SIDEBAR_COMPOSITE_SM50",
+                HLSL_PS_SIDEBAR_COMPOSITE,
+                b"sidebar_composite_dither.hlsl\0",
+                b"ps_5_0\0",
+                128,
+            ),
         ];
         for (name, src, file, target, min_len) in shaders {
             let (code, warnings) = crate::viz_shader_cache::compile_hlsl_with_warnings_flags(

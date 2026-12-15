@@ -4,7 +4,7 @@
 use crate::custom_bg::{CustomBgConfig, CustomBgEngine, CustomBgMediaKind, CustomBgMode};
 use crate::liquid_glass_gpu::{
     DitherAmbientParams, DitherSurfaceSlot, GlassBackdropSlot, GlassRenderError,
-    GlassSurfaceParams, LiquidGlassGpu, LiquidGlassTuning,
+    GlassSurfaceParams, LiquidGlassGpu, LiquidGlassTuning, SidebarCompositeParams,
 };
 use crate::theme::{Color, RectF, Theme};
 use std::cell::Cell;
@@ -58,7 +58,7 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_GAUSSIANBLUR_OPTIMIZATION_SPEED,
     D2D1_GAUSSIANBLUR_PROP_BORDER_MODE, D2D1_GAUSSIANBLUR_PROP_OPTIMIZATION,
     D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, D2D1_IMAGE_BRUSH_PROPERTIES,
-    D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_INTERPOLATION_MODE_LINEAR,
+    D2D1_INTERPOLATION_MODE_LINEAR,
     D2D1_INTERPOLATION_MODE_MULTI_SAMPLE_LINEAR, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
     D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
     D2D1_LINE_JOIN_ROUND, D2D1_PRIMITIVE_BLEND_COPY, D2D1_PRIMITIVE_BLEND_SOURCE_OVER,
@@ -115,6 +115,25 @@ use windows::Win32::System::Com::{
 use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
 use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows_numerics::{Matrix3x2, Vector2};
+
+/// Exact cache key for the baked frosted-sidebar right-content reflection bitmap so changes to
+/// surface style, opacity, tint, or frosted resolution never serve a stale cached composite.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SidebarReflectBakedKey {
+    fp: u64,
+    src_x_px: u32,
+    src_y_px: u32,
+    cap_w: u32,
+    cap_h: u32,
+    down_w: u32,
+    down_h: u32,
+    is_light: bool,
+    render_tier: u8,
+    surface_style: u8,
+    sb_base_alpha_bits: u32,
+    frosted_res_bits: u32,
+    frosted_tint_bits: [u32; 4],
+}
 
 /// Official open-source Inter v4.1 Variable Font (SIL OFL 1.1 — `assets/fonts/OFL.txt`).
 pub const INTER_FONT_BYTES: &[u8] = include_bytes!("../../assets/fonts/InterVariable.ttf");
@@ -535,7 +554,9 @@ pub struct D2DRenderer {
     sidebar_reflect_baked_bmp: Option<ID2D1Bitmap1>,
     sidebar_reflect_baked_w: u32,
     sidebar_reflect_baked_h: u32,
-    sidebar_reflect_baked_key: Option<(u64, u32, u32, u32, u32, u32, u32, bool, u8)>,
+    sidebar_reflect_baked_alloc_gen: u64,
+    sidebar_reflect_baked_gen: u64,
+    sidebar_reflect_baked_key: Option<SidebarReflectBakedKey>,
     motion_textures: HashMap<String, MotionTextureEntry>,
     motion_lru_clock: u64,
 
@@ -893,6 +914,9 @@ impl Drop for D2DRenderer {
         self.sidebar_reflect_down_bmp = None;
         self.sidebar_reflect_baked_bmp = None;
         self.sidebar_reflect_baked_key = None;
+        if let Some(ref mut gpu) = self.liquid_glass_gpu {
+            gpu.release_sidebar_composite_surfaces();
+        }
         self.sidebar_reflect_crop_effect = None;
         self.sidebar_reflect_down_effect = None;
         self.sidebar_reflect_blur_effect = None;
