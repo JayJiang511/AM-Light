@@ -333,6 +333,43 @@ pub fn custom_sources_dir() -> PathBuf {
     am_import_root_dir().join("custom_sources")
 }
 
+/// Root directory for installed third-party plugins (`%APPDATA%\AMLight\plugins`).
+/// Strictly honors `ScopedTestDataDir` and `is_test_sandbox()`.
+pub fn plugins_dir() -> PathBuf {
+    am_import_root_dir().join("plugins")
+}
+
+/// Directory storing per-plugin non-secret JSON configs and `_state.json`
+/// (`%APPDATA%\AMLight\plugin_configs`).
+/// Strictly honors `ScopedTestDataDir` and `is_test_sandbox()`.
+pub fn plugin_configs_dir() -> PathBuf {
+    am_import_root_dir().join("plugin_configs")
+}
+
+/// Non-secret JSON config file path for `plugin_id` (`plugin_configs/<plugin_id>.json`).
+/// Callers must validate `plugin_id` via `PluginId::parse` before performing filesystem I/O.
+pub fn plugin_config_path(plugin_id: &str) -> PathBuf {
+    plugin_configs_dir().join(format!("{plugin_id}.json"))
+}
+
+/// Persisted plugin enablement and trust state file (`plugin_configs/_state.json`).
+/// Strictly honors `ScopedTestDataDir` and `is_test_sandbox()`.
+pub fn plugin_state_path() -> PathBuf {
+    plugin_configs_dir().join("_state.json")
+}
+
+/// Windows DPAPI encrypted per-plugin secret vault (`%APPDATA%\AMLight\secrets_dpapi.json`).
+/// Strictly honors `ScopedTestDataDir` and `is_test_sandbox()`.
+pub fn plugin_secrets_path() -> PathBuf {
+    am_import_root_dir().join("secrets_dpapi.json")
+}
+
+/// Boot crash-loop guard state file (`%APPDATA%\AMLight\boot_guard.json`).
+/// Strictly honors `ScopedTestDataDir` and `is_test_sandbox()`.
+pub fn boot_guard_path() -> PathBuf {
+    am_import_root_dir().join("boot_guard.json")
+}
+
 /// Default directory for downloaded tracks (`%USERPROFILE%\Music\AM-Light Downloads`).
 /// Strictly redirects into a temp sandbox when running under `ScopedTestDataDir` or `is_test_sandbox()`.
 pub fn default_track_downloads_dir() -> PathBuf {
@@ -378,6 +415,12 @@ mod tests {
         assert!(updates_dir().unwrap().starts_with(&root));
         assert!(web_am_profile_dir().starts_with(&root));
         assert!(am_exclusive_dir().starts_with(&root));
+        assert!(plugins_dir().starts_with(&root));
+        assert!(plugin_configs_dir().starts_with(&root));
+        assert!(plugin_config_path("com.example.demo").starts_with(&root));
+        assert!(plugin_state_path().starts_with(&root));
+        assert!(plugin_secrets_path().starts_with(&root));
+        assert!(boot_guard_path().starts_with(&root));
     }
 
     #[test]

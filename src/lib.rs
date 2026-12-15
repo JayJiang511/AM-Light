@@ -55,6 +55,8 @@ pub mod perf_policy;
 #[cfg(feature = "full-app")]
 pub mod playlist_export;
 #[cfg(feature = "full-app")]
+pub mod plugins;
+#[cfg(feature = "full-app")]
 pub mod qq_api;
 #[cfg(feature = "full-app")]
 pub mod smtc;
@@ -3518,6 +3520,18 @@ mod win_app {
             crate::logger::info("boot", "Another AM-Light instance is active; focused existing window");
             return;
         }
+        if !crate::paths::is_test_sandbox() {
+            let cli_safe_mode = crate::plugins::BootCrashGuard::parse_safe_mode_flag(
+                std::env::args().skip(1),
+            );
+            let policy = crate::plugins::init_boot_crash_guard(cli_safe_mode);
+            if policy.active {
+                crate::logger::warn(
+                    "boot",
+                    &format!("AM-Light starting in Safe Mode: {:?}", policy.reason),
+                );
+            }
+        }
 
         unsafe {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
@@ -3611,6 +3625,7 @@ mod win_app {
                 Err(e) => {
                     let _modal = watchdog::enter_modal_pause();
                     am_agent::show_fatal_error_dialog(&format!("创建窗口失败: {e}"));
+                    crate::plugins::mark_clean_shutdown();
                     return;
                 }
             };
@@ -3630,6 +3645,7 @@ mod win_app {
                 Err(e) => {
                     let _modal = watchdog::enter_modal_pause();
                     am_agent::show_fatal_error_dialog(&format!("初始化 Direct2D 渲染器失败: {e}"));
+                    crate::plugins::mark_clean_shutdown();
                     return;
                 }
             };
@@ -4084,6 +4100,7 @@ mod win_app {
             audio_viz::set_viz_subscribed(false);
             binaural_dsp::shutdown_binaural_cleanly();
             let _ = am_agent::disconnect_agent();
+            crate::plugins::mark_clean_shutdown();
             crate::logger::info("exit", "AM Light clean shutdown complete");
         }
     }

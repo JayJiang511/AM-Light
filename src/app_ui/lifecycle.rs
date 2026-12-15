@@ -707,9 +707,13 @@ impl AppUi {
                 },
                 ..Default::default()
             },
+            plugins_ui: page_plugins::PluginsUiState::new(),
         };
 
         if wake_hwnd != 0 {
+            if !crate::paths::is_test_sandbox() {
+                ui.ensure_plugins_loaded();
+            }
             ui.motion_art.set_wake_hwnd(wake_hwnd);
             ui.bili_video_engine.set_wake_hwnd(wake_hwnd);
             native_player::set_wake_hwnd(wake_hwnd);
@@ -1545,6 +1549,12 @@ impl AppUi {
                 self.listen_together.modal_scroll_target_y,
                 dt,
             );
+        }
+        if self
+            .plugins_ui
+            .step_animations(dt, self.settings.reduce_motion)
+        {
+            self.has_settling_toggle = true;
         }
     }
 
@@ -3244,6 +3254,7 @@ impl AppUi {
                     seg_fold ^= k.rotate_left((q & 31) as u32) ^ (q << 36);
                 }
                 seg_fold.hash(&mut ch);
+                self.plugins_ui.hash_fingerprint(&mut ch);
             }
             PageRoute::Visualizer => {}
         }
@@ -4573,7 +4584,12 @@ impl AppUi {
         if !self.top_bar_guard_spring.is_settled_norm() {
             return true;
         }
-        if self.route == PageRoute::Settings && self.settings_nav.is_animating() {
+        if self.route == PageRoute::Settings
+            && (self.settings_nav.is_animating()
+                || (self.settings_nav.active_subpage()
+                    == Some(settings_nav::SettingsSectionId::Plugins)
+                    && self.plugins_ui.has_settling_anims()))
+        {
             return true;
         }
         if self.route == PageRoute::LocalMusic && self.is_local_anim_active() {
@@ -4832,7 +4848,12 @@ impl AppUi {
         if !self.top_bar_guard_spring.is_settled_norm() {
             return true;
         }
-        if self.route == PageRoute::Settings && self.settings_nav.is_animating() {
+        if self.route == PageRoute::Settings
+            && (self.settings_nav.is_animating()
+                || (self.settings_nav.active_subpage()
+                    == Some(settings_nav::SettingsSectionId::Plugins)
+                    && self.plugins_ui.has_settling_anims()))
+        {
             return true;
         }
         if self.route == PageRoute::LocalMusic && self.is_local_anim_active() {

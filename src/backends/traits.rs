@@ -5,13 +5,14 @@
 //! instances, while preserving full async flexibility via [`BoxFuture`].
 
 use super::{
-    BackendCapabilities, HomePageData, LocalNasSource, PlayHistoryBundle, PlaybackBackend,
-    PlatformCard, PlatformDetail,
+    BackendCapabilities, BackendId, HomePageData, LocalNasSource, PlayHistoryBundle,
+    PlaybackBackend, PlatformCard, PlatformDetail, ResolvedAudioStream,
 };
 use crate::am_agent::AgentTrackInput;
 use crate::lyrics::LyricsSourcePref;
 use crate::smtc::SmtcState;
 use crate::theme::Color;
+use serde::{Deserialize, Serialize};
 use std::future::Future;
 use std::pin::Pin;
 
@@ -72,21 +73,93 @@ pub struct TransportControlRequest {
     pub am_builtin_enabled: bool,
 }
 
+/// Normalized track metadata envelope passed to [`MusicBackend::resolve_stream`].
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct TrackRecord {
+    pub id: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub duration_ms: u64,
+    pub backend_id: BackendId,
+    #[serde(default)]
+    pub source_platform: Option<String>,
+    #[serde(default)]
+    pub opaque_json: Option<serde_json::Value>,
+}
+
+impl TrackRecord {
+    pub fn from_agent_track(track: &AgentTrackInput, backend_id: BackendId) -> Self {
+        let duration_ms = if track.duration_sec.is_finite() && track.duration_sec > 0.0 {
+            (track.duration_sec * 1000.0).round() as u64
+        } else {
+            0
+        };
+        let source_platform =
+            if let Some((_, plat, _)) = crate::custom_sources::parse_custom_track_id(&track.id) {
+                (!plat.is_empty()).then(|| plat.to_string())
+            } else if track.id.starts_with("ne:") {
+                Some("netease".to_string())
+            } else if track.id.starts_with("qq:") {
+                Some("qqmusic".to_string())
+            } else if track.id.starts_with("bili:") {
+                Some("bilibili".to_string())
+            } else if track.id.starts_with("sp:") {
+                Some("spotify".to_string())
+            } else {
+                backend_id.as_builtin().map(|b| b.mode_tag().to_string())
+            };
+        Self {
+            id: track.id.clone(),
+            title: track.name.clone(),
+            artist: track.artist_name.clone(),
+            album: track.album_name.clone(),
+            duration_ms,
+            backend_id,
+            source_platform,
+            opaque_json: None,
+        }
+    }
+
+    pub fn to_agent_track(&self) -> AgentTrackInput {
+        AgentTrackInput {
+            id: self.id.clone(),
+            name: self.title.clone(),
+            artist_name: self.artist.clone(),
+            album_name: self.album.clone(),
+            duration_sec: self.duration_ms as f64 / 1000.0,
+            ..AgentTrackInput::default()
+        }
+    }
+}
+
+/// Request options passed to [`MusicBackend::resolve_stream`] and multi-source fallback resolution.
+#[derive(Clone, Debug, Default)]
+pub struct StreamResolveRequest {
+    pub quality_hint: String,
+    pub cookie_or_token: Option<String>,
+    pub allow_fallback: bool,
+}
+
 /// Unified object-safe backend abstraction covering metadata, auth readiness, live playback
 /// snapshot/control, home recommendations, search, container detail, play history, and lyrics hints.
 pub trait MusicBackend: Send + Sync {
     // ---- Identity & UI Metadata ----
     fn id(&self) -> PlaybackBackend;
 
-    fn short_label(&self) -> &'static str {
+    fn backend_id(&self) -> BackendId {
+        BackendId::from_builtin(self.id())
+    }
+
+    fn short_label(&self) -> &str {
         self.id().short_label()
     }
 
-    fn display_name(&self) -> &'static str {
+    fn display_name(&self) -> &str {
         self.id().display_name()
     }
 
-    fn mode_tag(&self) -> &'static str {
+    fn mode_tag(&self) -> &str {
         self.id().mode_tag()
     }
 
@@ -94,39 +167,39 @@ pub trait MusicBackend: Send + Sync {
         self.id().accent_color()
     }
 
-    fn capabilities(&self) -> BackendCapabilities {
+    fn capabilities(&self) -> &BackendCapabilities {
         self.id().capabilities()
     }
 
-    fn search_placeholder(&self) -> &'static str {
+    fn search_placeholder(&self) -> &str {
         self.id().search_placeholder()
     }
 
-    fn home_heading(&self) -> &'static str {
+    fn home_heading(&self) -> &str {
         self.id().home_heading()
     }
 
-    fn home_error_label(&self) -> &'static str {
+    fn home_error_label(&self) -> &str {
         "获取主页内容失败"
     }
 
-    fn browse_heading(&self) -> &'static str {
+    fn browse_heading(&self) -> &str {
         self.id().browse_heading()
     }
 
-    fn radio_heading(&self) -> &'static str {
+    fn radio_heading(&self) -> &str {
         self.id().radio_heading()
     }
 
-    fn sidebar_radio_label(&self) -> &'static str {
+    fn sidebar_radio_label(&self) -> &str {
         "广播"
     }
 
-    fn sidebar_for_you_label(&self) -> &'static str {
+    fn sidebar_for_you_label(&self) -> &str {
         "专属推荐"
     }
 
-    fn sidebar_recent_label(&self) -> &'static str {
+    fn sidebar_recent_label(&self) -> &str {
         if self.id().is_apple_music() {
             "最近添加"
         } else {
@@ -186,4 +259,18 @@ pub trait MusicBackend: Send + Sync {
         &'a self,
         ctx: BackendFetchContext,
     ) -> BoxFuture<'a, Result<PlayHistoryBundle, String>>;
+
+    // ---- Stream Resolution ----
+    fn resolve_stream<'a>(
+        &'a self,
+        _track: &'a TrackRecord,
+        _req: &'a StreamResolveRequest,
+    ) -> BoxFuture<'a, Result<ResolvedAudioStream, String>> {
+        Box::pin(async move {
+            Err(format!(
+                "backend `{}` does not support resolve_stream",
+                self.mode_tag()
+            ))
+        })
+    }
 }

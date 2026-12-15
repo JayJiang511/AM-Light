@@ -1761,6 +1761,21 @@ impl AppUi {
                     self.save_settings();
                     self.set_banner(format!("下载目录已更改为：{s}"), false);
                 }
+                AsyncMsg::PluginsReloaded {
+                    plugins,
+                    configs,
+                    secret_present,
+                    announce,
+                } => {
+                    self.handle_plugins_reloaded(plugins, configs, secret_present, announce);
+                }
+                AsyncMsg::PluginImported(res) => {
+                    self.handle_plugin_imported(res);
+                }
+                AsyncMsg::PluginFolderFieldPicked { id, key, path } => {
+                    let path_str = path.to_string_lossy().to_string();
+                    self.set_plugin_config_string(&id, &key, path_str, true);
+                }
                 AsyncMsg::PlaybackUpdated(mut st) => {
                     // Monotonic native-stream guard: never let an out-of-order/stale async snapshot
                     // (e.g. intermediate `"Paused"` from `control("next")` or older track) clobber

@@ -78,6 +78,7 @@ impl AppUi {
             SettingsSectionId::Performance => {
                 self.draw_settings_subpage_performance(r, cx, y, cw, view_h)
             }
+            SettingsSectionId::Plugins => self.draw_settings_subpage_plugins(r, cx, y, cw, view_h),
             SettingsSectionId::About => self.draw_settings_subpage_about(r, cx, y, cw, view_h),
         }
     }

@@ -824,7 +824,31 @@ impl AppUi {
             UiAction::FocusCustomSourceUrlInput => {
                 self.search_focused = false;
                 self.token_box_focused = false;
+                self.plugins_ui.focused_input = None;
                 self.custom_source_ui.url_focused = true;
+            }
+            act @ (UiAction::PluginFocusInput(_)
+            | UiAction::PluginImportUrl
+            | UiAction::PluginImportFile
+            | UiAction::PluginImportFolder
+            | UiAction::PluginRescan
+            | UiAction::PluginOpenDir
+            | UiAction::PluginSetEnabled { .. }
+            | UiAction::PluginToggleExpand(_)
+            | UiAction::PluginTrust(_)
+            | UiAction::PluginResetBreaker(_)
+            | UiAction::PluginReloadOne(_)
+            | UiAction::PluginRemove(_)
+            | UiAction::PluginSetConfigBool { .. }
+            | UiAction::PluginSetConfigNumber { .. }
+            | UiAction::PluginScrubSlider { .. }
+            | UiAction::PluginSetConfigString { .. }
+            | UiAction::PluginSaveSecret { .. }
+            | UiAction::PluginDeleteSecret { .. }
+            | UiAction::PluginPickFolderField { .. }
+            | UiAction::PluginClearFolderField { .. }
+            | UiAction::PluginInvokeSchemaAction { .. }) => {
+                self.execute_plugin_action(act);
             }
             UiAction::CustomSourceImportUrl => {
                 let url = self.custom_source_ui.url_input.trim().to_string();
@@ -4694,6 +4718,9 @@ impl AppUi {
                 self.banner_text = None;
             }
             UiAction::SettingsJumpSection(section) => {
+                if section == settings_nav::SettingsSectionId::Plugins {
+                    self.ensure_plugins_loaded();
+                }
                 self.settings_nav.open_subpage(
                     section,
                     &mut self.scroll_y,
@@ -4704,6 +4731,8 @@ impl AppUi {
                 self.backdrop_fp.valid = false;
             }
             UiAction::SettingsNavigateRoot => {
+                self.plugins_ui.focused_input = None;
+                self.plugins_ui.active_slider_drag = None;
                 if self.settings_nav.navigate_root(
                     &mut self.scroll_y,
                     &mut self.scroll_target_y,
@@ -4714,6 +4743,9 @@ impl AppUi {
                 }
             }
             UiAction::OpenSettingsSubpage(section) => {
+                if section == settings_nav::SettingsSectionId::Plugins {
+                    self.ensure_plugins_loaded();
+                }
                 self.listen_together.modal_open = false;
                 if self.route == PageRoute::Settings {
                     self.settings_nav.open_subpage(

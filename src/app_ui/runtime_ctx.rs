@@ -9,8 +9,8 @@ use crate::am_agent;
 use crate::am_import;
 use crate::audio_viz;
 use crate::backends::{
-    BackendFetchContext, BilibiliCdnPref, BilibiliQuality, LocalNasSource, NetEaseQuality,
-    PlaybackBackend, QQQuality, SpotifyQuality,
+    BackendFetchContext, BackendId, BilibiliCdnPref, BilibiliQuality, LocalNasSource,
+    NetEaseQuality, PlaybackBackend, QQQuality, SpotifyQuality,
 };
 use crate::native_player;
 use crate::spotify_player;
@@ -19,15 +19,15 @@ use crate::web_am_player;
 use once_cell::sync::Lazy;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::Duration;
 
 use super::AppSettings;
 
 const DISK_LOCK_TIMEOUT: Duration = Duration::from_secs(15);
 
-static ACTIVE_PLAYBACK_BACKEND: AtomicU8 = AtomicU8::new(0);
-static ACTIVE_PLAYING_BACKEND: AtomicU8 = AtomicU8::new(0);
+static ACTIVE_PLAYBACK_BACKEND: AtomicU16 = AtomicU16::new(0);
+static ACTIVE_PLAYING_BACKEND: AtomicU16 = AtomicU16::new(0);
 
 /// Consolidated runtime credentials & quality preferences synchronized from [`AppSettings`].
 ///
@@ -101,20 +101,40 @@ fn with_ctx_mut<R>(
         .map(|mut guard| f(&mut guard))
 }
 
+pub fn set_active_playback_backend_id(id: BackendId) {
+    ACTIVE_PLAYBACK_BACKEND.store(id.raw(), Ordering::Release);
+}
+
+pub fn get_active_playback_backend_id() -> BackendId {
+    BackendId(ACTIVE_PLAYBACK_BACKEND.load(Ordering::Acquire))
+}
+
+pub fn set_active_playing_backend_id(id: BackendId) {
+    ACTIVE_PLAYING_BACKEND.store(id.raw(), Ordering::Release);
+}
+
+pub fn get_active_playing_backend_id() -> BackendId {
+    BackendId(ACTIVE_PLAYING_BACKEND.load(Ordering::Acquire))
+}
+
 pub fn set_active_playback_backend(b: PlaybackBackend) {
-    ACTIVE_PLAYBACK_BACKEND.store(b.to_u8(), Ordering::Release);
+    set_active_playback_backend_id(BackendId::from_builtin(b));
 }
 
 pub fn get_active_playback_backend() -> PlaybackBackend {
-    PlaybackBackend::from_u8(ACTIVE_PLAYBACK_BACKEND.load(Ordering::Acquire))
+    get_active_playback_backend_id()
+        .as_builtin()
+        .unwrap_or(PlaybackBackend::CustomSource)
 }
 
 pub fn set_active_playing_backend(b: PlaybackBackend) {
-    ACTIVE_PLAYING_BACKEND.store(b.to_u8(), Ordering::Release);
+    set_active_playing_backend_id(BackendId::from_builtin(b));
 }
 
 pub fn get_active_playing_backend() -> PlaybackBackend {
-    PlaybackBackend::from_u8(ACTIVE_PLAYING_BACKEND.load(Ordering::Acquire))
+    get_active_playing_backend_id()
+        .as_builtin()
+        .unwrap_or(PlaybackBackend::CustomSource)
 }
 
 pub fn active_netease_cookie() -> Option<String> {
@@ -408,5 +428,44 @@ mod tests {
         let after = sync_guard::snapshot_held_locks();
         assert!(!after.iter().any(|h| h.name == "app_ui::PENDING_SYNC_DISK"));
         assert!(!after.iter().any(|h| h.name == "app_ui::VIRTUAL_PL_DISK"));
+    }
+
+    #[test]
+    fn runtime_ctx_backend_id_roundtrip_and_dynamic_fallback() {
+        struct RestoreGuard {
+            playback: BackendId,
+            playing: BackendId,
+        }
+        impl Drop for RestoreGuard {
+            fn drop(&mut self) {
+                set_active_playback_backend_id(self.playback);
+                set_active_playing_backend_id(self.playing);
+            }
+        }
+        let _guard = RestoreGuard {
+            playback: get_active_playback_backend_id(),
+            playing: get_active_playing_backend_id(),
+        };
+
+        for b in PlaybackBackend::ALL {
+            let id = BackendId::from_builtin(b);
+            set_active_playback_backend_id(id);
+            assert_eq!(get_active_playback_backend_id(), id);
+            assert_eq!(get_active_playback_backend(), b);
+
+            set_active_playing_backend(b);
+            assert_eq!(get_active_playing_backend_id(), id);
+            assert_eq!(get_active_playing_backend(), b);
+        }
+
+        for dyn_id in [BackendId(42), BackendId(1024), BackendId(u16::MAX)] {
+            set_active_playback_backend_id(dyn_id);
+            assert_eq!(get_active_playback_backend_id(), dyn_id);
+            assert_eq!(get_active_playback_backend(), PlaybackBackend::CustomSource);
+
+            set_active_playing_backend_id(dyn_id);
+            assert_eq!(get_active_playing_backend_id(), dyn_id);
+            assert_eq!(get_active_playing_backend(), PlaybackBackend::CustomSource);
+        }
     }
 }

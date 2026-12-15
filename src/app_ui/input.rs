@@ -507,6 +507,9 @@ impl AppUi {
 
     pub fn on_char_input(&mut self, ch: char) -> bool {
         self.note_user_interaction();
+        if self.handle_plugin_char_input(ch) {
+            return true;
+        }
         if self.custom_source_ui.url_focused {
             if ch == '\u{1b}' {
                 self.custom_source_ui.url_focused = false;
@@ -725,6 +728,9 @@ impl AppUi {
             }
             return true;
         }
+        if self.handle_plugin_paste_text(&clean) {
+            return true;
+        }
         if self.custom_source_ui.url_focused {
             let trimmed = clean.trim();
             if !trimmed.is_empty() && self.custom_source_ui.url_input.len() + trimmed.len() <= 1024 {
@@ -915,6 +921,7 @@ impl AppUi {
         self.last_user_interaction_at = now;
         self.mouse_down = true;
         self.active_drag = None;
+        self.plugins_ui.active_slider_drag = None;
 
         if self.close_prompt_open
             || self.artist_picker_modal.is_some()
@@ -1106,6 +1113,26 @@ impl AppUi {
                     self.apply_drag_at(x, false);
                     return true;
                 }
+                UiAction::PluginScrubSlider {
+                    id,
+                    key,
+                    bar,
+                    min,
+                    max,
+                    step,
+                } => {
+                    self.plugins_ui.active_slider_drag = Some(page_plugins::PluginSliderDrag {
+                        plugin_id: id,
+                        key,
+                        bar,
+                        min,
+                        max,
+                        step,
+                    });
+                    self.active_drag = Some(ActiveDrag::PluginSlider);
+                    self.apply_drag_at(x, false);
+                    return true;
+                }
                 _ => {}
             }
         }
@@ -1133,6 +1160,7 @@ impl AppUi {
             self.route == PageRoute::LocalMusic && self.local_filter_rect.contains(x, y);
         self.custom_source_ui.url_focused = self.custom_source_ui.url_box_rect.w > 10.0
             && self.custom_source_ui.url_box_rect.contains(x, y);
+        let plugin_focus_changed = self.update_plugin_focus_on_click(x, y);
         if self.route == PageRoute::Settings && self.nas_editor.open {
             self.nas_editor.focused_field = self
                 .nas_editor
@@ -1168,6 +1196,7 @@ impl AppUi {
             || was_nas != self.nas_editor.focused_field
             || was_local_filter != self.local_filter_focused
             || was_cs_url != self.custom_source_ui.url_focused
+            || plugin_focus_changed
     }
 
     pub fn on_mouse_up(&mut self, x: f32, y: f32) -> bool {
@@ -1178,6 +1207,7 @@ impl AppUi {
         if self.active_drag.is_some() {
             self.apply_drag_at_xy(x, y, true);
             self.active_drag = None;
+            self.plugins_ui.active_slider_drag = None;
             return true;
         }
 
@@ -1642,6 +1672,9 @@ impl AppUi {
                     self.save_settings();
                 }
             }
+            ActiveDrag::PluginSlider => {
+                self.apply_plugin_slider_drag(x, commit);
+            }
             ActiveDrag::PageScrollbar {
                 track,
                 thumb_h,
@@ -1848,6 +1881,11 @@ impl AppUi {
         }
         if self.route == PageRoute::LocalMusic && self.local_filter_focused {
             self.local_filter_focused = false;
+            return true;
+        }
+        if self.plugins_ui.focused_input.is_some() {
+            self.plugins_ui.focused_input = None;
+            self.plugins_ui.bump_rev();
             return true;
         }
         if self.has_nas_editor_focus() {

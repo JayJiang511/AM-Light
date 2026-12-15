@@ -90,8 +90,9 @@ static FILE_DIALOG_OPEN: std::sync::atomic::AtomicBool =
 pub use runtime_ctx::{
     active_bili_cdn_pref, active_bili_cookie, active_bili_prefer_dolby, active_netease_cookie,
     active_qq_cookie, active_spotify_quality, get_active_playback_backend,
-    get_active_playing_backend, set_active_playback_backend, set_active_playing_backend,
-    sync_am_pending_runtime_paths,
+    get_active_playback_backend_id, get_active_playing_backend, get_active_playing_backend_id,
+    set_active_playback_backend, set_active_playback_backend_id, set_active_playing_backend,
+    set_active_playing_backend_id, sync_am_pending_runtime_paths,
 };
 use runtime_ctx::sync_backend_runtime_globals;
 pub use page_local::{
@@ -204,6 +205,7 @@ mod page_custom_sources;
 mod page_detail;
 mod page_home;
 mod page_local;
+mod page_plugins;
 mod page_settings;
 mod playback_and_sync;
 mod render_loop;
@@ -224,6 +226,9 @@ pub use page_detail::{
     draw_detail_loading_dots, eval_detail_loading_dots, eval_detail_track_row_reveal,
     DetailLoadTransition, DETAIL_LOADER_EXIT_DURATION_SEC, DETAIL_TRACKS_REVEAL_DURATION_SEC,
     DETAIL_TRACK_MAX_STAGGER_SLOTS, DETAIL_TRACK_ROW_FADE_SEC, DETAIL_TRACK_ROW_STAGGER_SEC,
+};
+pub use page_plugins::{
+    PluginFocusedInput, PluginPendingAction, PluginSliderDrag, PluginsUiState,
 };
 pub use scrollbar::*;
 pub use settings_model::*;
@@ -799,6 +804,7 @@ pub struct AppUi {
     netease_personal_fm_gen: u64,
     netease_personal_fm_last_err_at: Option<Instant>,
     pub custom_source_ui: page_custom_sources::CustomSourceUiState,
+    pub plugins_ui: page_plugins::PluginsUiState,
 }
 
 #[cfg(test)]

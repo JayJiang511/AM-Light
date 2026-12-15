@@ -1,10 +1,15 @@
 pub mod adapters;
 pub mod traits;
 
-pub use adapters::backend_for;
+pub use adapters::{
+    backend_by_id, backend_for, backend_id_for_key, backend_key_for_id, intern_plugin_backend_id,
+    register_plugin_backend, registered_plugin_backends, resolve_stream_across_handles,
+    resolve_stream_with_fallback, unregister_plugin_backend, unregister_plugin_backend_by_key,
+    BackendHandle, DynamicBackendStore,
+};
 pub use traits::{
     BackendAuthInput, BackendAuthStatus, BackendFetchContext, BoxFuture, MusicBackend,
-    PlatformSearchResult, TransportControlRequest,
+    PlatformSearchResult, StreamResolveRequest, TrackRecord, TransportControlRequest,
 };
 use crate::am_agent::AgentTrackInput;
 use crate::am_api::{EditorialItem, EditorialShelf, EditorialShelfKind};
@@ -398,107 +403,207 @@ impl PlaybackBackend {
         }
     }
 
-    pub fn capabilities(self) -> BackendCapabilities {
+    pub const fn capabilities(self) -> &'static BackendCapabilities {
+        const CAPS_APPLE_MUSIC_NATIVE: BackendCapabilities = BackendCapabilities {
+            has_cloud_history: false,
+            has_top_rank: false,
+            has_scrobble_report: false,
+            has_daily_recs: false,
+            has_personal_fm: false,
+            supports_guest_browse: true,
+            supports_playlist_write: true,
+            supports_like_track: false,
+            supports_artist_tabs: true,
+            supports_user_albums: true,
+            supports_user_artists: true,
+            supports_quality_select: false,
+        };
+        const CAPS_APPLE_MUSIC_WEB: BackendCapabilities = CAPS_APPLE_MUSIC_NATIVE;
+        const CAPS_NETEASE: BackendCapabilities = BackendCapabilities {
+            has_cloud_history: true,
+            has_top_rank: true,
+            has_scrobble_report: true,
+            has_daily_recs: true,
+            has_personal_fm: true,
+            supports_guest_browse: true,
+            supports_playlist_write: true,
+            supports_like_track: true,
+            supports_artist_tabs: true,
+            supports_user_albums: true,
+            supports_user_artists: true,
+            supports_quality_select: true,
+        };
+        const CAPS_QQ_MUSIC: BackendCapabilities = BackendCapabilities {
+            has_cloud_history: true,
+            has_top_rank: false,
+            has_scrobble_report: false,
+            has_daily_recs: true,
+            has_personal_fm: true,
+            supports_guest_browse: true,
+            supports_playlist_write: true,
+            supports_like_track: true,
+            supports_artist_tabs: true,
+            supports_user_albums: false,
+            supports_user_artists: true,
+            supports_quality_select: true,
+        };
+        const CAPS_LOCAL: BackendCapabilities = BackendCapabilities {
+            has_cloud_history: false,
+            has_top_rank: false,
+            has_scrobble_report: false,
+            has_daily_recs: false,
+            has_personal_fm: false,
+            supports_guest_browse: true,
+            supports_playlist_write: false,
+            supports_like_track: false,
+            supports_artist_tabs: true,
+            supports_user_albums: true,
+            supports_user_artists: true,
+            supports_quality_select: false,
+        };
+        const CAPS_BILIBILI: BackendCapabilities = BackendCapabilities {
+            has_cloud_history: true,
+            has_top_rank: false,
+            has_scrobble_report: true,
+            has_daily_recs: true,
+            has_personal_fm: false,
+            supports_guest_browse: true,
+            supports_playlist_write: true,
+            supports_like_track: false,
+            supports_artist_tabs: true,
+            supports_user_albums: false,
+            supports_user_artists: true,
+            supports_quality_select: true,
+        };
+        const CAPS_SPOTIFY: BackendCapabilities = BackendCapabilities {
+            has_cloud_history: true,
+            has_top_rank: true,
+            has_scrobble_report: false,
+            has_daily_recs: true,
+            has_personal_fm: false,
+            supports_guest_browse: true,
+            supports_playlist_write: true,
+            supports_like_track: true,
+            supports_artist_tabs: true,
+            supports_user_albums: true,
+            supports_user_artists: true,
+            supports_quality_select: true,
+        };
+        const CAPS_CUSTOM_SOURCE: BackendCapabilities = BackendCapabilities {
+            has_cloud_history: false,
+            has_top_rank: false,
+            has_scrobble_report: false,
+            has_daily_recs: false,
+            has_personal_fm: false,
+            supports_guest_browse: true,
+            supports_playlist_write: false,
+            supports_like_track: false,
+            supports_artist_tabs: false,
+            supports_user_albums: false,
+            supports_user_artists: false,
+            supports_quality_select: true,
+        };
+        const CAPS_EXTERNAL_SMTC: BackendCapabilities = BackendCapabilities {
+            has_cloud_history: false,
+            has_top_rank: false,
+            has_scrobble_report: false,
+            has_daily_recs: false,
+            has_personal_fm: false,
+            supports_guest_browse: false,
+            supports_playlist_write: false,
+            supports_like_track: false,
+            supports_artist_tabs: false,
+            supports_user_albums: false,
+            supports_user_artists: false,
+            supports_quality_select: false,
+        };
+
         match self {
-            Self::AppleMusicNative | Self::AppleMusicWeb => BackendCapabilities {
-                has_cloud_history: false,
-                has_top_rank: false,
-                has_scrobble_report: false,
-                has_daily_recs: false,
-                has_personal_fm: false,
-                supports_guest_browse: true,
-                supports_playlist_write: true,
-                supports_like_track: false,
-                supports_artist_tabs: true,
-                supports_user_albums: true,
-                supports_user_artists: true,
-                supports_quality_select: false,
-            },
-            Self::NetEase => BackendCapabilities {
-                has_cloud_history: true,
-                has_top_rank: true,
-                has_scrobble_report: true,
-                has_daily_recs: true,
-                has_personal_fm: true,
-                supports_guest_browse: true,
-                supports_playlist_write: true,
-                supports_like_track: true,
-                supports_artist_tabs: true,
-                supports_user_albums: true,
-                supports_user_artists: true,
-                supports_quality_select: true,
-            },
-            Self::QQMusic => BackendCapabilities {
-                has_cloud_history: true,
-                has_top_rank: false,
-                has_scrobble_report: false,
-                has_daily_recs: true,
-                has_personal_fm: true,
-                supports_guest_browse: true,
-                supports_playlist_write: true,
-                supports_like_track: true,
-                supports_artist_tabs: true,
-                supports_user_albums: false,
-                supports_user_artists: true,
-                supports_quality_select: true,
-            },
-            Self::Local => BackendCapabilities {
-                has_cloud_history: false,
-                has_top_rank: false,
-                has_scrobble_report: false,
-                has_daily_recs: false,
-                has_personal_fm: false,
-                supports_guest_browse: true,
-                supports_playlist_write: false,
-                supports_like_track: false,
-                supports_artist_tabs: true,
-                supports_user_albums: true,
-                supports_user_artists: true,
-                supports_quality_select: false,
-            },
-            Self::Bilibili => BackendCapabilities {
-                has_cloud_history: true,
-                has_top_rank: false,
-                has_scrobble_report: true,
-                has_daily_recs: true,
-                has_personal_fm: false,
-                supports_guest_browse: true,
-                supports_playlist_write: true,
-                supports_like_track: false,
-                supports_artist_tabs: true,
-                supports_user_albums: false,
-                supports_user_artists: true,
-                supports_quality_select: true,
-            },
-            Self::Spotify => BackendCapabilities {
-                has_cloud_history: true,
-                has_top_rank: true,
-                has_scrobble_report: false,
-                has_daily_recs: true,
-                has_personal_fm: false,
-                supports_guest_browse: true,
-                supports_playlist_write: true,
-                supports_like_track: true,
-                supports_artist_tabs: true,
-                supports_user_albums: true,
-                supports_user_artists: true,
-                supports_quality_select: true,
-            },
-            Self::CustomSource => BackendCapabilities {
-                has_cloud_history: false,
-                has_top_rank: false,
-                has_scrobble_report: false,
-                has_daily_recs: false,
-                has_personal_fm: false,
-                supports_guest_browse: true,
-                supports_playlist_write: false,
-                supports_like_track: false,
-                supports_artist_tabs: false,
-                supports_user_albums: false,
-                supports_user_artists: false,
-                supports_quality_select: true,
-            },
-            Self::ExternalSmtc => BackendCapabilities::default(),
+            Self::AppleMusicNative => &CAPS_APPLE_MUSIC_NATIVE,
+            Self::AppleMusicWeb => &CAPS_APPLE_MUSIC_WEB,
+            Self::NetEase => &CAPS_NETEASE,
+            Self::QQMusic => &CAPS_QQ_MUSIC,
+            Self::Local => &CAPS_LOCAL,
+            Self::Bilibili => &CAPS_BILIBILI,
+            Self::Spotify => &CAPS_SPOTIFY,
+            Self::CustomSource => &CAPS_CUSTOM_SOURCE,
+            Self::ExternalSmtc => &CAPS_EXTERNAL_SMTC,
+        }
+    }
+}
+
+/// Open 16-bit backend identifier spanning the 9 built-in backends (`0..=8`) and dynamically
+/// interned third-party plugin backends (`9..=u16::MAX`).
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, Default,
+)]
+#[repr(transparent)]
+pub struct BackendId(pub u16);
+
+const _: () = assert!(std::mem::size_of::<BackendId>() == 2);
+
+impl BackendId {
+    pub const APPLE_MUSIC_NATIVE: Self = Self(0);
+    pub const APPLE_MUSIC_WEB: Self = Self(1);
+    pub const NETEASE: Self = Self(2);
+    pub const QQ_MUSIC: Self = Self(3);
+    pub const EXTERNAL_SMTC: Self = Self(4);
+    pub const LOCAL: Self = Self(5);
+    pub const BILIBILI: Self = Self(6);
+    pub const SPOTIFY: Self = Self(7);
+    pub const CUSTOM_SOURCE: Self = Self(8);
+
+    pub const FIRST_DYNAMIC_ID: u16 = 9;
+
+    #[inline]
+    pub const fn from_builtin(b: PlaybackBackend) -> Self {
+        Self(b.to_u8() as u16)
+    }
+
+    #[inline]
+    pub const fn as_builtin(self) -> Option<PlaybackBackend> {
+        match self.0 {
+            0 => Some(PlaybackBackend::AppleMusicNative),
+            1 => Some(PlaybackBackend::AppleMusicWeb),
+            2 => Some(PlaybackBackend::NetEase),
+            3 => Some(PlaybackBackend::QQMusic),
+            4 => Some(PlaybackBackend::ExternalSmtc),
+            5 => Some(PlaybackBackend::Local),
+            6 => Some(PlaybackBackend::Bilibili),
+            7 => Some(PlaybackBackend::Spotify),
+            8 => Some(PlaybackBackend::CustomSource),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub const fn is_builtin(self) -> bool {
+        self.0 < Self::FIRST_DYNAMIC_ID
+    }
+
+    #[inline]
+    pub const fn is_plugin(self) -> bool {
+        self.0 >= Self::FIRST_DYNAMIC_ID
+    }
+
+    #[inline]
+    pub const fn raw(self) -> u16 {
+        self.0
+    }
+}
+
+impl From<PlaybackBackend> for BackendId {
+    #[inline]
+    fn from(b: PlaybackBackend) -> Self {
+        Self::from_builtin(b)
+    }
+}
+
+impl std::fmt::Display for BackendId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.as_builtin() {
+            Some(b) => f.write_str(b.mode_tag()),
+            None => write!(f, "plugin:{}", self.0),
         }
     }
 }
@@ -3013,5 +3118,182 @@ mod tests {
         assert_eq!(q, vec!["t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7"]);
         assert_eq!(q[restored_idx], playing);
         assert!(orig.is_empty());
+    }
+
+    #[test]
+    fn backend_id_layout_constants_and_builtin_roundtrip() {
+        assert_eq!(std::mem::size_of::<BackendId>(), 2);
+        assert_eq!(BackendId::default(), BackendId::APPLE_MUSIC_NATIVE);
+        assert_eq!(BackendId::APPLE_MUSIC_NATIVE.raw(), 0);
+        assert_eq!(BackendId::APPLE_MUSIC_WEB.raw(), 1);
+        assert_eq!(BackendId::NETEASE.raw(), 2);
+        assert_eq!(BackendId::QQ_MUSIC.raw(), 3);
+        assert_eq!(BackendId::EXTERNAL_SMTC.raw(), 4);
+        assert_eq!(BackendId::LOCAL.raw(), 5);
+        assert_eq!(BackendId::BILIBILI.raw(), 6);
+        assert_eq!(BackendId::SPOTIFY.raw(), 7);
+        assert_eq!(BackendId::CUSTOM_SOURCE.raw(), 8);
+        assert_eq!(BackendId::FIRST_DYNAMIC_ID, 9);
+
+        let mut seen = [false; 9];
+        for b in PlaybackBackend::ALL {
+            let id = BackendId::from_builtin(b);
+            let from_id: BackendId = b.into();
+            assert_eq!(id, from_id);
+            assert_eq!(id.raw(), b.to_u8() as u16);
+            assert!(id.is_builtin());
+            assert!(!id.is_plugin());
+            assert_eq!(id.as_builtin(), Some(b));
+            assert_eq!(id.to_string(), b.mode_tag());
+            seen[id.raw() as usize] = true;
+
+            let json = serde_json::to_string(&id).expect("serialize BackendId");
+            let back: BackendId = serde_json::from_str(&json).expect("deserialize BackendId");
+            assert_eq!(back, id);
+        }
+        assert!(seen.iter().all(|&v| v), "all 0..=8 builtin slots must be covered");
+
+        for raw in [BackendId::FIRST_DYNAMIC_ID, 42, 300, u16::MAX] {
+            let dyn_id = BackendId(raw);
+            assert_eq!(dyn_id.raw(), raw);
+            assert!(!dyn_id.is_builtin());
+            assert!(dyn_id.is_plugin());
+            assert_eq!(dyn_id.as_builtin(), None);
+            assert_eq!(dyn_id.to_string(), format!("plugin:{raw}"));
+        }
+    }
+
+    #[test]
+    fn capabilities_returns_borrowed_static_parity_for_all_builtins() {
+        let expected_am = BackendCapabilities {
+            has_cloud_history: false,
+            has_top_rank: false,
+            has_scrobble_report: false,
+            has_daily_recs: false,
+            has_personal_fm: false,
+            supports_guest_browse: true,
+            supports_playlist_write: true,
+            supports_like_track: false,
+            supports_artist_tabs: true,
+            supports_user_albums: true,
+            supports_user_artists: true,
+            supports_quality_select: false,
+        };
+        let expected: [(PlaybackBackend, BackendCapabilities); 9] = [
+            (PlaybackBackend::AppleMusicNative, expected_am),
+            (PlaybackBackend::AppleMusicWeb, expected_am),
+            (
+                PlaybackBackend::NetEase,
+                BackendCapabilities {
+                    has_cloud_history: true,
+                    has_top_rank: true,
+                    has_scrobble_report: true,
+                    has_daily_recs: true,
+                    has_personal_fm: true,
+                    supports_guest_browse: true,
+                    supports_playlist_write: true,
+                    supports_like_track: true,
+                    supports_artist_tabs: true,
+                    supports_user_albums: true,
+                    supports_user_artists: true,
+                    supports_quality_select: true,
+                },
+            ),
+            (
+                PlaybackBackend::QQMusic,
+                BackendCapabilities {
+                    has_cloud_history: true,
+                    has_top_rank: false,
+                    has_scrobble_report: false,
+                    has_daily_recs: true,
+                    has_personal_fm: true,
+                    supports_guest_browse: true,
+                    supports_playlist_write: true,
+                    supports_like_track: true,
+                    supports_artist_tabs: true,
+                    supports_user_albums: false,
+                    supports_user_artists: true,
+                    supports_quality_select: true,
+                },
+            ),
+            (
+                PlaybackBackend::Local,
+                BackendCapabilities {
+                    has_cloud_history: false,
+                    has_top_rank: false,
+                    has_scrobble_report: false,
+                    has_daily_recs: false,
+                    has_personal_fm: false,
+                    supports_guest_browse: true,
+                    supports_playlist_write: false,
+                    supports_like_track: false,
+                    supports_artist_tabs: true,
+                    supports_user_albums: true,
+                    supports_user_artists: true,
+                    supports_quality_select: false,
+                },
+            ),
+            (
+                PlaybackBackend::Bilibili,
+                BackendCapabilities {
+                    has_cloud_history: true,
+                    has_top_rank: false,
+                    has_scrobble_report: true,
+                    has_daily_recs: true,
+                    has_personal_fm: false,
+                    supports_guest_browse: true,
+                    supports_playlist_write: true,
+                    supports_like_track: false,
+                    supports_artist_tabs: true,
+                    supports_user_albums: false,
+                    supports_user_artists: true,
+                    supports_quality_select: true,
+                },
+            ),
+            (
+                PlaybackBackend::Spotify,
+                BackendCapabilities {
+                    has_cloud_history: true,
+                    has_top_rank: true,
+                    has_scrobble_report: false,
+                    has_daily_recs: true,
+                    has_personal_fm: false,
+                    supports_guest_browse: true,
+                    supports_playlist_write: true,
+                    supports_like_track: true,
+                    supports_artist_tabs: true,
+                    supports_user_albums: true,
+                    supports_user_artists: true,
+                    supports_quality_select: true,
+                },
+            ),
+            (
+                PlaybackBackend::CustomSource,
+                BackendCapabilities {
+                    has_cloud_history: false,
+                    has_top_rank: false,
+                    has_scrobble_report: false,
+                    has_daily_recs: false,
+                    has_personal_fm: false,
+                    supports_guest_browse: true,
+                    supports_playlist_write: false,
+                    supports_like_track: false,
+                    supports_artist_tabs: false,
+                    supports_user_albums: false,
+                    supports_user_artists: false,
+                    supports_quality_select: true,
+                },
+            ),
+            (PlaybackBackend::ExternalSmtc, BackendCapabilities::default()),
+        ];
+
+        for (b, want) in expected {
+            let c1: &BackendCapabilities = b.capabilities();
+            let c2: &BackendCapabilities = b.capabilities();
+            assert!(std::ptr::eq(c1, c2), "capabilities must return static ref for {b:?}");
+            assert_eq!(c1, &want, "capabilities mismatch for {b:?}");
+            let adapter_caps: &BackendCapabilities = backend_for(b).capabilities();
+            assert!(std::ptr::eq(adapter_caps, c1));
+        }
     }
 }

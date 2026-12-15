@@ -19,10 +19,11 @@ pub enum SettingsSectionId {
     Lyrics = 4,
     Visualizer = 5,
     About = 6,
+    Plugins = 7,
 }
 
 impl SettingsSectionId {
-    pub const COUNT: usize = 7;
+    pub const COUNT: usize = 8;
 
     /// Discriminant-ordered array (indexed by `SettingsSectionId::index()`).
     pub const ALL: [SettingsSectionId; Self::COUNT] = [
@@ -33,6 +34,7 @@ impl SettingsSectionId {
         SettingsSectionId::Lyrics,
         SettingsSectionId::Visualizer,
         SettingsSectionId::About,
+        SettingsSectionId::Plugins,
     ];
 
     /// Visual display order for the Settings Home 2-column category card grid.
@@ -43,6 +45,7 @@ impl SettingsSectionId {
         SettingsSectionId::Lyrics,
         SettingsSectionId::Visualizer,
         SettingsSectionId::Performance,
+        SettingsSectionId::Plugins,
         SettingsSectionId::About,
     ];
 
@@ -60,6 +63,7 @@ impl SettingsSectionId {
             Self::Lyrics => "歌词与桌面歌词",
             Self::Visualizer => "可视化",
             Self::Performance => "性能与缓存",
+            Self::Plugins => "插件与扩展",
             Self::About => "关于与更新",
         }
     }
@@ -73,6 +77,7 @@ impl SettingsSectionId {
             Self::Performance => "性能",
             Self::Lyrics => "歌词",
             Self::Visualizer => "可视化",
+            Self::Plugins => "插件",
             Self::About => "关于",
         }
     }
@@ -86,6 +91,7 @@ impl SettingsSectionId {
             Self::Performance => SfIcon::Heartbeat,
             Self::Lyrics => SfIcon::LyricsBubble,
             Self::Visualizer => SfIcon::Visualizer,
+            Self::Plugins => SfIcon::Layers,
             Self::About => SfIcon::Gear,
         }
     }
@@ -133,6 +139,13 @@ impl SettingsSectionId {
                     Color::rgb(22, 163, 74)
                 } else {
                     Color::rgb(52, 211, 153)
+                }
+            }
+            Self::Plugins => {
+                if is_light {
+                    Color::rgb(147, 51, 234)
+                } else {
+                    Color::rgb(192, 132, 252)
                 }
             }
             Self::About => {
@@ -240,7 +253,7 @@ impl SettingsNavState {
             subpage_trans_spring: spring,
             subpage_trans_dir: 1.0,
             category_card_rects: [RectF::default(); SettingsSectionId::COUNT],
-            category_grid_height: 322.0,
+            category_grid_height: 310.0,
             disclosures: [false; SettingsDisclosureSection::COUNT],
         }
     }
@@ -287,8 +300,15 @@ impl SettingsNavState {
             let card_h = 70.0f32;
             let last_h = 60.0f32;
             let col_w = ((width - gap) * 0.5).max(80.0);
+            let is_odd = SettingsSectionId::COUNT % 2 == 1;
+            let paired_count = if is_odd {
+                SettingsSectionId::COUNT - 1
+            } else {
+                SettingsSectionId::COUNT
+            };
+            let paired_rows = paired_count / 2;
             for (vis_idx, &sec) in SettingsSectionId::HOME_ORDER.iter().enumerate() {
-                if vis_idx < 6 {
+                if vis_idx < paired_count {
                     let row = vis_idx / 2;
                     let col = vis_idx % 2;
                     let x = cx + (col as f32) * (col_w + gap);
@@ -296,11 +316,18 @@ impl SettingsNavState {
                     let y = top_y + (row as f32) * (card_h + gap);
                     rects[sec.index()] = RectF::new(x, y, w, card_h);
                 } else {
-                    let y = top_y + 3.0 * (card_h + gap);
+                    let y = top_y + (paired_rows as f32) * (card_h + gap);
                     rects[sec.index()] = RectF::new(cx, y, width, last_h);
                 }
             }
-            (rects, 3.0 * card_h + 3.0 * gap + last_h)
+            let total = if is_odd {
+                (paired_rows as f32) * (card_h + gap) + last_h
+            } else if paired_rows > 0 {
+                (paired_rows as f32) * card_h + ((paired_rows - 1) as f32) * gap
+            } else {
+                0.0
+            };
+            (rects, total)
         } else {
             let gap = 10.0f32;
             let card_h = 66.0f32;

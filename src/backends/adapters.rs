@@ -2,9 +2,12 @@
 
 use super::traits::{
     BackendAuthInput, BackendAuthStatus, BackendFetchContext, BoxFuture, MusicBackend,
-    PlatformSearchResult, TransportControlRequest,
+    PlatformSearchResult, StreamResolveRequest, TrackRecord, TransportControlRequest,
 };
-use super::{HomePageData, PlayHistoryBundle, PlaybackBackend, PlatformCard, PlatformDetail};
+use super::{
+    BackendId, HomePageData, PlayHistoryBundle, PlaybackBackend, PlatformCard, PlatformDetail,
+    ResolvedAudioStream,
+};
 use crate::am_agent::{self, AgentTrackInput};
 use crate::bilibili_api;
 use crate::local_media;
@@ -13,6 +16,9 @@ use crate::netease_api;
 use crate::qq_api;
 use crate::smtc::{self, SmtcSessionFilter, SmtcState};
 use crate::spotify_api;
+use once_cell::sync::Lazy;
+use std::collections::HashMap;
+use std::sync::{Arc, RwLock};
 
 #[cfg(target_os = "windows")]
 use crate::{native_player, spotify_player, web_am_player};
@@ -51,6 +57,268 @@ pub fn backend_for(backend: PlaybackBackend) -> &'static dyn MusicBackend {
         PlaybackBackend::CustomSource => &CUSTOM_SOURCE,
         PlaybackBackend::ExternalSmtc => &EXTERNAL_SMTC,
     }
+}
+
+/// Zero-allocation handle for built-in backends (`Static`) and reference-counted handle for
+/// dynamically registered third-party plugin backends (`Dynamic`).
+#[derive(Clone)]
+pub enum BackendHandle {
+    Static(&'static dyn MusicBackend),
+    Dynamic(Arc<dyn MusicBackend>),
+}
+
+impl std::ops::Deref for BackendHandle {
+    type Target = dyn MusicBackend;
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Static(b) => *b,
+            Self::Dynamic(b) => &**b,
+        }
+    }
+}
+
+impl std::fmt::Debug for BackendHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Static(b) => f.debug_tuple("Static").field(&b.backend_id()).finish(),
+            Self::Dynamic(b) => f.debug_tuple("Dynamic").field(&b.backend_id()).finish(),
+        }
+    }
+}
+
+/// Standalone registry store mapping plugin backend keys to monotonically interned [`BackendId`]s
+/// (`>= BackendId::FIRST_DYNAMIC_ID`) and their currently active [`MusicBackend`] implementations.
+pub struct DynamicBackendStore {
+    key_to_id: HashMap<String, BackendId>,
+    id_to_key: HashMap<BackendId, String>,
+    backends: HashMap<BackendId, Arc<dyn MusicBackend>>,
+    next_id: Option<u16>,
+}
+
+impl Default for DynamicBackendStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DynamicBackendStore {
+    pub fn new() -> Self {
+        Self {
+            key_to_id: HashMap::new(),
+            id_to_key: HashMap::new(),
+            backends: HashMap::new(),
+            next_id: Some(BackendId::FIRST_DYNAMIC_ID),
+        }
+    }
+
+    /// Returns the existing [`BackendId`] for `key` or assigns the next sequential ID, returning
+    /// `None` if the `u16` dynamic ID space is exhausted.
+    pub fn try_intern_id(&mut self, key: &str) -> Option<BackendId> {
+        if let Some(&existing) = self.key_to_id.get(key) {
+            return Some(existing);
+        }
+        let raw = self.next_id?;
+        self.next_id = raw.checked_add(1);
+        let id = BackendId(raw);
+        let owned = key.to_string();
+        self.key_to_id.insert(owned.clone(), id);
+        self.id_to_key.insert(id, owned);
+        Some(id)
+    }
+
+    pub fn intern_id(&mut self, key: &str) -> BackendId {
+        self.try_intern_id(key)
+            .expect("dynamic backend ID space (u16::MAX) exhausted")
+    }
+
+    pub fn register(&mut self, key: &str, backend: Arc<dyn MusicBackend>) -> BackendId {
+        let id = self.intern_id(key);
+        self.backends.insert(id, backend);
+        id
+    }
+
+    pub fn unregister(&mut self, id: BackendId) -> bool {
+        if id.is_builtin() {
+            return false;
+        }
+        self.backends.remove(&id).is_some()
+    }
+
+    pub fn unregister_by_key(&mut self, key: &str) -> bool {
+        self.key_to_id
+            .get(key)
+            .copied()
+            .is_some_and(|id| self.backends.remove(&id).is_some())
+    }
+
+    pub fn id_for_key(&self, key: &str) -> Option<BackendId> {
+        self.key_to_id.get(key).copied()
+    }
+
+    pub fn key_for_id(&self, id: BackendId) -> Option<String> {
+        self.id_to_key.get(&id).cloned()
+    }
+
+    pub fn get(&self, id: BackendId) -> Option<Arc<dyn MusicBackend>> {
+        self.backends.get(&id).cloned()
+    }
+
+    pub fn resolve(&self, id: BackendId) -> Option<BackendHandle> {
+        if let Some(b) = id.as_builtin() {
+            return Some(BackendHandle::Static(backend_for(b)));
+        }
+        self.backends.get(&id).cloned().map(BackendHandle::Dynamic)
+    }
+
+    pub fn list(&self) -> Vec<(BackendId, String, Arc<dyn MusicBackend>)> {
+        let mut out: Vec<_> = self
+            .backends
+            .iter()
+            .filter_map(|(&id, be)| {
+                self.id_to_key
+                    .get(&id)
+                    .cloned()
+                    .map(|key| (id, key, Arc::clone(be)))
+            })
+            .collect();
+        out.sort_by_key(|(id, _, _)| *id);
+        out
+    }
+}
+
+static DYNAMIC_BACKENDS: Lazy<RwLock<DynamicBackendStore>> =
+    Lazy::new(|| RwLock::new(DynamicBackendStore::new()));
+
+pub fn intern_plugin_backend_id(key: &str) -> BackendId {
+    DYNAMIC_BACKENDS
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .intern_id(key)
+}
+
+pub fn register_plugin_backend(key: &str, backend: Arc<dyn MusicBackend>) -> BackendId {
+    DYNAMIC_BACKENDS
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .register(key, backend)
+}
+
+pub fn unregister_plugin_backend(id: BackendId) -> bool {
+    if id.is_builtin() {
+        return false;
+    }
+    DYNAMIC_BACKENDS
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .unregister(id)
+}
+
+pub fn unregister_plugin_backend_by_key(key: &str) -> bool {
+    DYNAMIC_BACKENDS
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .unregister_by_key(key)
+}
+
+pub fn backend_id_for_key(key: &str) -> Option<BackendId> {
+    DYNAMIC_BACKENDS
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .id_for_key(key)
+}
+
+pub fn backend_key_for_id(id: BackendId) -> Option<String> {
+    if id.is_builtin() {
+        return None;
+    }
+    DYNAMIC_BACKENDS
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .key_for_id(id)
+}
+
+/// Resolves a backend handle by [`BackendId`]. Built-in IDs (`0..=8`) return
+/// [`BackendHandle::Static`] directly without locking or heap allocation.
+#[inline]
+pub fn backend_by_id(id: BackendId) -> Option<BackendHandle> {
+    if let Some(b) = id.as_builtin() {
+        return Some(BackendHandle::Static(backend_for(b)));
+    }
+    DYNAMIC_BACKENDS
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(id)
+        .map(BackendHandle::Dynamic)
+}
+
+pub fn registered_plugin_backends() -> Vec<(BackendId, String, Arc<dyn MusicBackend>)> {
+    DYNAMIC_BACKENDS
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .list()
+}
+
+/// Resolves a playable stream across `primary` and (when `req.allow_fallback` is `true` and
+/// `fallback_order` is non-empty) each unique fallback [`BackendId`] in order using `lookup`.
+pub async fn resolve_stream_across_handles<F>(
+    primary: BackendId,
+    track: &TrackRecord,
+    req: &StreamResolveRequest,
+    fallback_order: &[BackendId],
+    mut lookup: F,
+) -> Result<(BackendId, ResolvedAudioStream), String>
+where
+    F: FnMut(BackendId) -> Option<BackendHandle>,
+{
+    let mut candidates = Vec::with_capacity(
+        1 + if req.allow_fallback {
+            fallback_order.len()
+        } else {
+            0
+        },
+    );
+    candidates.push(primary);
+    if req.allow_fallback && !fallback_order.is_empty() {
+        for &fb in fallback_order {
+            if !candidates.contains(&fb) {
+                candidates.push(fb);
+            }
+        }
+    }
+
+    let mut errors: Vec<(BackendId, String)> = Vec::new();
+    for id in candidates {
+        match lookup(id) {
+            Some(handle) => match handle.resolve_stream(track, req).await {
+                Ok(stream) => return Ok((id, stream)),
+                Err(err) => errors.push((id, err)),
+            },
+            None => errors.push((id, format!("backend {id} is not registered"))),
+        }
+    }
+
+    if errors.len() == 1 {
+        return Err(errors.pop().map(|(_, e)| e).unwrap_or_default());
+    }
+    let summary = errors
+        .into_iter()
+        .map(|(id, e)| format!("{id}: {e}"))
+        .collect::<Vec<_>>()
+        .join("; ");
+    Err(format!("all stream resolvers failed: {summary}"))
+}
+
+/// Resolves a playable stream via the global backend registry, starting with `primary` and falling
+/// back across unique IDs in `fallback_order` when `req.allow_fallback` is `true`.
+pub async fn resolve_stream_with_fallback(
+    primary: BackendId,
+    track: &TrackRecord,
+    req: &StreamResolveRequest,
+    fallback_order: &[BackendId],
+) -> Result<(BackendId, ResolvedAudioStream), String> {
+    resolve_stream_across_handles(primary, track, req, fallback_order, backend_by_id).await
 }
 
 #[inline]
@@ -365,15 +633,15 @@ impl MusicBackend for NetEaseBackend {
         PlaybackBackend::NetEase
     }
 
-    fn home_error_label(&self) -> &'static str {
+    fn home_error_label(&self) -> &str {
         "获取网易云精选失败"
     }
 
-    fn sidebar_radio_label(&self) -> &'static str {
+    fn sidebar_radio_label(&self) -> &str {
         "私人 FM"
     }
 
-    fn sidebar_for_you_label(&self) -> &'static str {
+    fn sidebar_for_you_label(&self) -> &str {
         "每日推荐"
     }
 
@@ -483,15 +751,15 @@ impl MusicBackend for QQMusicBackend {
         PlaybackBackend::QQMusic
     }
 
-    fn home_error_label(&self) -> &'static str {
+    fn home_error_label(&self) -> &str {
         "获取 QQ 音乐主页失败"
     }
 
-    fn sidebar_radio_label(&self) -> &'static str {
+    fn sidebar_radio_label(&self) -> &str {
         "QQ 电台"
     }
 
-    fn sidebar_for_you_label(&self) -> &'static str {
+    fn sidebar_for_you_label(&self) -> &str {
         "精选推荐"
     }
 
@@ -599,11 +867,11 @@ impl MusicBackend for LocalBackend {
         PlaybackBackend::Local
     }
 
-    fn sidebar_radio_label(&self) -> &'static str {
+    fn sidebar_radio_label(&self) -> &str {
         "随机漫游"
     }
 
-    fn sidebar_for_you_label(&self) -> &'static str {
+    fn sidebar_for_you_label(&self) -> &str {
         "音乐目录"
     }
 
@@ -731,15 +999,15 @@ impl MusicBackend for BilibiliBackend {
         PlaybackBackend::Bilibili
     }
 
-    fn sidebar_radio_label(&self) -> &'static str {
+    fn sidebar_radio_label(&self) -> &str {
         "声音电台"
     }
 
-    fn sidebar_for_you_label(&self) -> &'static str {
+    fn sidebar_for_you_label(&self) -> &str {
         "助眠精选"
     }
 
-    fn sidebar_recent_label(&self) -> &'static str {
+    fn sidebar_recent_label(&self) -> &str {
         "历史记录"
     }
 
@@ -864,11 +1132,11 @@ impl MusicBackend for SpotifyBackend {
         PlaybackBackend::Spotify
     }
 
-    fn sidebar_radio_label(&self) -> &'static str {
+    fn sidebar_radio_label(&self) -> &str {
         "随心听"
     }
 
-    fn sidebar_for_you_label(&self) -> &'static str {
+    fn sidebar_for_you_label(&self) -> &str {
         "为你推荐"
     }
 
@@ -1100,6 +1368,23 @@ impl MusicBackend for CustomSourceBackend {
     ) -> BoxFuture<'a, Result<PlayHistoryBundle, String>> {
         Box::pin(async { Ok(PlayHistoryBundle::default()) })
     }
+
+    fn resolve_stream<'a>(
+        &'a self,
+        track: &'a TrackRecord,
+        req: &'a StreamResolveRequest,
+    ) -> BoxFuture<'a, Result<ResolvedAudioStream, String>> {
+        Box::pin(async move {
+            let agent_track = track.to_agent_track();
+            let quality = req.quality_hint.trim();
+            let quality = if quality.is_empty() {
+                crate::custom_sources::CustomSourceQuality::default().api_str()
+            } else {
+                quality
+            };
+            crate::custom_sources::resolve_track_stream_for_playback(&agent_track, quality).await
+        })
+    }
 }
 
 // ============================================================================
@@ -1258,5 +1543,394 @@ mod tests {
             backend_for(PlaybackBackend::Bilibili).auth_status(&authed),
             BackendAuthStatus::Authenticated
         );
+    }
+
+    struct MockPluginBackend {
+        backend_id: BackendId,
+        label: String,
+        caps: super::super::BackendCapabilities,
+        calls: Arc<std::sync::atomic::AtomicUsize>,
+        last_track: Arc<std::sync::Mutex<Option<TrackRecord>>>,
+        outcome: Result<String, String>,
+    }
+
+    impl MockPluginBackend {
+        fn new(backend_id: BackendId, label: &str, outcome: Result<&str, &str>) -> Arc<Self> {
+            Arc::new(Self {
+                backend_id,
+                label: label.to_string(),
+                caps: super::super::BackendCapabilities {
+                    supports_guest_browse: true,
+                    supports_quality_select: true,
+                    ..Default::default()
+                },
+                calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                last_track: Arc::new(std::sync::Mutex::new(None)),
+                outcome: outcome.map(str::to_string).map_err(str::to_string),
+            })
+        }
+
+        fn call_count(&self) -> usize {
+            self.calls.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    impl MusicBackend for MockPluginBackend {
+        fn id(&self) -> PlaybackBackend {
+            PlaybackBackend::CustomSource
+        }
+
+        fn backend_id(&self) -> BackendId {
+            self.backend_id
+        }
+
+        fn short_label(&self) -> &str {
+            &self.label
+        }
+
+        fn display_name(&self) -> &str {
+            &self.label
+        }
+
+        fn mode_tag(&self) -> &str {
+            &self.label
+        }
+
+        fn capabilities(&self) -> &super::super::BackendCapabilities {
+            &self.caps
+        }
+
+        fn is_detail_kind_compatible(&self, kind: &str) -> bool {
+            is_universal_local_kind(kind)
+        }
+
+        fn auth_status(&self, _input: &BackendAuthInput) -> BackendAuthStatus {
+            BackendAuthStatus::GuestAvailable
+        }
+
+        fn is_player_active(&self) -> bool {
+            false
+        }
+
+        fn playback_snapshot(&self) -> SmtcState {
+            SmtcState::default()
+        }
+
+        fn control_transport<'a>(
+            &'a self,
+            _req: TransportControlRequest,
+        ) -> BoxFuture<'a, Result<SmtcState, String>> {
+            Box::pin(async { Ok(SmtcState::default()) })
+        }
+
+        fn fetch_home<'a>(
+            &'a self,
+            _ctx: BackendFetchContext,
+        ) -> BoxFuture<'a, Result<HomePageData, String>> {
+            Box::pin(async { Ok(HomePageData::default()) })
+        }
+
+        fn search_tracks<'a>(
+            &'a self,
+            _query: String,
+            _ctx: BackendFetchContext,
+        ) -> BoxFuture<'a, Result<Vec<AgentTrackInput>, String>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn search_catalog<'a>(
+            &'a self,
+            _query: String,
+            _ctx: BackendFetchContext,
+        ) -> BoxFuture<'a, Result<PlatformSearchResult, String>> {
+            Box::pin(async { Ok(PlatformSearchResult::default()) })
+        }
+
+        fn fetch_detail<'a>(
+            &'a self,
+            _kind: String,
+            _id: String,
+            _title_hint: String,
+            _ctx: BackendFetchContext,
+        ) -> BoxFuture<'a, Result<PlatformDetail, String>> {
+            Box::pin(async { Err("unsupported".to_string()) })
+        }
+
+        fn fetch_history<'a>(
+            &'a self,
+            _ctx: BackendFetchContext,
+        ) -> BoxFuture<'a, Result<PlayHistoryBundle, String>> {
+            Box::pin(async { Ok(PlayHistoryBundle::default()) })
+        }
+
+        fn resolve_stream<'a>(
+            &'a self,
+            track: &'a TrackRecord,
+            _req: &'a StreamResolveRequest,
+        ) -> BoxFuture<'a, Result<ResolvedAudioStream, String>> {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            *self.last_track.lock().unwrap_or_else(|e| e.into_inner()) = Some(track.clone());
+            let outcome = self.outcome.clone();
+            Box::pin(async move {
+                outcome.map(|url| ResolvedAudioStream {
+                    url,
+                    file_ext: "flac".to_string(),
+                    ..Default::default()
+                })
+            })
+        }
+    }
+
+    struct GlobalUnregisterGuard(Vec<BackendId>);
+    impl Drop for GlobalUnregisterGuard {
+        fn drop(&mut self) {
+            for id in &self.0 {
+                unregister_plugin_backend(*id);
+            }
+        }
+    }
+
+    #[test]
+    fn dynamic_backend_store_starts_at_nine_interns_stably_and_unregisters() {
+        let mut store = DynamicBackendStore::new();
+        let id_a = store.intern_id("plugin.alpha");
+        assert_eq!(id_a, BackendId(BackendId::FIRST_DYNAMIC_ID));
+        assert_eq!(store.intern_id("plugin.alpha"), id_a);
+        let id_b = store.intern_id("plugin.beta");
+        assert_eq!(id_b, BackendId(10));
+        assert_eq!(store.id_for_key("plugin.alpha"), Some(id_a));
+        assert_eq!(store.key_for_id(id_b).as_deref(), Some("plugin.beta"));
+        assert!(store.resolve(id_a).is_none());
+
+        let mock_a = MockPluginBackend::new(id_a, "Alpha", Ok("https://a.example/1.flac"));
+        let reg_id = store.register("plugin.alpha", mock_a);
+        assert_eq!(reg_id, id_a);
+        assert!(matches!(store.resolve(id_a), Some(BackendHandle::Dynamic(_))));
+        assert!(matches!(
+            store.resolve(BackendId::NETEASE),
+            Some(BackendHandle::Static(_))
+        ));
+        assert_eq!(store.list().len(), 1);
+        assert_eq!(store.list()[0].0, id_a);
+        assert_eq!(store.list()[0].1, "plugin.alpha");
+
+        assert!(!store.unregister(BackendId::NETEASE));
+        assert!(store.unregister(id_a));
+        assert!(!store.unregister(id_a));
+        assert!(store.resolve(id_a).is_none());
+        assert!(store.list().is_empty());
+
+        let mock_b = MockPluginBackend::new(id_b, "Beta", Ok("https://b.example/1.flac"));
+        store.register("plugin.beta", mock_b);
+        assert!(store.unregister_by_key("plugin.beta"));
+        assert!(!store.unregister_by_key("plugin.beta"));
+        assert!(!store.unregister_by_key("plugin.missing"));
+
+        // Re-registering preserves the previously interned ID.
+        let mock_a2 = MockPluginBackend::new(id_a, "Alpha2", Ok("https://a.example/2.flac"));
+        assert_eq!(store.register("plugin.alpha", mock_a2), id_a);
+
+        // Overflow guard at u16::MAX avoids wraparound cleanly.
+        let mut full = DynamicBackendStore::new();
+        full.next_id = Some(u16::MAX);
+        assert_eq!(full.try_intern_id("last"), Some(BackendId(u16::MAX)));
+        assert_eq!(full.try_intern_id("overflow"), None);
+        assert_eq!(full.try_intern_id("last"), Some(BackendId(u16::MAX)));
+    }
+
+    #[test]
+    fn backend_by_id_returns_static_for_builtins_and_dynamic_for_plugins() {
+        for b in PlaybackBackend::ALL {
+            let id = BackendId::from_builtin(b);
+            let handle = backend_by_id(id).expect("builtin handle must exist");
+            assert!(matches!(handle, BackendHandle::Static(_)));
+            assert_eq!(handle.id(), b);
+            assert_eq!(handle.backend_id(), id);
+        }
+        assert!(backend_by_id(BackendId(60_001)).is_none());
+        assert_eq!(backend_key_for_id(BackendId::SPOTIFY), None);
+        assert!(!unregister_plugin_backend(BackendId::SPOTIFY));
+
+        let key = "test.p1_backend.static_vs_dynamic";
+        let interned = intern_plugin_backend_id(key);
+        let mock = MockPluginBackend::new(interned, "TestDyn", Ok("https://dyn.example/a.flac"));
+        let id = register_plugin_backend(key, mock);
+        let _guard = GlobalUnregisterGuard(vec![id]);
+        assert_eq!(id, interned);
+        assert!(id.is_plugin());
+        assert_eq!(backend_id_for_key(key), Some(id));
+        assert_eq!(backend_key_for_id(id).as_deref(), Some(key));
+
+        let handle = backend_by_id(id).expect("dynamic handle must exist");
+        assert!(matches!(handle, BackendHandle::Dynamic(_)));
+        assert_eq!(handle.short_label(), "TestDyn");
+        assert!(handle.capabilities().supports_quality_select);
+        assert!(registered_plugin_backends()
+            .iter()
+            .any(|(rid, rkey, _)| *rid == id && rkey == key));
+
+        assert!(unregister_plugin_backend(id));
+        assert!(!unregister_plugin_backend(id));
+        assert!(backend_by_id(id).is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn resolve_stream_passes_full_track_record_and_opaque_json() {
+        let agent = AgentTrackInput {
+            id: "cs:src1:wy:9988".to_string(),
+            name: "Nocturne".to_string(),
+            artist_name: "Chopin".to_string(),
+            album_name: "Op. 9".to_string(),
+            duration_sec: 273.5,
+            ..Default::default()
+        };
+        let mut record = TrackRecord::from_agent_track(&agent, BackendId::CUSTOM_SOURCE);
+        assert_eq!(record.id, "cs:src1:wy:9988");
+        assert_eq!(record.title, "Nocturne");
+        assert_eq!(record.artist, "Chopin");
+        assert_eq!(record.album, "Op. 9");
+        assert_eq!(record.duration_ms, 273_500);
+        assert_eq!(record.backend_id, BackendId::CUSTOM_SOURCE);
+        assert_eq!(record.source_platform.as_deref(), Some("wy"));
+        let roundtrip = record.to_agent_track();
+        assert_eq!(roundtrip.name, "Nocturne");
+        assert!((roundtrip.duration_sec - 273.5).abs() < 1e-6);
+
+        let opaque = serde_json::json!({
+            "songmid": "001ABC",
+            "hash": "deadbeef",
+            "nested": { "tiers": [128, 320, 960] }
+        });
+        record.opaque_json = Some(opaque.clone());
+
+        let mock = MockPluginBackend::new(BackendId(99), "Echo", Ok("https://cdn.example/nocturne.flac"));
+        let handle = BackendHandle::Dynamic(mock.clone());
+        let req = StreamResolveRequest {
+            quality_hint: "flac".to_string(),
+            cookie_or_token: Some("tok=1".to_string()),
+            allow_fallback: false,
+        };
+        let stream = handle
+            .resolve_stream(&record, &req)
+            .await
+            .expect("resolve_stream should succeed");
+        assert_eq!(stream.url, "https://cdn.example/nocturne.flac");
+
+        let captured = mock
+            .last_track
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .expect("mock must receive TrackRecord");
+        assert_eq!(captured.id, "cs:src1:wy:9988");
+        assert_eq!(captured.title, "Nocturne");
+        assert_eq!(captured.artist, "Chopin");
+        assert_eq!(captured.album, "Op. 9");
+        assert_eq!(captured.duration_ms, 273_500);
+        assert_eq!(captured.opaque_json, Some(opaque));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn resolve_stream_with_fallback_orders_dedups_and_aggregates_errors() {
+        let track = TrackRecord {
+            id: "t-1".to_string(),
+            title: "Song".to_string(),
+            artist: "Artist".to_string(),
+            album: "Album".to_string(),
+            duration_ms: 180_000,
+            backend_id: BackendId(50),
+            source_platform: Some("mock".to_string()),
+            opaque_json: None,
+        };
+        let allow_req = StreamResolveRequest {
+            quality_hint: "320k".to_string(),
+            cookie_or_token: None,
+            allow_fallback: true,
+        };
+
+        // 1. Primary succeeds -> fallback is never called.
+        let p_ok = MockPluginBackend::new(BackendId(50), "P", Ok("https://primary.example/ok.mp3"));
+        let s_ok = MockPluginBackend::new(BackendId(51), "S", Ok("https://secondary.example/ok.mp3"));
+        let (winner, stream) = resolve_stream_across_handles(
+            BackendId(50),
+            &track,
+            &allow_req,
+            &[BackendId(51)],
+            |id| match id.raw() {
+                50 => Some(BackendHandle::Dynamic(p_ok.clone())),
+                51 => Some(BackendHandle::Dynamic(s_ok.clone())),
+                _ => None,
+            },
+        )
+        .await
+        .expect("primary should succeed");
+        assert_eq!(winner, BackendId(50));
+        assert_eq!(stream.url, "https://primary.example/ok.mp3");
+        assert_eq!(p_ok.call_count(), 1);
+        assert_eq!(s_ok.call_count(), 0);
+
+        // 2. Primary fails with allow_fallback=true -> secondary succeeds and duplicate IDs are skipped.
+        let p_err = MockPluginBackend::new(BackendId(50), "P", Err("primary timeout"));
+        let s_ok2 = MockPluginBackend::new(BackendId(51), "S", Ok("https://secondary.example/2.mp3"));
+        let (winner2, stream2) = resolve_stream_across_handles(
+            BackendId(50),
+            &track,
+            &allow_req,
+            &[BackendId(50), BackendId(51), BackendId(51)],
+            |id| match id.raw() {
+                50 => Some(BackendHandle::Dynamic(p_err.clone())),
+                51 => Some(BackendHandle::Dynamic(s_ok2.clone())),
+                _ => None,
+            },
+        )
+        .await
+        .expect("secondary should succeed");
+        assert_eq!(winner2, BackendId(51));
+        assert_eq!(stream2.url, "https://secondary.example/2.mp3");
+        assert_eq!(p_err.call_count(), 1);
+        assert_eq!(s_ok2.call_count(), 1);
+
+        // 3. allow_fallback=false -> secondary is not invoked.
+        let no_fb_req = StreamResolveRequest {
+            allow_fallback: false,
+            ..allow_req.clone()
+        };
+        let p_err2 = MockPluginBackend::new(BackendId(50), "P", Err("vip only"));
+        let s_unused = MockPluginBackend::new(BackendId(51), "S", Ok("https://unused.example/x.mp3"));
+        let err_single = resolve_stream_across_handles(
+            BackendId(50),
+            &track,
+            &no_fb_req,
+            &[BackendId(51)],
+            |id| match id.raw() {
+                50 => Some(BackendHandle::Dynamic(p_err2.clone())),
+                51 => Some(BackendHandle::Dynamic(s_unused.clone())),
+                _ => None,
+            },
+        )
+        .await
+        .expect_err("must fail without fallback");
+        assert_eq!(err_single, "vip only");
+        assert_eq!(s_unused.call_count(), 0);
+
+        // 4. All fail -> returns aggregated error covering each backend (and exercises global registry).
+        let k1 = "test.p1_backend.fb_fail_primary";
+        let k2 = "test.p1_backend.fb_fail_secondary";
+        let id1 = intern_plugin_backend_id(k1);
+        let id2 = intern_plugin_backend_id(k2);
+        let g1 = MockPluginBackend::new(id1, "G1", Err("first broken"));
+        let g2 = MockPluginBackend::new(id2, "G2", Err("second broken"));
+        register_plugin_backend(k1, g1.clone());
+        register_plugin_backend(k2, g2.clone());
+        let _guard = GlobalUnregisterGuard(vec![id1, id2]);
+
+        let agg = resolve_stream_with_fallback(id1, &track, &allow_req, &[id2, BackendId(60_099)])
+            .await
+            .expect_err("all resolvers must fail");
+        assert!(agg.contains("first broken"), "missing primary error: {agg}");
+        assert!(agg.contains("second broken"), "missing secondary error: {agg}");
+        assert!(agg.contains("plugin:60099"), "missing unregistered error: {agg}");
+        assert_eq!(g1.call_count(), 1);
+        assert_eq!(g2.call_count(), 1);
     }
 }

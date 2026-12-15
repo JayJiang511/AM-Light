@@ -876,7 +876,20 @@ pub(in crate::app_ui) async fn resolve_and_start_native_track(
         || track.id.starts_with(crate::custom_sources::CUSTOM_TRACK_ID_PREFIX)
     {
         let q = runtime_ctx::custom_source_quality();
-        let stream = crate::custom_sources::resolve_track_stream_for_playback(track, q.api_str()).await?;
+        let record =
+            backends::TrackRecord::from_agent_track(track, backends::BackendId::CUSTOM_SOURCE);
+        let req = backends::StreamResolveRequest {
+            quality_hint: q.api_str().to_string(),
+            cookie_or_token: None,
+            allow_fallback: false,
+        };
+        let (_resolved_id, stream) = backends::resolve_stream_with_fallback(
+            backends::BackendId::CUSTOM_SOURCE,
+            &record,
+            &req,
+            &[],
+        )
+        .await?;
         if let Some(eg) = expected_gen {
             if native_player::current_session_gen() != eg {
                 return Err(native_player::DOWNLOAD_CANCELLED_ERR.to_string());

@@ -1054,6 +1054,24 @@ impl AppUi {
                     i18n::translate_ui_text(cache_zh)
                 )
             }
+            SettingsSectionId::Plugins => {
+                if self.plugins_ui.effective_safe_mode().active {
+                    i18n::translate_ui_text("安全模式已旁路").into_owned()
+                } else {
+                    let total = self.plugins_ui.plugins.len();
+                    if total == 0 {
+                        i18n::translate_ui_text("未安装插件").into_owned()
+                    } else {
+                        let enabled = self
+                            .plugins_ui
+                            .plugins
+                            .iter()
+                            .filter(|p| p.enabled)
+                            .count();
+                        format!("{} {enabled} / {total}", i18n::translate_ui_text("已启用"))
+                    }
+                }
+            }
             SettingsSectionId::About => {
                 if let Some(ref rel) = self.latest_release_info {
                     format!(
@@ -1356,6 +1374,10 @@ impl AppUi {
             let sub_col = if sec == SettingsSectionId::About && self.latest_release_info.is_some()
             {
                 Theme::signal_green()
+            } else if sec == SettingsSectionId::Plugins
+                && self.plugins_ui.effective_safe_mode().active
+            {
+                Theme::signal_amber()
             } else if is_light {
                 Theme::text_secondary()
             } else {
