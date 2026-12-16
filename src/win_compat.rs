@@ -30,7 +30,8 @@ pub const HOTKEY_MOD_NOREPEAT: u32 = 0x4000;
 pub const HOTKEY_REPEAT_DEBOUNCE_MS: u64 = 220;
 
 /// Bounded non-blocking startup / `TaskbarCreated` tray registration retry delays (ms).
-pub const TRAY_RETRY_BACKOFF_MS: [u32; 4] = [500, 1500, 3000, 6000];
+/// Spans ~65.5s to cover slow-boot Explorer startup and third-party shell replacements.
+pub const TRAY_RETRY_BACKOFF_MS: [u32; 7] = [500, 1500, 3000, 5000, 10000, 15000, 30000];
 
 /// Win32 tray callback message constants shared by pure decoders and `WndProc`.
 pub const TRAY_MSG_LBUTTONUP: u32 = 0x0202;
@@ -43,6 +44,17 @@ pub const TRAY_MSG_NIN_BALLOONUSERCLICK: u32 = 0x0405;
 /// `NIF_GUID` (`0x0000_0020`) — intentionally never set so moving/updating the binary never triggers
 /// Win7/Win10 GUID-to-path registry cache rejection on `NIM_ADD`.
 pub const TRAY_NIF_GUID_BIT: u32 = 0x0000_0020;
+/// `NIF_SHOWTIP` (`0x0000_0080`), required under `NOTIFYICON_VERSION_4` to show standard tooltips.
+pub const TRAY_NIF_SHOWTIP_BIT: u32 = 0x0000_0080;
+
+/// Returns `NIF_SHOWTIP` for `StandardNoGuid` (V4-capable) structs and `0` for `LegacyV3`.
+#[inline]
+pub const fn tray_tip_flags_for_mode(mode: TrayStructMode) -> u32 {
+    match mode {
+        TrayStructMode::StandardNoGuid => TRAY_NIF_SHOWTIP_BIT,
+        TrayStructMode::LegacyV3 => 0,
+    }
+}
 
 /// Minimum suppression window to prevent a paired `WM_RBUTTONUP` + `WM_CONTEXTMENU` sequence from
 /// opening the tray context menu twice under `NOTIFYICON_VERSION` / `NOTIFYICON_VERSION_4`.
@@ -541,8 +553,10 @@ mod win32_impl {
     use std::thread::JoinHandle;
     use windows::core::{s, w, BOOL, GUID, HRESULT, Interface, PCSTR, PCWSTR};
     use windows::Win32::Foundation::{
-        GetLastError, HANDLE, HINSTANCE, HMODULE, HWND, LPARAM, LRESULT, WPARAM,
+        CloseHandle, GetLastError, HANDLE, HINSTANCE, HMODULE, HWND, LPARAM, LRESULT, WPARAM,
     };
+    #[cfg(feature = "full-app")]
+    use windows::Win32::Foundation::{SetLastError, WIN32_ERROR};
     use windows::Win32::Graphics::DirectComposition::IDCompositionDevice;
     use windows::Win32::Graphics::Dxgi::IDXGIDevice;
     use windows::Win32::Graphics::Gdi::{
@@ -554,8 +568,11 @@ mod win32_impl {
         GetModuleFileNameW, GetModuleHandleW, GetProcAddress, LoadLibraryW,
     };
     use windows::Win32::System::SystemInformation::GetTickCount64;
+    use windows::Win32::Security::{
+        GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
+    };
     use windows::Win32::System::Threading::{
-        CreateWaitableTimerExW, GetCurrentProcess, GetCurrentThreadId,
+        CreateWaitableTimerExW, GetCurrentProcess, GetCurrentThreadId, OpenProcessToken,
         CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
         PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
         PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, PROCESS_POWER_THROTTLING_STATE,
@@ -568,15 +585,16 @@ mod win32_impl {
     use windows::Win32::UI::Shell::{ExtractIconExW, NOTIFYICONDATAW};
     #[cfg(feature = "full-app")]
     use windows::Win32::UI::Shell::{
-        Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIIF_NOSOUND,
-        NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION, NOTIFYICON_VERSION, NOTIFYICON_VERSION_4,
+        Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIIF_INFO,
+        NIIF_NOSOUND, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION, NOTIFYICON_VERSION,
+        NOTIFYICON_VERSION_4,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        CallNextHookEx, DestroyIcon, GetMessageW, GetSystemMetrics, LoadIconW, LoadImageW,
-        PeekMessageW, PostMessageW, PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx,
-        HICON, IDI_APPLICATION, IMAGE_ICON, KBDLLHOOKSTRUCT, LR_DEFAULTCOLOR, LR_SHARED, MSG,
-        PM_NOREMOVE, SM_CXSMICON, SM_CYSMICON, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_QUIT,
-        WM_SYSKEYDOWN, WM_SYSKEYUP,
+        CallNextHookEx, DestroyIcon, FindWindowW, GetMessageW, GetSystemMetrics, LoadIconW,
+        LoadImageW, PeekMessageW, PostMessageW, PostThreadMessageW, SetWindowsHookExW,
+        UnhookWindowsHookEx, HICON, IDI_APPLICATION, IMAGE_ICON, KBDLLHOOKSTRUCT, LR_DEFAULTCOLOR,
+        LR_SHARED, MSG, PM_NOREMOVE, SM_CXSMICON, SM_CYSMICON, WH_KEYBOARD_LL, WM_KEYDOWN,
+        WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
     };
 
     /// Exact byte size of Vista/Win7-compatible V3 `NOTIFYICONDATAW` (`952` bytes on x64, `936` on x86),
@@ -923,12 +941,12 @@ mod win32_impl {
 
     // ---- Reliable Tray Icon Loader & Shell_NotifyIconW Compatibility Wrappers ----
 
-    /// Tray icon handle paired with ownership tracking so `ExtractIconExW` icons are cleanly
-    /// destroyed on shutdown while shared/resource handles are left alone.
+    /// Tray icon handle paired with ownership tracking and diagnostic source label.
     #[derive(Clone, Copy, Debug)]
     pub struct LoadedTrayIcon {
         pub handle: HICON,
         pub owned: bool,
+        pub source: &'static str,
     }
 
     impl LoadedTrayIcon {
@@ -936,6 +954,7 @@ mod win32_impl {
             Self {
                 handle: HICON(std::ptr::null_mut()),
                 owned: false,
+                source: "none",
             }
         }
 
@@ -950,11 +969,49 @@ mod win32_impl {
             }
             self.handle = HICON(std::ptr::null_mut());
             self.owned = false;
+            self.source = "none";
         }
     }
 
-    /// Loads the system fallback icon (`IDI_APPLICATION`) so tray calls never pass a null `HICON`.
+    /// Returns `true` when Explorer's taskbar window (`Shell_TrayWnd`) is currently present.
+    pub unsafe fn is_shell_tray_window_present() -> bool {
+        FindWindowW(w!("Shell_TrayWnd"), None).is_ok_and(|h| !h.is_invalid())
+    }
+
+    /// Returns whether the current process token is elevated (Administrator), for tray diagnostics.
+    pub unsafe fn is_current_process_elevated() -> Option<bool> {
+        let mut token = HANDLE::default();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
+            return None;
+        }
+        let mut elev = TOKEN_ELEVATION::default();
+        let mut ret_len = 0u32;
+        let ok = GetTokenInformation(
+            token,
+            TokenElevation,
+            Some(&mut elev as *mut TOKEN_ELEVATION as *mut c_void),
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut ret_len,
+        )
+        .is_ok();
+        let _ = CloseHandle(token);
+        ok.then_some(elev.TokenIsElevated != 0)
+    }
+
+    /// Loads the system fallback icon (`IDI_APPLICATION`) preferring small-icon dimensions.
     pub unsafe fn load_system_fallback_icon() -> LoadedTrayIcon {
+        let sm_cx = GetSystemMetrics(SM_CXSMICON).max(16);
+        let sm_cy = GetSystemMetrics(SM_CYSMICON).max(16);
+        if let Ok(h) = LoadImageW(None, IDI_APPLICATION, IMAGE_ICON, sm_cx, sm_cy, LR_SHARED) {
+            let icon = HICON(h.0);
+            if !icon.is_invalid() {
+                return LoadedTrayIcon {
+                    handle: icon,
+                    owned: false,
+                    source: "sys_loadimage",
+                };
+            }
+        }
         let handle = LoadIconW(None, IDI_APPLICATION)
             .ok()
             .filter(|h| !h.is_invalid())
@@ -962,6 +1019,7 @@ mod win32_impl {
         LoadedTrayIcon {
             handle,
             owned: false,
+            source: if handle.is_invalid() { "none" } else { "sys_idi_app" },
         }
     }
 
@@ -984,6 +1042,7 @@ mod win32_impl {
                 return LoadedTrayIcon {
                     handle: icon,
                     owned: false,
+                    source: "res_loadimage",
                 };
             }
         }
@@ -993,6 +1052,7 @@ mod win32_impl {
                 return LoadedTrayIcon {
                     handle: icon,
                     owned: false,
+                    source: "res_loadicon",
                 };
             }
         }
@@ -1019,12 +1079,14 @@ mod win32_impl {
                     return LoadedTrayIcon {
                         handle: small,
                         owned: true,
+                        source: "exe_extract_small",
                     };
                 }
                 if !large.is_invalid() {
                     return LoadedTrayIcon {
                         handle: large,
                         owned: true,
+                        source: "exe_extract_large",
                     };
                 }
             }
@@ -1074,14 +1136,17 @@ mod win32_impl {
             hicon
         };
         let encoded_tip = crate::encode_tray_tip_utf16(tooltip);
-        let flags = (NIF_MESSAGE | NIF_ICON | NIF_TIP).0;
+        let base_flags = (NIF_MESSAGE | NIF_ICON | NIF_TIP).0;
+        let std_flags = base_flags | (NIF_SHOWTIP.0 & tray_tip_flags_for_mode(TrayStructMode::StandardNoGuid));
+        let v3_flags = base_flags | (NIF_SHOWTIP.0 & tray_tip_flags_for_mode(TrayStructMode::LegacyV3));
 
         register_tray_with_fallback(
             || {
-                let mut nid = build_nid_base(TrayStructMode::StandardNoGuid, hwnd, uid, flags);
+                let mut nid = build_nid_base(TrayStructMode::StandardNoGuid, hwnd, uid, std_flags);
                 nid.uCallbackMessage = callback_msg;
                 nid.hIcon = safe_icon;
                 nid.szTip = encoded_tip;
+                SetLastError(WIN32_ERROR(0));
                 if Shell_NotifyIconW(NIM_ADD, &nid).as_bool() {
                     Ok(())
                 } else {
@@ -1095,10 +1160,11 @@ mod win32_impl {
                 let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
             },
             || {
-                let mut nid = build_nid_base(TrayStructMode::LegacyV3, hwnd, uid, flags);
+                let mut nid = build_nid_base(TrayStructMode::LegacyV3, hwnd, uid, v3_flags);
                 nid.uCallbackMessage = callback_msg;
                 nid.hIcon = safe_icon;
                 nid.szTip = encoded_tip;
+                SetLastError(WIN32_ERROR(0));
                 if Shell_NotifyIconW(NIM_ADD, &nid).as_bool() {
                     Ok(())
                 } else {
@@ -1122,11 +1188,12 @@ mod win32_impl {
         } else {
             hicon
         };
-        let flags = (NIF_MESSAGE | NIF_ICON | NIF_TIP).0;
+        let flags = (NIF_MESSAGE | NIF_ICON | NIF_TIP).0 | tray_tip_flags_for_mode(mode);
         let mut nid = build_nid_base(mode, hwnd, uid, flags);
         nid.uCallbackMessage = callback_msg;
         nid.hIcon = safe_icon;
         nid.szTip = crate::encode_tray_tip_utf16(tooltip);
+        SetLastError(WIN32_ERROR(0));
         if Shell_NotifyIconW(NIM_MODIFY, &nid).as_bool() {
             Ok(())
         } else {
@@ -1141,8 +1208,10 @@ mod win32_impl {
         tooltip: &str,
         mode: TrayStructMode,
     ) -> Result<(), u32> {
-        let mut nid = build_nid_base(mode, hwnd, uid, NIF_TIP.0);
+        let flags = NIF_TIP.0 | tray_tip_flags_for_mode(mode);
+        let mut nid = build_nid_base(mode, hwnd, uid, flags);
         nid.szTip = crate::encode_tray_tip_utf16(tooltip);
+        SetLastError(WIN32_ERROR(0));
         if Shell_NotifyIconW(NIM_MODIFY, &nid).as_bool() {
             Ok(())
         } else {
@@ -1675,15 +1744,90 @@ mod tests {
         assert!(!sched.is_timer_armed());
         assert_eq!(sched.schedule_next(), Some(1500));
         assert_eq!(sched.schedule_next(), Some(3000));
-        assert_eq!(sched.schedule_next(), Some(6000));
+        assert_eq!(sched.schedule_next(), Some(5000));
+        assert_eq!(sched.schedule_next(), Some(10000));
+        assert_eq!(sched.schedule_next(), Some(15000));
+        assert_eq!(sched.schedule_next(), Some(30000));
         assert!(sched.is_exhausted());
         assert_eq!(sched.schedule_next(), None);
-        assert_eq!(sched.attempts_scheduled(), 4);
+        assert_eq!(sched.attempts_scheduled(), 7);
+        assert!(TRAY_RETRY_BACKOFF_MS.iter().copied().sum::<u32>() >= 60_000);
+        assert_eq!(tray_tip_flags_for_mode(TrayStructMode::StandardNoGuid), TRAY_NIF_SHOWTIP_BIT);
+        assert_eq!(tray_tip_flags_for_mode(TrayStructMode::LegacyV3), 0);
 
         sched.reset();
         assert!(!sched.is_exhausted());
         assert!(!sched.is_timer_armed());
         assert_eq!(sched.schedule_next(), Some(500));
+    }
+
+    #[test]
+    fn bundled_app_icon_ico_has_uncompressed_dib_small_entries_and_loads_via_win32() {
+        let ico_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("icons")
+            .join("icon.ico");
+        let data = std::fs::read(&ico_path).expect("read icons/icon.ico");
+        assert!(data.len() >= 22, "icon.ico too small");
+        let reserved = u16::from_le_bytes([data[0], data[1]]);
+        let kind = u16::from_le_bytes([data[2], data[3]]);
+        let count = u16::from_le_bytes([data[4], data[5]]) as usize;
+        assert_eq!(reserved, 0);
+        assert_eq!(kind, 1);
+        assert!(count >= 6, "expected multi-size ICO, got {count}");
+
+        let mut dib_sizes = Vec::new();
+        let mut has_256 = false;
+        for i in 0..count {
+            let e = &data[6 + i * 16..6 + (i + 1) * 16];
+            let w = if e[0] == 0 { 256u32 } else { e[0] as u32 };
+            let h = if e[1] == 0 { 256u32 } else { e[1] as u32 };
+            let bpp = u16::from_le_bytes([e[6], e[7]]);
+            let sz = u32::from_le_bytes([e[8], e[9], e[10], e[11]]) as usize;
+            let off = u32::from_le_bytes([e[12], e[13], e[14], e[15]]) as usize;
+            assert!(off + sz <= data.len(), "entry {i} out of bounds");
+            let payload = &data[off..off + sz];
+            if w <= 64 {
+                assert_eq!(w, h);
+                assert_eq!(bpp, 32);
+                assert_ne!(
+                    &payload[..4],
+                    b"\x89PNG",
+                    "small ICO entry {w}x{h} must be uncompressed BMP/DIB for Win7/Win10 shells"
+                );
+                let bi_size = u32::from_le_bytes(payload[0..4].try_into().unwrap());
+                let bi_height = i32::from_le_bytes(payload[8..12].try_into().unwrap());
+                let bi_bpp = u16::from_le_bytes(payload[14..16].try_into().unwrap());
+                let bi_comp = u32::from_le_bytes(payload[16..20].try_into().unwrap());
+                assert_eq!(bi_size, 40);
+                assert_eq!(bi_height, (h * 2) as i32);
+                assert_eq!(bi_bpp, 32);
+                assert_eq!(bi_comp, 0);
+                dib_sizes.push(w);
+            } else if w == 256 && h == 256 {
+                has_256 = true;
+            }
+        }
+        for req in [16u32, 24, 32, 48, 64] {
+            assert!(dib_sizes.contains(&req), "missing uncompressed DIB {req}x{req}");
+        }
+        assert!(has_256, "missing 256x256 entry");
+
+        #[cfg(windows)]
+        unsafe {
+            use windows::core::PCWSTR;
+            use windows::Win32::UI::WindowsAndMessaging::{
+                DestroyIcon, LoadImageW, HICON, IMAGE_ICON, LR_LOADFROMFILE,
+            };
+            let mut wide: Vec<u16> = ico_path.as_os_str().to_string_lossy().encode_utf16().collect();
+            wide.push(0);
+            for dim in [16i32, 32] {
+                let h = LoadImageW(None, PCWSTR(wide.as_ptr()), IMAGE_ICON, dim, dim, LR_LOADFROMFILE)
+                    .expect("LoadImageW must decode rebuilt icon.ico");
+                let icon = HICON(h.0);
+                assert!(!icon.is_invalid(), "decoded {dim}x{dim} icon handle invalid");
+                let _ = DestroyIcon(icon);
+            }
+        }
     }
 
     #[test]

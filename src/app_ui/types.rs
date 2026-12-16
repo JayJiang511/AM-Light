@@ -2059,6 +2059,11 @@ pub struct LocalUiAnimState {
     pub sort_reveal_t: f32,
     /// `•••` popover open/close animation progress (`0.0..=1.0`)
     pub more_popover_t: f32,
+    /// Search pill focus/blur blend (`0.0..=1.0`) and animated width (DIP)
+    pub search_focus_t: f32,
+    pub search_w: f32,
+    pub search_w_target: f32,
+    pub search_w_init: bool,
 }
 
 impl Default for LocalUiAnimState {
@@ -2072,6 +2077,10 @@ impl Default for LocalUiAnimState {
             tab_pill_init: false,
             sort_reveal_t: 1.0,
             more_popover_t: 0.0,
+            search_focus_t: 0.0,
+            search_w: 138.0,
+            search_w_target: 138.0,
+            search_w_init: false,
         }
     }
 }

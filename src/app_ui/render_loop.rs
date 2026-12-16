@@ -630,7 +630,7 @@ impl AppUi {
                 self.closing_banner_toast = Some((msg.clone(), is_err));
             }
         }
-        if !Self::step_overlay_spring(
+        let banner_visible = Self::step_overlay_spring(
             &mut self.banner_toast_spring,
             self.banner_text.is_some(),
             320.0,
@@ -639,8 +639,35 @@ impl AppUi {
             39.0,
             dt,
             rm,
-        ) {
+        );
+        if !banner_visible {
             self.closing_banner_toast = None;
+            self.banner_toast_rect = RectF::default();
+            self.banner_hovered = false;
+            self.banner_can_expand = false;
+            self.banner_hover_last_at = None;
+            self.banner_expand_spring.snap(0.0);
+        } else {
+            let now_hov = self.banner_text.is_some()
+                && self.banner_toast_rect.w > 0.0
+                && self.banner_toast_rect.contains(self.mouse_pos.0, self.mouse_pos.1);
+            if now_hov && !self.banner_hovered {
+                self.banner_hover_last_at = Some(Instant::now());
+            } else if !now_hov {
+                self.banner_hover_last_at = None;
+            }
+            self.banner_hovered = now_hov;
+            let want_expand = self.banner_text.is_some() && now_hov && self.banner_can_expand;
+            let _ = Self::step_overlay_spring(
+                &mut self.banner_expand_spring,
+                want_expand,
+                340.0,
+                28.0,
+                380.0,
+                32.0,
+                dt,
+                rm,
+            );
         }
         // Step Album Click -> Expanding Album-Color Background spring (320/34 open, 380/39 close)
         if let Some(ref ab) = self.album_bg_expand {

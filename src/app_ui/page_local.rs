@@ -921,13 +921,18 @@ impl AppUi {
     pub(in crate::app_ui) fn step_local_ui_animations(&mut self, dt: f32) {
         let batch_target = if self.local_batch.active { 1.0f32 } else { 0.0f32 };
         let more_target = if self.local_more_menu_open { 1.0f32 } else { 0.0f32 };
+        let search_focus_target = if self.local_filter_focused { 1.0f32 } else { 0.0f32 };
         if self.settings.reduce_motion {
             self.local_anim.batch_t = batch_target;
             self.local_anim.more_popover_t = more_target;
             self.local_anim.sort_reveal_t = 1.0;
+            self.local_anim.search_focus_t = search_focus_target;
             if self.local_anim.tab_pill_init {
                 self.local_anim.tab_pill_x = self.local_anim.tab_pill_target_x;
                 self.local_anim.tab_pill_w = self.local_anim.tab_pill_target_w;
+            }
+            if self.local_anim.search_w_init {
+                self.local_anim.search_w = self.local_anim.search_w_target;
             }
             return;
         }
@@ -953,6 +958,20 @@ impl AppUi {
             }
         }
 
+        let k_search = 1.0 - (-18.0 * dt_c).exp();
+        self.local_anim.search_focus_t +=
+            (search_focus_target - self.local_anim.search_focus_t) * k_search;
+        if (search_focus_target - self.local_anim.search_focus_t).abs() < 0.004 {
+            self.local_anim.search_focus_t = search_focus_target;
+        }
+        if self.local_anim.search_w_init {
+            self.local_anim.search_w +=
+                (self.local_anim.search_w_target - self.local_anim.search_w) * k_search;
+            if (self.local_anim.search_w_target - self.local_anim.search_w).abs() < 0.35 {
+                self.local_anim.search_w = self.local_anim.search_w_target;
+            }
+        }
+
         if self.local_anim.tab_pill_init {
             let k_tab = 1.0 - (-18.0 * dt_c).exp();
             self.local_anim.tab_pill_x +=
@@ -975,9 +994,13 @@ impl AppUi {
         }
         let batch_target = if self.local_batch.active { 1.0f32 } else { 0.0f32 };
         let more_target = if self.local_more_menu_open { 1.0f32 } else { 0.0f32 };
+        let search_focus_target = if self.local_filter_focused { 1.0f32 } else { 0.0f32 };
         (self.local_anim.batch_t - batch_target).abs() > 0.004
             || (self.local_anim.more_popover_t - more_target).abs() > 0.004
             || self.local_anim.sort_reveal_t < 0.996
+            || (self.local_anim.search_focus_t - search_focus_target).abs() > 0.004
+            || (self.local_anim.search_w_init
+                && (self.local_anim.search_w - self.local_anim.search_w_target).abs() > 0.35)
             || (self.local_anim.tab_pill_init
                 && ((self.local_anim.tab_pill_x - self.local_anim.tab_pill_target_x).abs() > 0.35
                     || (self.local_anim.tab_pill_w - self.local_anim.tab_pill_target_w).abs()
@@ -2063,18 +2086,32 @@ impl AppUi {
             }
 
             let has_q = !self.local_filter_query.is_empty();
-            let desired_search_w = if self.local_filter_focused || has_q {
-                176.0f32
+            let query_text_w = if has_q {
+                r.measure_single_line_text_width(&self.local_filter_query, 12.4, 500)
             } else {
-                138.0f32
+                0.0
             };
-            let right_needed = tabs_total_w + 10.0 + desired_search_w;
+            // Base row-wrap decision on idle width so clicking or typing never jumps the pill to row 2.
+            let right_needed = tabs_total_w + 10.0 + LOCAL_SEARCH_IDLE_W;
             let single_row_right = !is_compact && (left_cluster_end + 14.0 + right_needed <= x0 + w);
 
             let (right_y, search_r, tabs_r) = if single_row_right {
                 let t_rect = RectF::new(x0 + w - tabs_total_w, toolbar_y, tabs_total_w, btn_h);
                 let max_sw = (t_rect.x - left_cluster_end - 22.0).max(96.0);
-                let sw = desired_search_w.min(max_sw);
+                let target_sw = compute_local_search_target_width(
+                    self.local_filter_focused,
+                    has_q,
+                    query_text_w,
+                    max_sw,
+                );
+                self.local_anim.search_w_target = target_sw;
+                if !self.local_anim.search_w_init || self.settings.reduce_motion {
+                    self.local_anim.search_w = target_sw;
+                    self.local_anim.search_w_init = true;
+                } else if self.local_anim.search_w > max_sw {
+                    self.local_anim.search_w = max_sw;
+                }
+                let sw = self.local_anim.search_w.clamp(96.0f32.min(max_sw), max_sw);
                 let s_rect = RectF::new(t_rect.x - 10.0 - sw, toolbar_y, sw, btn_h);
                 (toolbar_y, s_rect, t_rect)
             } else {
@@ -2082,73 +2119,124 @@ impl AppUi {
                 let t_w = tabs_total_w.min(w);
                 let t_rect = RectF::new(x0 + w - t_w, row2_y, t_w, btn_h);
                 let sw = (t_rect.x - x0 - 10.0).max(96.0);
+                self.local_anim.search_w_target = sw;
+                self.local_anim.search_w = sw;
+                self.local_anim.search_w_init = true;
                 let s_rect = RectF::new(x0, row2_y, sw, btn_h);
                 (row2_y, s_rect, t_rect)
             };
 
-            // 4. Compact Liquid Glass search pill (`🔍 搜索`)
+            // 4. Auto-growing Liquid Glass search pill (`🔍 搜索`) with smooth focus morph
             self.local_filter_rect = search_r;
+            let focus_t = self.local_anim.search_focus_t.clamp(0.0, 1.0);
             let filter_hov = allow_hov && search_r.contains(self.mouse_pos.0, self.mouse_pos.1);
             r.draw_liquid_glass_button(
                 search_r,
                 btn_h * 0.5,
-                if self.local_filter_focused {
-                    GlassBtnVariant::Regular
-                } else {
-                    GlassBtnVariant::Subtle
-                },
+                GlassBtnVariant::Subtle,
                 filter_hov,
                 false,
                 self.mouse_pos,
                 glass_off,
             );
-            if self.local_filter_focused {
+            if focus_t > 0.01 {
+                let reg_fill = Theme::glass_regular_fill();
+                let tint_a = (reg_fill.a * 0.45 * focus_t).clamp(0.0, 0.28);
+                if tint_a > 0.004 {
+                    r.fill_rounded_rect(
+                        search_r.inset(0.5, 0.5),
+                        (btn_h * 0.5 - 0.5).max(1.0),
+                        reg_fill.with_alpha(tint_a),
+                    );
+                }
                 r.stroke_rounded_rect(
                     search_r,
                     btn_h * 0.5,
-                    Theme::accent().with_alpha(0.75),
-                    1.3,
+                    Theme::accent().with_alpha(0.75 * focus_t),
+                    1.0 + 0.35 * focus_t,
                 );
             }
             r.draw_icon(
                 SfIcon::Search,
                 RectF::new(search_r.x + 12.0, search_r.y + (btn_h - 13.0) * 0.5, 13.0, 13.0),
-                if self.local_filter_focused {
-                    Theme::text_primary()
-                } else {
-                    Theme::text_muted()
-                },
+                Theme::text_muted().lerp(Theme::text_primary(), focus_t),
             );
-            let filter_txt = if !has_q {
-                if self.local_filter_focused {
-                    "|".to_string()
-                } else {
-                    "搜索".to_string()
+            let inner_r = RectF::new(
+                search_r.x + 30.0,
+                search_r.y,
+                (search_r.w - if has_q { 60.0 } else { 40.0 }).max(24.0),
+                search_r.h,
+            );
+            if !has_q {
+                let ph_a = 1.0 - focus_t;
+                if ph_a > 0.02 {
+                    let muted = Theme::text_muted();
+                    r.draw_text(
+                        "搜索",
+                        inner_r,
+                        12.4,
+                        400,
+                        muted.with_alpha(muted.a * ph_a),
+                        TextAlign::Left,
+                        true,
+                        false,
+                    );
+                }
+                if focus_t > 0.02 {
+                    let fg = Theme::text_primary();
+                    r.draw_text_raw(
+                        "|",
+                        inner_r,
+                        12.4,
+                        400,
+                        fg.with_alpha(fg.a * focus_t),
+                        TextAlign::Left,
+                        true,
+                        false,
+                    );
                 }
             } else if self.local_filter_focused {
-                format!("{}|", self.local_filter_query)
-            } else {
-                self.local_filter_query.clone()
-            };
-            r.draw_text(
-                &filter_txt,
-                RectF::new(
-                    search_r.x + 30.0,
-                    search_r.y,
-                    (search_r.w - if has_q { 58.0 } else { 40.0 }).max(24.0),
-                    search_r.h,
-                ),
-                12.4,
-                if has_q { 500 } else { 400 },
-                if has_q {
-                    Theme::text_primary()
+                let filter_txt = format!("{}|", self.local_filter_query);
+                let full_w = r.measure_single_line_text_width(&filter_txt, 12.4, 500);
+                if full_w > inner_r.w - 1.0 {
+                    // Clip leading overflow inside inner_r so DirectWrite keeps the typed tail and caret visible.
+                    let overflow = (full_w - (inner_r.w - 2.0)).max(0.0);
+                    r.push_clip(inner_r);
+                    r.draw_text_raw(
+                        &filter_txt,
+                        RectF::new(inner_r.x - overflow, inner_r.y, full_w + 10.0, inner_r.h),
+                        12.4,
+                        500,
+                        Theme::text_primary(),
+                        TextAlign::Left,
+                        true,
+                        false,
+                    );
+                    r.pop_clip();
                 } else {
-                    Theme::text_muted()
-                },
-                TextAlign::Left,
-                true,
-                false,
-            );
+                    r.draw_text_raw(
+                        &filter_txt,
+                        inner_r,
+                        12.4,
+                        500,
+                        Theme::text_primary(),
+                        TextAlign::Left,
+                        true,
+                        false,
+                    );
+                }
+            } else {
+                r.draw_text_raw(
+                    &self.local_filter_query,
+                    inner_r,
+                    12.4,
+                    500,
+                    Theme::text_primary(),
+                    TextAlign::Left,
+                    true,
+                    false,
+                );
+            }
             self.hit_regions.push(HitRegion {
                 rect: search_r,
                 action: UiAction::FocusLocalFilter,

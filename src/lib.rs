@@ -918,16 +918,23 @@ mod win_app {
 
     unsafe fn add_tray_icon(
         hwnd: HWND,
-        hicon: HICON,
+        icon: LoadedTrayIcon,
         tooltip: &str,
     ) -> Option<TrayActiveProfile> {
-        match win_compat::add_tray_icon_compat(hwnd, TRAY_ICON_UID, WM_TRAYICON, hicon, tooltip) {
+        match win_compat::add_tray_icon_compat(
+            hwnd,
+            TRAY_ICON_UID,
+            WM_TRAYICON,
+            icon.handle,
+            tooltip,
+        ) {
             Ok(profile) => {
                 crate::logger::info(
                     "tray",
                     &format!(
-                        "NIM_ADD succeeded (hicon_valid={}, uid={}, struct={:?}, proto={:?})",
-                        !hicon.is_invalid(),
+                        "NIM_ADD succeeded (hicon_valid={}, icon_src={}, uid={}, struct={:?}, proto={:?})",
+                        icon.is_valid(),
+                        icon.source,
                         TRAY_ICON_UID,
                         profile.struct_mode,
                         profile.protocol
@@ -936,12 +943,17 @@ mod win_app {
                 Some(profile)
             }
             Err(err) => {
+                let shell_tray = win_compat::is_shell_tray_window_present();
+                let elevated = win_compat::is_current_process_elevated();
                 crate::logger::warn(
                     "tray",
                     &format!(
-                        "NIM_ADD failed across standard+V3 (hicon_valid={}, uid={}, std_gle=0x{:08X}, v3_gle=0x{:08X})",
-                        !hicon.is_invalid(),
+                        "NIM_ADD failed across standard+V3 (hicon_valid={}, icon_src={}, uid={}, shell_tray={}, elevated={:?}, std_gle=0x{:08X}, v3_gle=0x{:08X})",
+                        icon.is_valid(),
+                        icon.source,
                         TRAY_ICON_UID,
+                        shell_tray,
+                        elevated,
                         err.standard_gle,
                         err.legacy_v3_gle
                     ),
@@ -988,6 +1000,17 @@ mod win_app {
         tooltip: &str,
         current_profile: TrayActiveProfile,
     ) -> (crate::TrayRegistrationOutcome, LoadedTrayIcon, TrayActiveProfile) {
+        if !win_compat::is_shell_tray_window_present() {
+            crate::logger::warn(
+                "tray",
+                "Shell_TrayWnd not present yet; skipping tray registration attempt",
+            );
+            return (
+                crate::TrayRegistrationOutcome::Failed,
+                primary_icon,
+                current_profile,
+            );
+        }
         let mut fallback_icon = LoadedTrayIcon::invalid();
         let active_profile = std::cell::Cell::new(current_profile);
         let outcome = crate::recover_tray_icon_registration(
@@ -1001,7 +1024,7 @@ mod win_app {
             },
             || remove_tray_icon(hwnd, active_profile.get().struct_mode),
             || {
-                if let Some(p) = add_tray_icon(hwnd, primary_icon.handle, tooltip) {
+                if let Some(p) = add_tray_icon(hwnd, primary_icon, tooltip) {
                     active_profile.set(p);
                     true
                 } else {
@@ -1011,7 +1034,7 @@ mod win_app {
             || {
                 fallback_icon = win_compat::load_system_fallback_icon();
                 if fallback_icon.is_valid() {
-                    if let Some(p) = add_tray_icon(hwnd, fallback_icon.handle, tooltip) {
+                    if let Some(p) = add_tray_icon(hwnd, fallback_icon, tooltip) {
                         active_profile.set(p);
                         return true;
                     }
@@ -1383,6 +1406,7 @@ mod win_app {
             WIN_CTX.with(|cell| {
                 if let Ok(mut borrow) = cell.try_borrow_mut() {
                     if let Some(ctx) = borrow.as_mut() {
+                        ctx.tray_retry.reset();
                         ctx.ui.set_banner(
                             "系统托盘图标注册失败，已改为最小化到任务栏".to_string(),
                             true,
@@ -2023,32 +2047,40 @@ mod win_app {
                     apply_tray_tooltip_update(hwnd);
                 } else if wparam.0 == TRAY_REGISTER_RETRY_TIMER_ID {
                     let _ = KillTimer(Some(hwnd), TRAY_REGISTER_RETRY_TIMER_ID);
-                    let mut retry_info: Option<(LoadedTrayIcon, String)> = None;
+                    let mut retry_info: Option<(LoadedTrayIcon, TrayActiveProfile, String)> = None;
                     WIN_CTX.with(|cell| {
                         if let Ok(mut borrow) = cell.try_borrow_mut() {
                             if let Some(ctx) = borrow.as_mut() {
                                 ctx.tray_retry.mark_timer_fired();
                                 if !ctx.tray_added {
                                     let tip = crate::format_tray_tooltip(&ctx.ui.smtc.title);
-                                    retry_info = Some((ctx.tray_icon, tip));
+                                    retry_info = Some((ctx.tray_icon, ctx.tray_profile, tip));
                                 }
                             }
                         }
                     });
-                    if let Some((icon, tip)) = retry_info {
-                        if let Some(profile) = add_tray_icon(hwnd, icon.handle, &tip) {
-                            let applied_at = Instant::now();
-                            WIN_CTX.with(|cell| {
-                                if let Ok(mut borrow) = cell.try_borrow_mut() {
-                                    if let Some(ctx) = borrow.as_mut() {
-                                        ctx.tray_added = true;
-                                        ctx.tray_profile = profile;
+                    if let Some((icon, current_profile, tip)) = retry_info {
+                        let (outcome, active_icon, active_profile) =
+                            ensure_tray_icon_registered(hwnd, icon, &tip, current_profile);
+                        let ok = outcome.is_ready();
+                        let applied_at = Instant::now();
+                        WIN_CTX.with(|cell| {
+                            if let Ok(mut borrow) = cell.try_borrow_mut() {
+                                if let Some(ctx) = borrow.as_mut() {
+                                    if ctx.tray_icon.handle.0 != active_icon.handle.0 {
+                                        ctx.tray_icon.destroy_if_owned();
+                                    }
+                                    ctx.tray_icon = active_icon;
+                                    ctx.tray_profile = active_profile;
+                                    ctx.tray_added = ok;
+                                    if ok {
                                         ctx.tray_retry.reset();
                                         ctx.tray_tooltip_gate.record_applied(tip, applied_at);
                                     }
                                 }
-                            });
-                        } else {
+                            }
+                        });
+                        if !ok {
                             schedule_tray_register_retry(hwnd);
                         }
                     }
@@ -3720,10 +3752,19 @@ mod win_app {
                 // Allow TaskbarCreated across UIPI/UAC boundaries via dynamic GetProcAddress.
                 let _ = win_compat::allow_window_message_uipi(hwnd, taskbar_created_msg);
             }
-            // Allow single-instance activation from a non-elevated shortcut to restore a tray-hidden window.
+            // Allow single-instance activation and Explorer tray callbacks across UIPI/UAC boundaries.
             let _ = win_compat::allow_window_message_uipi(hwnd, WM_APP_TRAY_RESTORE_WINDOW);
+            let _ = win_compat::allow_window_message_uipi(hwnd, WM_TRAYICON);
             let init_tray_tip = crate::format_tray_tooltip("");
-            let init_tray_profile = add_tray_icon(hwnd, tray_icon.handle, &init_tray_tip);
+            let init_tray_profile = if win_compat::is_shell_tray_window_present() {
+                add_tray_icon(hwnd, tray_icon, &init_tray_tip)
+            } else {
+                crate::logger::info(
+                    "tray",
+                    "Shell_TrayWnd not present at startup; deferring tray registration",
+                );
+                None
+            };
             let tray_added = init_tray_profile.is_some();
             let tray_profile = init_tray_profile.unwrap_or(TrayActiveProfile {
                 struct_mode: TrayStructMode::StandardNoGuid,

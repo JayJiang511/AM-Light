@@ -3292,13 +3292,27 @@ impl AppUi {
             }
         }
 
-        // Auto-expire banner after configured duration (default 4.5s, mismatch alerts 7.5s)
-        if let Some((_, _, at)) = &self.banner_text {
-            let dur_ms = self.banner_duration_ms.max(1500);
-            if at.elapsed() >= std::time::Duration::from_millis(dur_ms) {
-                self.banner_text = None;
-                changed = true;
+        // Auto-expire banner after configured duration; freeze countdown while hovered.
+        if let Some((_, _, at)) = &mut self.banner_text {
+            if self.banner_hovered {
+                let now = Instant::now();
+                if let Some(prev) = self.banner_hover_last_at.replace(now) {
+                    if let Some(delta) = now.checked_duration_since(prev) {
+                        if let Some(shifted) = at.checked_add(delta) {
+                            *at = shifted;
+                        }
+                    }
+                }
+            } else {
+                self.banner_hover_last_at = None;
+                let dur_ms = self.banner_duration_ms.max(1500);
+                if at.elapsed() >= std::time::Duration::from_millis(dur_ms) {
+                    self.banner_text = None;
+                    changed = true;
+                }
             }
+        } else {
+            self.banner_hover_last_at = None;
         }
 
         // Surface any re-entrant lock, lock timeout, or poisoned lock fault immediately as a red banner
@@ -3325,6 +3339,10 @@ impl AppUi {
     pub(in crate::app_ui) fn set_banner_with_duration(&mut self, msg: String, is_err: bool, duration_ms: u64) {
         self.banner_duration_ms = duration_ms.max(1500);
         self.banner_text = Some((msg, is_err, Instant::now()));
+        self.banner_hovered = false;
+        self.banner_can_expand = false;
+        self.banner_hover_last_at = None;
+        self.banner_expand_spring.snap(0.0);
     }
 
     /// Ingests newly recorded Apple Music playback command/state mismatch events.

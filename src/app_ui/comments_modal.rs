@@ -36,6 +36,49 @@ struct PageKey {
 
 type TrackPlatformKey = (String, CommentPlatform);
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct CommentsLayoutCacheKey {
+    epoch: u64,
+    item_count: usize,
+    content_sig: u64,
+    body_w_q: u32,
+}
+
+#[derive(Clone, Debug, Default)]
+struct CachedCommentCard {
+    y_offset: f32,
+    height: f32,
+    body_h: f32,
+    like_txt: String,
+    like_w: f32,
+    sub_txt: String,
+}
+
+fn hash_comments_page_sig(cur: &CommentsPageResult) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mix = |h: &mut u64, bytes: &[u8]| {
+        for &b in bytes {
+            *h ^= b as u64;
+            *h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    mix(&mut h, cur.platform.short_label().as_bytes());
+    mix(&mut h, &[cur.tab as u8]);
+    mix(&mut h, &cur.page.to_le_bytes());
+    mix(&mut h, &(cur.items.len() as u64).to_le_bytes());
+    if let Some(first) = cur.items.first() {
+        mix(&mut h, first.id.as_bytes());
+        mix(&mut h, &(first.content.len() as u64).to_le_bytes());
+        mix(&mut h, &(first.liked_count).to_le_bytes());
+    }
+    if let Some(last) = cur.items.last() {
+        mix(&mut h, last.id.as_bytes());
+        mix(&mut h, &(last.content.len() as u64).to_le_bytes());
+        mix(&mut h, &(last.liked_count).to_le_bytes());
+    }
+    h
+}
+
 pub struct CommentsModalState {
     pub open: bool,
     pub query: CommentTrackQuery,
@@ -50,6 +93,11 @@ pub struct CommentsModalState {
     page_cache: HashMap<PageKey, CommentsPageResult>,
     resolved_ids: HashMap<TrackPlatformKey, String>,
     totals: HashMap<TrackPlatformKey, (Option<u64>, Option<u64>)>,
+    cached_totals: (Option<u64>, Option<u64>),
+    layout_cache_key: CommentsLayoutCacheKey,
+    cached_cards: Vec<CachedCommentCard>,
+    cached_content_h: f32,
+    synced_track_sig: (String, String, Option<String>, Option<PlaybackBackend>),
     pub scroll_y: f32,
     pub scroll_target_y: f32,
     pub max_scroll_y: f32,
@@ -77,6 +125,11 @@ impl Default for CommentsModalState {
             page_cache: HashMap::new(),
             resolved_ids: HashMap::new(),
             totals: HashMap::new(),
+            cached_totals: (None, None),
+            layout_cache_key: CommentsLayoutCacheKey::default(),
+            cached_cards: Vec::new(),
+            cached_content_h: 0.0,
+            synced_track_sig: (String::new(), String::new(), None, None),
             scroll_y: 0.0,
             scroll_target_y: 0.0,
             max_scroll_y: 0.0,
@@ -115,6 +168,7 @@ impl CommentsModalState {
         self.dropdown_open = false;
         self.loading = false;
         self.epoch = self.epoch.wrapping_add(1);
+        self.synced_track_sig.3 = None;
     }
 
     pub fn apply(&mut self, action: CommentsModalAction) -> Option<(u64, CommentsFetchRequest)> {
@@ -154,6 +208,7 @@ impl CommentsModalState {
                 let key = self.page_key();
                 self.page_cache.remove(&key);
                 self.totals.remove(&(self.track_key.clone(), self.platform.clone()));
+                self.cached_totals = (None, None);
                 self.request(true)
             }
             CommentsModalAction::PrevPage => {
@@ -188,6 +243,10 @@ impl CommentsModalState {
             if result.latest_total.is_some() {
                 entry.1 = result.latest_total;
             }
+            let updated_totals = *entry;
+            if track_key == self.track_key && result.platform == self.platform {
+                self.cached_totals = updated_totals;
+            }
             if self.page_cache.len() >= PAGE_CACHE_CAP {
                 self.page_cache.clear();
             }
@@ -206,15 +265,20 @@ impl CommentsModalState {
         }
         self.loading = false;
         self.current = Some(result);
+        self.sync_cached_totals();
         true
     }
 
-    pub fn tab_total(&self, tab: CommentSortTab) -> Option<u64> {
-        let (hot, latest) = self
+    fn sync_cached_totals(&mut self) {
+        self.cached_totals = self
             .totals
             .get(&(self.track_key.clone(), self.platform.clone()))
             .copied()
             .unwrap_or((None, None));
+    }
+
+    pub fn tab_total(&self, tab: CommentSortTab) -> Option<u64> {
+        let (hot, latest) = self.cached_totals;
         match tab {
             CommentSortTab::Hot => hot,
             CommentSortTab::Latest => latest,
@@ -255,6 +319,7 @@ impl CommentsModalState {
         self.epoch = self.epoch.wrapping_add(1);
         self.scroll_y = 0.0;
         self.scroll_target_y = 0.0;
+        self.sync_cached_totals();
         if !force {
             if let Some(hit) = self.page_cache.get(&self.page_key()) {
                 self.current = Some(hit.clone());
@@ -265,7 +330,7 @@ impl CommentsModalState {
         self.loading = true;
         self.current = None;
         let tp = (self.track_key.clone(), self.platform.clone());
-        let (hot, latest) = self.totals.get(&tp).copied().unwrap_or((None, None));
+        let (hot, latest) = self.cached_totals;
         let want_other_total = match self.tab {
             CommentSortTab::Hot => latest.is_none(),
             CommentSortTab::Latest => hot.is_none(),
@@ -307,7 +372,10 @@ pub(in crate::app_ui) struct CommentsModalLayout {
 
 pub(in crate::app_ui) const COMMENTS_DROPDOWN_ROW_H: f32 = 36.0;
 
-pub(in crate::app_ui) fn compute_comments_modal_layout(win: RectF) -> CommentsModalLayout {
+fn compute_comments_modal_layout(
+    win: RectF,
+    platforms: Option<&[CommentPlatform]>,
+) -> CommentsModalLayout {
     let w = 860.0f32.min(win.w - 64.0).max(420.0);
     let h = 680.0f32.min(win.h - 56.0).max(360.0);
     let modal = RectF::new(win.center_x() - w * 0.5, win.center_y() - h * 0.5, w, h);
@@ -321,23 +389,26 @@ pub(in crate::app_ui) fn compute_comments_modal_layout(win: RectF) -> CommentsMo
         34.0,
     );
     let tabs_row = RectF::new(modal.x + 28.0, modal.y + 66.0, refresh_btn.x - 16.0 - (modal.x + 28.0), 32.0);
-    let platforms = comments::available_platforms();
-    let max_label_chars = platforms
-        .iter()
-        .map(|p| p.short_label().chars().count())
-        .max()
-        .unwrap_or(4);
-    let dropdown_w = if platforms.len() > CommentPlatform::ALL.len() && max_label_chars > 6 {
-        148.0f32.max(platform_pill.w)
+    let dropdown = if let Some(platforms) = platforms {
+        let max_label_chars = platforms
+            .iter()
+            .map(|p| p.short_label().chars().count())
+            .max()
+            .unwrap_or(4);
+        let dropdown_w = if platforms.len() > CommentPlatform::ALL.len() && max_label_chars > 6 {
+            148.0f32.max(platform_pill.w)
+        } else {
+            platform_pill.w
+        };
+        RectF::new(
+            platform_pill.right() - dropdown_w,
+            platform_pill.bottom() + 6.0,
+            dropdown_w,
+            8.0 + COMMENTS_DROPDOWN_ROW_H * platforms.len().max(CommentPlatform::ALL.len()) as f32 + 8.0,
+        )
     } else {
-        platform_pill.w
+        RectF::default()
     };
-    let dropdown = RectF::new(
-        platform_pill.right() - dropdown_w,
-        platform_pill.bottom() + 6.0,
-        dropdown_w,
-        8.0 + COMMENTS_DROPDOWN_ROW_H * platforms.len().max(CommentPlatform::ALL.len()) as f32 + 8.0,
-    );
     let footer_top = modal.bottom() - 62.0;
     let list = RectF::new(modal.x + 20.0, modal.y + 112.0, modal.w - 40.0, footer_top - (modal.y + 112.0));
     let next_btn = RectF::new(modal.right() - 22.0 - 66.0, footer_top + 13.0, 66.0, 36.0);
@@ -495,6 +566,23 @@ impl AppUi {
 
     /// Retargets an open modal when the playing track changes underneath it.
     fn sync_comments_modal_track(&mut self) {
+        let backend = self.effective_comments_backend();
+        {
+            let sig = &self.comments_modal.synced_track_sig;
+            if sig.3 == Some(backend)
+                && sig.0 == self.smtc.title
+                && sig.1 == self.smtc.artist
+                && sig.2.as_deref() == self.smtc.adam_id.as_deref()
+            {
+                return;
+            }
+        }
+        self.comments_modal.synced_track_sig = (
+            self.smtc.title.clone(),
+            self.smtc.artist.clone(),
+            self.smtc.adam_id.clone(),
+            Some(backend),
+        );
         let query = self.now_playing_comment_query();
         if query.title.is_empty() || query.track_key() == self.comments_modal.track_key {
             return;
@@ -546,12 +634,13 @@ impl AppUi {
 
     fn draw_comments_modal_inner(&mut self, r: &mut D2DRenderer, win_rect: RectF, light: bool) {
         let pal = comments_palette(light);
-        let lay = compute_comments_modal_layout(win_rect);
+        let dropdown_open = self.comments_modal.dropdown_open;
+        let dropdown_platforms = dropdown_open.then(comments::available_platforms);
+        let lay = compute_comments_modal_layout(win_rect, dropdown_platforms.as_deref());
         let t = self.comments_modal.open_t.clamp(0.0, 1.0);
         let ease = 1.0 - (1.0 - t).powi(3);
         let (mx, my) = self.mouse_pos;
         let mouse_down = self.mouse_down;
-        let glass_off = self.glass_off();
         self.comments_modal.modal_rect = lay.modal;
         self.comments_modal.list_rect = lay.list;
 
@@ -566,19 +655,25 @@ impl AppUi {
         let dy = modal.y - lay.modal.y;
         let shift = |rc: RectF| RectF::new(rc.x, rc.y + dy, rc.w, rc.h);
 
-        r.draw_liquid_glass_ex(
-            modal,
-            18.0,
-            26.0,
-            pal.panel_tint,
-            pal.panel_rim,
-            ease,
+        // Render with solid semantic surface + soft exterior shadow instead of a full-modal
+        // LocalRegion glass capture (panel_tint is already 0.90-0.95 opaque over a dim scrim),
+        // avoiding a mid-frame flush_dc, blur pyramid, and live-glass double DrawTextLayout pass.
+        for (spread_px, a) in [(18.0f32, 0.08f32), (8.0, 0.09)] {
+            let spread = modal.inset(-spread_px * 0.5, -spread_px * 0.5);
+            r.fill_rounded_rect(
+                RectF::new(spread.x, spread.y + spread_px * 0.35, spread.w, spread.h),
+                18.0 + spread_px * 0.5,
+                Color::rgba(0, 0, 0, (if light { a } else { a * 2.2 }) * ease),
+            );
+        }
+        r.fill_rounded_rect(modal, 18.0, pal.panel_tint.with_alpha(pal.panel_tint.a * ease));
+        r.stroke_rounded_rect(
+            modal.inset(0.5, 0.5),
+            17.5,
+            pal.panel_rim.with_alpha(pal.panel_rim.a * ease),
             1.0,
-            0.0,
-            glass_off,
         );
         let pushed = ease < 0.995 && r.push_opacity_layer(modal.inset(-2.0, -2.0), ease);
-        let dropdown_open = self.comments_modal.dropdown_open;
         self.hit_regions.push(HitRegion {
             rect: modal,
             action: if dropdown_open {
@@ -742,8 +837,8 @@ impl AppUi {
             }
         }
 
-        if dropdown_open {
-            self.draw_comments_platform_dropdown(r, shift(lay.dropdown), &pal, light);
+        if let Some(ref platforms) = dropdown_platforms {
+            self.draw_comments_platform_dropdown(r, shift(lay.dropdown), &pal, light, platforms);
         }
         if pushed {
             r.pop_layer();
@@ -756,6 +851,7 @@ impl AppUi {
         menu: RectF,
         pal: &CommentsPalette,
         light: bool,
+        platforms: &[CommentPlatform],
     ) {
         let (mx, my) = self.mouse_pos;
         for (i, a) in [(10.0f32, 0.05f32), (4.0, 0.06)] {
@@ -772,7 +868,7 @@ impl AppUi {
             rect: menu,
             action: UiAction::SwallowClick,
         });
-        for (i, p) in comments::available_platforms().into_iter().enumerate() {
+        for (i, p) in platforms.iter().enumerate() {
             let row = RectF::new(
                 menu.x + 6.0,
                 menu.y + 8.0 + i as f32 * COMMENTS_DROPDOWN_ROW_H,
@@ -792,7 +888,7 @@ impl AppUi {
                 true,
                 false,
             );
-            if p == self.comments_modal.platform {
+            if *p == self.comments_modal.platform {
                 r.draw_icon(
                     SfIcon::Check,
                     RectF::new(row.right() - 26.0, row.center_y() - 7.0, 14.0, 14.0),
@@ -801,22 +897,32 @@ impl AppUi {
             }
             self.hit_regions.push(HitRegion {
                 rect: row,
-                action: UiAction::Comments(CommentsModalAction::SelectPlatform(p)),
+                action: UiAction::Comments(CommentsModalAction::SelectPlatform(p.clone())),
             });
         }
     }
 
     fn draw_comments_list(&mut self, r: &mut D2DRenderer, list: RectF, pal: &CommentsPalette) {
-        let st = &self.comments_modal;
-        if st.loading {
+        if self.comments_modal.loading {
             self.comments_modal.max_scroll_y = 0.0;
             self.draw_comments_status(r, list, pal, "正在加载评论…", None, true);
             return;
         }
-        let Some(cur) = st.current.clone() else {
+        let Some(cur) = self.comments_modal.current.take() else {
             self.comments_modal.max_scroll_y = 0.0;
             return;
         };
+        self.draw_comments_list_page(r, list, &cur, pal);
+        self.comments_modal.current = Some(cur);
+    }
+
+    fn draw_comments_list_page(
+        &mut self,
+        r: &mut D2DRenderer,
+        list: RectF,
+        cur: &CommentsPageResult,
+        pal: &CommentsPalette,
+    ) {
         if let Some(err) = cur.error.as_deref() {
             self.comments_modal.max_scroll_y = 0.0;
             let msg = format!("{} 评论加载失败", cur.platform.display_name());
@@ -831,13 +937,45 @@ impl AppUi {
 
         let card_w = list.w - SCROLLBAR_GUTTER;
         let body_w = (list.x + card_w - CARD_PAD) - card_text_x(list.x);
-        let heights: Vec<f32> = cur
-            .items
-            .iter()
-            .map(|it| comment_card_height(r, it, body_w))
-            .collect();
-        let content_h: f32 =
-            heights.iter().sum::<f32>() + CARD_GAP * (heights.len().saturating_sub(1)) as f32 + 2.0;
+        let cache_key = CommentsLayoutCacheKey {
+            epoch: self.comments_modal.epoch,
+            item_count: cur.items.len(),
+            content_sig: hash_comments_page_sig(cur),
+            body_w_q: (body_w * 2.0).round().max(2.0) as u32,
+        };
+        if self.comments_modal.layout_cache_key != cache_key {
+            let mut cards = std::mem::take(&mut self.comments_modal.cached_cards);
+            cards.clear();
+            cards.reserve(cur.items.len());
+            let mut y_off = 0.0f32;
+            for it in &cur.items {
+                let body_h =
+                    r.measure_wrapped_text_height_raw(&it.content, body_w, CARD_BODY_SIZE, 400);
+                let height = comment_card_height_from_body(body_h);
+                let like_txt = format_like_count(it.liked_count);
+                let like_w = r.measure_single_line_text_width(&like_txt, 12.5, 450).ceil();
+                let sub_txt = if it.ip_location.is_empty() {
+                    it.time_text.clone()
+                } else {
+                    format!("{}  {}", it.time_text, it.ip_location)
+                };
+                cards.push(CachedCommentCard {
+                    y_offset: y_off,
+                    height,
+                    body_h,
+                    like_txt,
+                    like_w,
+                    sub_txt,
+                });
+                y_off += height + CARD_GAP;
+            }
+            let content_h = (y_off - if cards.is_empty() { 0.0 } else { CARD_GAP }).max(0.0) + 2.0;
+            self.comments_modal.cached_cards = cards;
+            self.comments_modal.cached_content_h = content_h;
+            self.comments_modal.layout_cache_key = cache_key;
+        }
+
+        let content_h = self.comments_modal.cached_content_h;
         let max_scroll = (content_h - list.h).max(0.0);
         {
             let st = &mut self.comments_modal;
@@ -846,17 +984,22 @@ impl AppUi {
             st.scroll_y = st.scroll_y.clamp(0.0, max_scroll);
         }
         let scroll_y = self.comments_modal.scroll_y;
+        let cards = std::mem::take(&mut self.comments_modal.cached_cards);
 
         r.push_clip(list);
-        let mut y = list.y + 1.0 - scroll_y;
-        for (item, &h) in cur.items.iter().zip(heights.iter()) {
-            let card = RectF::new(list.x, y, card_w, h);
-            if card.bottom() >= list.y && card.y <= list.bottom() {
-                self.draw_comment_card(r, card, item, body_w, pal);
+        let first_vis = cards.partition_point(|c| c.y_offset + c.height < scroll_y - 1.0);
+        for (item, cached) in cur.items.iter().zip(cards.iter()).skip(first_vis) {
+            let y = list.y + 1.0 + cached.y_offset - scroll_y;
+            if y > list.bottom() {
+                break;
             }
-            y += h + CARD_GAP;
+            let card = RectF::new(list.x, y, card_w, cached.height);
+            if card.bottom() >= list.y {
+                self.draw_comment_card(r, card, item, cached, body_w, pal);
+            }
         }
         r.pop_clip();
+        self.comments_modal.cached_cards = cards;
 
         if max_scroll > 0.5 {
             let track_h = list.h - 8.0;
@@ -877,6 +1020,7 @@ impl AppUi {
         r: &mut D2DRenderer,
         card: RectF,
         item: &SongCommentItem,
+        cached: &CachedCommentCard,
         body_w: f32,
         pal: &CommentsPalette,
     ) {
@@ -886,22 +1030,45 @@ impl AppUi {
         let av = RectF::new(card.x + CARD_PAD, card.y + 12.0, CARD_AVATAR, CARD_AVATAR);
         let mut drew_avatar = false;
         if !item.avatar_url.is_empty() {
-            self.request_artwork_sized(r, &item.avatar_url, false, 128);
+            if !r.has_artwork(&item.avatar_url, false) {
+                self.request_artwork_sized(r, &item.avatar_url, false, 128);
+            }
             drew_avatar = r.draw_rounded_artwork(&item.avatar_url, false, av, av.w * 0.5, 1.0);
         }
         if !drew_avatar {
             r.fill_circle(av.center_x(), av.center_y(), av.w * 0.5, pal.avatar_fallback);
-            let initial: String = item.user_name.chars().take(1).collect();
-            if !initial.is_empty() {
-                r.draw_text(&initial, av, 15.0, 600, pal.text_secondary, TextAlign::Center, true, false);
+            if let Some(ch) = item.user_name.chars().next() {
+                let initial = &item.user_name[..ch.len_utf8()];
+                r.draw_text_raw(
+                    initial,
+                    av,
+                    15.0,
+                    600,
+                    pal.text_secondary,
+                    TextAlign::Center,
+                    true,
+                    false,
+                );
             }
         }
 
         let tx = card_text_x(card.x);
-        let like_txt = format_like_count(item.liked_count);
-        let like_w = r.measure_single_line_text_width(&like_txt, 12.5, 450).ceil();
-        let like_r = RectF::new(card.right() - CARD_PAD - like_w, card.y + 10.0, like_w + 1.0, 20.0);
-        r.draw_text(&like_txt, like_r, 12.5, 450, pal.text_secondary, TextAlign::Right, true, false);
+        let like_r = RectF::new(
+            card.right() - CARD_PAD - cached.like_w,
+            card.y + 10.0,
+            cached.like_w + 1.0,
+            20.0,
+        );
+        r.draw_text_raw(
+            &cached.like_txt,
+            like_r,
+            12.5,
+            450,
+            pal.text_secondary,
+            TextAlign::Right,
+            true,
+            false,
+        );
         r.draw_icon(
             SfIcon::ThumbUp,
             RectF::new(like_r.x - 19.0, like_r.center_y() - 7.5, 15.0, 15.0),
@@ -909,7 +1076,7 @@ impl AppUi {
         );
 
         let name_w = (like_r.x - 28.0 - tx).max(40.0);
-        r.draw_text(
+        r.draw_text_raw(
             &item.user_name,
             RectF::new(tx, card.y + 10.0, name_w, 20.0),
             14.0,
@@ -919,13 +1086,8 @@ impl AppUi {
             true,
             false,
         );
-        let sub = if item.ip_location.is_empty() {
-            item.time_text.clone()
-        } else {
-            format!("{}  {}", item.time_text, item.ip_location)
-        };
-        r.draw_text(
-            &sub,
+        r.draw_text_raw(
+            &cached.sub_txt,
             RectF::new(tx, card.y + 31.0, card.right() - CARD_PAD - tx, 18.0),
             12.0,
             400,
@@ -934,10 +1096,9 @@ impl AppUi {
             true,
             false,
         );
-        let body_h = r.measure_wrapped_text_height(&item.content, body_w, CARD_BODY_SIZE, 400);
-        r.draw_text(
+        r.draw_text_raw(
             &item.content,
-            RectF::new(tx, card.y + CARD_HEADER_H, body_w, body_h + 2.0),
+            RectF::new(tx, card.y + CARD_HEADER_H, body_w, cached.body_h + 2.0),
             CARD_BODY_SIZE,
             400,
             pal.text_primary,
@@ -1006,8 +1167,7 @@ impl AppUi {
     }
 }
 
-/// Exact card height for `item`: fixed header (avatar, name, date) plus DirectWrite-measured body.
-pub(in crate::app_ui) fn comment_card_height(r: &mut D2DRenderer, item: &SongCommentItem, body_w: f32) -> f32 {
-    let body_h = r.measure_wrapped_text_height(&item.content, body_w, CARD_BODY_SIZE, 400);
+#[inline]
+fn comment_card_height_from_body(body_h: f32) -> f32 {
     (CARD_HEADER_H + body_h + CARD_PAD).max(CARD_HEADER_H + 22.0 + CARD_PAD)
 }

@@ -19346,3 +19346,391 @@ fn detail_sort_and_cascading_floating_submenus_offscreen_proof() {
     drop(renderer);
     destroy_offscreen_test_window(hwnd, com_init);
 }
+
+#[test]
+fn comments_modal_perf_benchmark_30_items() {
+    use crate::comments::{
+        CommentPlatform, CommentSortTab, CommentsPageResult, SongCommentItem, COMMENTS_PAGE_SIZE,
+    };
+    use windows::core::w;
+
+    let (hwnd, com_init, mut renderer) =
+        create_offscreen_test_renderer(w!("AMLightCommentsPerfBench"));
+    renderer.resize(1280, 820, 1.0);
+    let prev_light = Theme::is_light();
+
+    let mut ui = AppUi::new(0);
+    ui.settings.language = AppLanguage::ZhCn;
+    i18n::set_active_language(AppLanguage::ZhCn);
+    ui.settings.reduce_motion = false;
+    ui.settings.reduce_transparency = false;
+    ui.settings.liquid_glass_enabled = true;
+    ui.settings.ui_surface_style = UiSurfaceStyle::LiquidGlass;
+    ui.settings.theme_mode = AppThemeMode::Dark;
+    ui.settings.playback_backend = PlaybackBackend::NetEase;
+    ui.playing_backend = Some(PlaybackBackend::NetEase);
+    ui.smtc.active = true;
+    ui.smtc.status = "Playing".to_string();
+    ui.smtc.title = "愿与愁".to_string();
+    ui.smtc.artist = "林俊杰".to_string();
+    ui.smtc.album = "重拾_快乐".to_string();
+    ui.smtc.duration_sec = 231.0;
+    ui.smtc.position_sec = 62.0;
+    ui.smtc.adam_id = Some("ne:2041026502".to_string());
+    ui.attach_current_lyrics(crate::lyrics::parse_lrc_lyrics(
+        "[00:48.00]爱与恨 哪一种 更值得被铭记\n[00:56.00]愿与愁 谁能够 一眼就看透\n[01:08.00]时光在 指缝间 悄悄溜走以后",
+        Some("[00:56.00]Wishes and sorrows"),
+        "NetEase",
+    ));
+    ui.show_lyrics_overlay = true;
+    ui.lyrics_open_spring.snap(1.0);
+    ui.open_comments_modal();
+    ui.comments_modal.open_t = 1.0;
+    ui.comments_modal.light = false;
+
+    let items: Vec<SongCommentItem> = (0..30)
+        .map(|i| SongCommentItem {
+            id: format!("c-{i}"),
+            user_name: format!("听众用户_{i:02}"),
+            avatar_url: String::new(),
+            content: match i % 3 {
+                0 => format!("第 {i} 条评论：旋律进入副歌那一刻情绪直接拉满，弦乐铺底和人声混响克制又立体，戴上耳机单曲循环一整个晚上都不会腻。"),
+                1 => format!("第 {i} 条评论：从前奏的钢琴颗粒感到尾声渐弱，编曲细节非常丰富，每次重听都能发现之前没注意到的和声层次与呼吸声。希望能一直听到这样的现场演绎！"),
+                _ => format!("第 {i} 条评论：深夜赶工循环这首，刚好卡在节拍上。"),
+            },
+            time_text: format!("2026/12/{:02}", (i % 28) + 1),
+            ip_location: format!("来自{}", ["上海", "北京", "广东", "浙江", "四川"][i % 5]),
+            liked_count: 1200 + (i as u64) * 37,
+        })
+        .collect();
+    let ep = ui.comments_modal.epoch;
+    let tk = ui.comments_modal.track_key.clone();
+    assert!(ui.comments_modal.ingest(
+        ep,
+        &tk,
+        CommentsPageResult {
+            platform: CommentPlatform::Ncm,
+            tab: CommentSortTab::Hot,
+            resolved_song_id: "2041026502".into(),
+            hot_total: Some(262),
+            latest_total: Some(10523),
+            page: 1,
+            page_size: COMMENTS_PAGE_SIZE,
+            total_pages: 14,
+            items,
+            error: None,
+        },
+    ));
+
+    for _ in 0..5 {
+        ui.step_and_render_ex(&mut renderer, 1.0 / 60.0, true);
+    }
+
+    let measure = |label: &str,
+                   ui: &mut AppUi,
+                   renderer: &mut D2DRenderer,
+                   scroll: bool|
+     -> (u128, u128, u128, u64, u64) {
+        let mut samples = Vec::with_capacity(25);
+        let mut flushes = 0u64;
+        let mut blurs = 0u64;
+        for step in 0..25 {
+            if scroll {
+                let y = ((step as f32) * 32.0).min(ui.comments_modal.max_scroll_y);
+                ui.comments_modal.scroll_y = y;
+                ui.comments_modal.scroll_target_y = y;
+            }
+            let t0 = std::time::Instant::now();
+            ui.step_and_render_ex(renderer, 1.0 / 60.0, true);
+            samples.push(t0.elapsed().as_micros());
+            let st = renderer.frame_stats();
+            flushes += st.glass_snapshot_flushes as u64;
+            blurs += st.glass_snapshot_blurs as u64;
+        }
+        samples.sort_unstable();
+        let med = samples[samples.len() / 2];
+        let min = *samples.first().unwrap_or(&0);
+        let max = *samples.last().unwrap_or(&0);
+        eprintln!(
+            "[COMMENTS_BENCH] {label} (25 runs): median={med}us min={min}us max={max}us flushes={flushes} blurs={blurs} err={}",
+            renderer.total_d2d_end_draw_errors()
+        );
+        (med, min, max, flushes, blurs)
+    };
+
+    ui.comments_modal.open = false;
+    for _ in 0..3 {
+        ui.step_and_render_ex(&mut renderer, 1.0 / 60.0, true);
+    }
+    let (_, _, _, lyr_flushes, lyr_blurs) =
+        measure("LyricsOnly_Steady", &mut ui, &mut renderer, false);
+
+    ui.comments_modal.open = true;
+    ui.comments_modal.open_t = 1.0;
+    for _ in 0..3 {
+        ui.step_and_render_ex(&mut renderer, 1.0 / 60.0, true);
+    }
+    let (_, _, _, cm_flushes, cm_blurs) =
+        measure("CommentsOverLyrics_Steady", &mut ui, &mut renderer, false);
+    let _ = measure("CommentsOverLyrics_Scroll", &mut ui, &mut renderer, true);
+
+    assert!(
+        cm_flushes <= lyr_flushes + 2 && cm_blurs <= lyr_blurs + 2,
+        "comments modal must not add per-frame glass flushes/blurs (lyrics={lyr_flushes}/{lyr_blurs}, comments={cm_flushes}/{cm_blurs})"
+    );
+
+    // Settled comments modal over Lyrics caps background Lyrics cadence to <= 20 Hz,
+    // and resumes full cadence while scrolling.
+    ui.current_monitor_hz = 120;
+    ui.comments_modal.scroll_target_y = ui.comments_modal.scroll_y;
+    assert!(!ui.comments_modal.is_animating());
+    let (_, settled_hz, _) = ui.effective_frame_pacing();
+    assert!(settled_hz <= 20, "expected <= 20 Hz while statically reading comments, got {settled_hz}");
+    ui.comments_modal.scroll_target_y = (ui.comments_modal.scroll_y + 120.0).min(ui.comments_modal.max_scroll_y);
+    assert!(ui.comments_modal.is_animating());
+    let (_, scroll_hz, _) = ui.effective_frame_pacing();
+    assert!(scroll_hz > 20, "expected > 20 Hz while scrolling comments, got {scroll_hz}");
+
+    let lr = ui.comments_modal.list_rect;
+    ui.mouse_pos = (lr.x + 80.0, lr.y + 80.0);
+    let _ = ui.on_mouse_move(lr.x + 81.0, lr.y + 80.0);
+    let mut wakes = 0u32;
+    for i in 0..20 {
+        if ui.on_mouse_move(lr.x + 84.0 + i as f32 * 5.0, lr.y + 82.0 + (i % 3) as f32) {
+            wakes += 1;
+        }
+    }
+    eprintln!("[COMMENTS_BENCH] StaticMouseMove_Wakes: {wakes}/20");
+    assert_eq!(wakes, 0, "moving across static comment text must not wake redraws");
+
+    // Moving onto the close button inside the modal wakes once, staying on it stays quiet.
+    let close_hr = ui
+        .hit_regions
+        .iter()
+        .rev()
+        .find(|h| {
+            matches!(h.action, UiAction::Comments(comments_modal::CommentsModalAction::Close))
+                && h.rect.w < 60.0
+        })
+        .expect("close button hit region")
+        .rect;
+    assert!(ui.on_mouse_move(close_hr.center_x(), close_hr.center_y()));
+    assert!(!ui.on_mouse_move(close_hr.center_x() + 1.0, close_hr.center_y()));
+    assert!(ui.on_mouse_move(lr.x + 80.0, lr.y + 80.0));
+
+    assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+
+    Theme::set_light_mode(prev_light);
+    drop(renderer);
+    destroy_offscreen_test_window(hwnd, com_init);
+}
+
+#[test]
+fn polish_batch_local_search_banner_hover_and_comments_proof() {
+    use crate::comments::{
+        CommentPlatform, CommentSortTab, CommentsPageResult, SongCommentItem, COMMENTS_PAGE_SIZE,
+    };
+    use windows::core::w;
+
+    // 1. Pure width formula
+    assert_eq!(compute_local_search_target_width(false, false, 0.0, 500.0), 138.0);
+    assert_eq!(compute_local_search_target_width(true, false, 0.0, 500.0), 176.0);
+    assert_eq!(compute_local_search_target_width(true, true, 40.0, 500.0), 176.0);
+    assert_eq!(compute_local_search_target_width(true, true, 220.0, 500.0), 288.0);
+    assert_eq!(compute_local_search_target_width(true, true, 900.0, 420.0), 420.0);
+
+    let (hwnd, com_init, mut renderer) =
+        create_offscreen_test_renderer(w!("AMLightPolishBatchProof"));
+    renderer.resize(1280, 820, 1.0);
+    let prev_light = Theme::is_light();
+    let proof_dir = std::env::var_os("AM_LIGHT_POLISH_PROOF_DIR").map(PathBuf::from);
+    if let Some(ref d) = proof_dir {
+        let _ = std::fs::create_dir_all(d);
+    }
+
+    let mut ui = AppUi::new(0);
+    ui.settings.language = AppLanguage::ZhCn;
+    i18n::set_active_language(AppLanguage::ZhCn);
+    ui.settings.theme_mode = AppThemeMode::Dark;
+    ui.settings.reduce_motion = false;
+    ui.settings.reduce_transparency = false;
+    ui.settings.liquid_glass_enabled = true;
+    ui.settings.ui_surface_style = UiSurfaceStyle::LiquidGlass;
+    ui.route = PageRoute::LocalMusic;
+    ui.local_songs = (0..12)
+        .map(|i| AgentTrackInput {
+            id: format!("local:p_{i}"),
+            name: format!("Nocturne No. {i} in E-flat Major"),
+            artist_name: "Frederic Chopin".to_string(),
+            album_name: "Complete Nocturnes".to_string(),
+            duration_sec: 245.0 + i as f64,
+            ..Default::default()
+        })
+        .collect();
+    ui.banner_text = None;
+    ui.banner_toast_spring.snap(0.0);
+    ui.sidebar_open_spring.snap(1.0);
+    ui.route_trans = 1.0;
+
+    // 2. Local search collapsed -> smooth focus -> auto-grow up to cap without row jump
+    for _ in 0..4 {
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+    }
+    let idle_rect = ui.local_filter_rect;
+    assert_eq!(ui.local_anim.search_focus_t, 0.0);
+    assert!((idle_rect.w - 138.0).abs() < 1.0, "idle_rect={idle_rect:?}");
+    if let Some(ref d) = proof_dir {
+        renderer
+            .save_backbuffer_to_png(&d.join("01_local_search_collapsed_1280x820.png"))
+            .expect("save 01");
+    }
+
+    ui.local_filter_focused = true;
+    ui.step_and_render_ex(&mut renderer, 0.016, false);
+    ui.step_and_render_ex(&mut renderer, 0.016, false);
+    assert!(ui.local_anim.search_focus_t > 0.05 && ui.local_anim.search_focus_t < 0.95);
+    assert!(ui.local_filter_rect.w > 138.5 && ui.local_filter_rect.w < 175.5);
+    for _ in 0..50 {
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+    }
+    assert!(!ui.is_local_anim_active(), "search focus animation must settle");
+    assert!((ui.local_filter_rect.w - 176.0).abs() < 1.0);
+
+    ui.local_filter_query = "Chopin Nocturne Op. 9 No. 2 - Arthur Rubinstein - 1965 RCA Red Seal Studio Remastered Hi-Res 192kHz/24bit TAIL_OK".to_string();
+    for _ in 0..60 {
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+    }
+    let long_rect = ui.local_filter_rect;
+    assert!((long_rect.y - idle_rect.y).abs() < 0.5, "search box must stay on row 1");
+    assert!(long_rect.w > 240.0, "search box must auto-grow for long text, got {}", long_rect.w);
+    assert!(long_rect.right() <= idle_rect.right() + 0.5, "right anchor must not drift");
+    assert!(!ui.is_local_anim_active(), "long-query expansion must settle");
+    if let Some(ref d) = proof_dir {
+        renderer
+            .save_backbuffer_to_png(&d.join("02_local_search_expanded_long_1280x820.png"))
+            .expect("save 02");
+    }
+
+    // reduce_motion snaps back immediately
+    ui.settings.reduce_motion = true;
+    ui.local_filter_focused = false;
+    ui.local_filter_query.clear();
+    ui.step_and_render_ex(&mut renderer, 0.016, false);
+    assert_eq!(ui.local_anim.search_focus_t, 0.0);
+    assert!((ui.local_filter_rect.w - 138.0).abs() < 1.0);
+    ui.settings.reduce_motion = false;
+
+    // 3. Banner toast: short stays compact; long expands on hover and pauses auto-dismiss
+    ui.set_banner("已保存设置".to_string(), false);
+    ui.mouse_pos = (10.0, 400.0);
+    for _ in 0..50 {
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+    }
+    assert!(!ui.banner_can_expand, "short banner should not expand");
+
+    ui.set_banner(
+        "系统托盘图标注册失败：未能连接到 Windows 资源管理器通知区域（Shell_TrayWnd），请确认任务栏正常运行后重试，或点击此处关闭此提示继续使用本地与在线播放功能。".to_string(),
+        true,
+    );
+    for _ in 0..50 {
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+    }
+    assert!(ui.banner_can_expand, "long banner must report expandable");
+    assert!(!ui.banner_hovered);
+    let compact_banner = ui.banner_toast_rect;
+    if let Some(ref d) = proof_dir {
+        renderer
+            .save_backbuffer_to_png(&d.join("03_banner_compact_1280x820.png"))
+            .expect("save 03");
+    }
+
+    assert!(ui.on_mouse_move(compact_banner.center_x(), compact_banner.center_y()));
+    assert!(ui.banner_hovered);
+    for _ in 0..50 {
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+    }
+    let expanded_banner = ui.banner_toast_rect;
+    assert!(
+        expanded_banner.w > compact_banner.w + 40.0 || expanded_banner.h > compact_banner.h + 12.0,
+        "hovered long banner must expand (compact={compact_banner:?}, expanded={expanded_banner:?})"
+    );
+    if let Some(ref d) = proof_dir {
+        renderer
+            .save_backbuffer_to_png(&d.join("04_banner_hovered_expanded_1280x820.png"))
+            .expect("save 04");
+    }
+
+    // Expiry freezes while hovered and resumes after pointer leaves
+    let _ = ui.drain_messages(&mut renderer);
+    ui.banner_duration_ms = 1500;
+    if let Some((_, _, ref mut at)) = ui.banner_text {
+        *at = Instant::now() - std::time::Duration::from_millis(1485);
+    }
+    std::thread::sleep(std::time::Duration::from_millis(25));
+    let _ = ui.drain_messages(&mut renderer);
+    assert!(ui.banner_text.is_some(), "banner must not expire while hovered");
+    assert!(ui.on_mouse_move(10.0, 400.0));
+    assert!(!ui.banner_hovered);
+    std::thread::sleep(std::time::Duration::from_millis(25));
+    let _ = ui.drain_messages(&mut renderer);
+    assert!(ui.banner_text.is_none(), "banner must expire after pointer leaves");
+    ui.banner_toast_spring.snap(0.0);
+
+    // 4. Comments modal dark & light visual proof over Lyrics
+    ui.smtc.active = true;
+    ui.smtc.status = "Paused".to_string();
+    ui.smtc.title = "愿与愁".to_string();
+    ui.smtc.artist = "林俊杰".to_string();
+    ui.show_lyrics_overlay = true;
+    ui.lyrics_open_spring.snap(1.0);
+    ui.open_comments_modal();
+    ui.comments_modal.open_t = 1.0;
+    let ep = ui.comments_modal.epoch;
+    let tk = ui.comments_modal.track_key.clone();
+    let _ = ui.comments_modal.ingest(
+        ep,
+        &tk,
+        CommentsPageResult {
+            platform: CommentPlatform::Ncm,
+            tab: CommentSortTab::Hot,
+            resolved_song_id: "2041026502".into(),
+            hot_total: Some(262),
+            latest_total: Some(10523),
+            page: 1,
+            page_size: COMMENTS_PAGE_SIZE,
+            total_pages: 14,
+            items: (0..8)
+                .map(|i| SongCommentItem {
+                    id: format!("p-{i}"),
+                    user_name: format!("乐迷_{i}"),
+                    avatar_url: String::new(),
+                    content: format!("第 {i} 条评论：副歌弦乐层层推进，在安静的房间里听细节非常清晰。"),
+                    time_text: "2026/12/16".into(),
+                    ip_location: "来自上海".into(),
+                    liked_count: 500 + i as u64 * 111,
+                })
+                .collect(),
+            error: None,
+        },
+    );
+    ui.comments_modal.light = false;
+    ui.step_and_render_ex(&mut renderer, 0.016, false);
+    if let Some(ref d) = proof_dir {
+        renderer
+            .save_backbuffer_to_png(&d.join("05_comments_modal_dark_1280x820.png"))
+            .expect("save 05");
+    }
+    ui.settings.theme_mode = AppThemeMode::Light;
+    ui.comments_modal.light = true;
+    ui.step_and_render_ex(&mut renderer, 0.016, false);
+    if let Some(ref d) = proof_dir {
+        renderer
+            .save_backbuffer_to_png(&d.join("06_comments_modal_light_1280x820.png"))
+            .expect("save 06");
+    }
+
+    assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+    Theme::set_light_mode(prev_light);
+    drop(renderer);
+    destroy_offscreen_test_window(hwnd, com_init);
+}

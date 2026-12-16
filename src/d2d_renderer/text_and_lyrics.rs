@@ -455,6 +455,24 @@ impl D2DRenderer {
         self.draw_text_ex(text, rect, size, weight, color, align, vcenter, wrap, false);
     }
 
+    /// Draws user-authored text verbatim without running `i18n::translate_ui_text`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_text_raw(
+        &mut self,
+        text: &str,
+        rect: RectF,
+        size: f32,
+        weight: u16,
+        color: Color,
+        align: TextAlign,
+        vcenter: bool,
+        wrap: bool,
+    ) {
+        self.draw_text_ex_inner(
+            text, rect, size, weight, color, align, vcenter, wrap, false, false, false,
+        );
+    }
+
     /// Returns `true` ONLY for truly ticking numeric readouts (`-mm:ss` countdown timers and live
     /// telemetry readouts like `143.8 FPS`, `-12.4 dB`, `6.9 ms`, `-14.2 LUFS`) so static track
     /// durations (`"3:42"`), row indices (`"1"`), sample rates (`"44.1 kHz"`), and sync offsets
@@ -517,7 +535,9 @@ impl D2DRenderer {
         align: TextAlign,
         vcenter: bool,
     ) {
-        self.draw_text_ex_inner(text, rect, size, weight, color, align, vcenter, false, true, true);
+        self.draw_text_ex_inner(
+            text, rect, size, weight, color, align, vcenter, false, true, true, true,
+        );
     }
 
     pub fn draw_text_ex(
@@ -544,6 +564,7 @@ impl D2DRenderer {
             wrap,
             mono,
             bypass_cache,
+            true,
         );
     }
 
@@ -560,12 +581,18 @@ impl D2DRenderer {
         wrap: bool,
         mono: bool,
         bypass_cache: bool,
+        translate: bool,
     ) {
         if text.is_empty() || rect.w <= 1.0 || rect.h <= 1.0 || color.a <= 0.001 {
             return;
         }
-        let translated = crate::i18n::translate_ui_text(text);
-        let text = translated.as_ref();
+        let translated;
+        let text = if translate {
+            translated = crate::i18n::translate_ui_text(text);
+            translated.as_ref()
+        } else {
+            text
+        };
         let size_tenths = (size * 10.0).round().clamp(60.0, 1200.0) as u16;
         let w_q = (rect.w * 2.0).round().clamp(2.0, 16_000.0) as u32;
         let h_q = (rect.h * 2.0).round().clamp(2.0, 8_000.0) as u32;
@@ -831,11 +858,38 @@ impl D2DRenderer {
         size: f32,
         weight: u16,
     ) -> f32 {
+        self.measure_wrapped_text_height_inner(text, max_w, size, weight, true)
+    }
+
+    /// Measures word-wrapped height of user-authored text without running `i18n::translate_ui_text`.
+    pub fn measure_wrapped_text_height_raw(
+        &mut self,
+        text: &str,
+        max_w: f32,
+        size: f32,
+        weight: u16,
+    ) -> f32 {
+        self.measure_wrapped_text_height_inner(text, max_w, size, weight, false)
+    }
+
+    fn measure_wrapped_text_height_inner(
+        &mut self,
+        text: &str,
+        max_w: f32,
+        size: f32,
+        weight: u16,
+        translate: bool,
+    ) -> f32 {
         if text.is_empty() || max_w <= 1.0 {
             return 0.0;
         }
-        let translated = crate::i18n::translate_ui_text(text);
-        let text = translated.as_ref();
+        let translated;
+        let text = if translate {
+            translated = crate::i18n::translate_ui_text(text);
+            translated.as_ref()
+        } else {
+            text
+        };
         let size_tenths = (size * 10.0).round().clamp(60.0, 1200.0) as u16;
         let w_q = (max_w * 2.0).round().clamp(2.0, 32_000.0) as u64;
         let mut h64: u64 = 0x84222325_cbf29ce4;

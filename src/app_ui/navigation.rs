@@ -2631,6 +2631,8 @@ impl AppUi {
             self.local_batch.playlist_menu_open = false;
             self.local_anim.batch_t = 0.0;
             self.local_anim.more_popover_t = 0.0;
+            self.local_anim.search_focus_t = 0.0;
+            self.local_anim.search_w_init = false;
         }
         if self.is_aggressive_memory_trim_enabled() {
             self.pending_route_mem_trim = true;

@@ -4,6 +4,29 @@ use super::*;
 // Pure Helper Functions
 // ============================================================================
 
+pub(in crate::app_ui) const LOCAL_SEARCH_IDLE_W: f32 = 138.0;
+pub(in crate::app_ui) const LOCAL_SEARCH_ACTIVE_MIN_W: f32 = 176.0;
+
+/// Computes the target width (DIP) for the Local Music toolbar search pill.
+/// Expands to fit typed text up to `max_w` before clipping leading overflow.
+#[inline]
+pub fn compute_local_search_target_width(
+    focused: bool,
+    has_query: bool,
+    query_text_w: f32,
+    max_w: f32,
+) -> f32 {
+    let cap = max_w.max(96.0);
+    if !focused && !has_query {
+        return LOCAL_SEARCH_IDLE_W.min(cap);
+    }
+    let min_active = LOCAL_SEARCH_ACTIVE_MIN_W.min(cap);
+    if !has_query {
+        return min_active;
+    }
+    (query_text_w.max(0.0).ceil() + 68.0).clamp(min_active, cap)
+}
+
 /// Computes a safe banner toast width for any window/area width (including 264 DIP Minimal Mode)
 /// without ever violating `f32::clamp(min <= max)`.
 pub fn banner_toast_width_for_area(area_w: f32, msg: &str) -> f32 {

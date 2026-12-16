@@ -866,11 +866,48 @@ impl AppUi {
         {
             self.update_cascading_submenu_hover(x, y);
         }
+        let was_in_banner = self.banner_hovered;
+        let now_in_banner = self.banner_text.is_some()
+            && self.banner_toast_rect.w > 0.0
+            && x >= 0.0
+            && y >= 0.0
+            && self.banner_toast_rect.contains(x, y);
+        let banner_hover_changed = was_in_banner != now_in_banner;
+        if banner_hover_changed {
+            self.banner_hovered = now_in_banner;
+            self.banner_hover_last_at = if now_in_banner {
+                Some(Instant::now())
+            } else {
+                None
+            };
+        }
         if self.comments_modal.open {
-            let over = x >= 0.0 && y >= 0.0 && self.is_interactive_at(x, y);
-            let changed = over != self.last_hovered_interactive;
+            let hit_idx = if x >= 0.0 && y >= 0.0 {
+                self.hit_regions
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .find(|(_, hr)| hr.rect.contains(x, y))
+                    .and_then(|(idx, hr)| {
+                        let interactive = match &hr.action {
+                            UiAction::Comments(CommentsModalAction::Close) => {
+                                self.comments_modal.modal_rect.contains(x, y)
+                            }
+                            UiAction::Comments(CommentsModalAction::CloseDropdown) => false,
+                            UiAction::Comments(_) => true,
+                            _ => false,
+                        };
+                        interactive.then_some(idx)
+                    })
+            } else {
+                None
+            };
+            let over = hit_idx.is_some();
+            let changed =
+                hit_idx != self.last_comments_hover_hit || over != self.last_hovered_interactive;
+            self.last_comments_hover_hit = hit_idx;
             self.last_hovered_interactive = over;
-            return over || changed || self.comments_modal.modal_rect.contains(x, y);
+            return changed || banner_hover_changed;
         }
         if self.bili_video_stage.open {
             self.last_mouse_move_at = Instant::now();
@@ -904,6 +941,9 @@ impl AppUi {
             let now_in_pill =
                 x >= 0.0 && y >= 0.0 && self.lyrics_view.is_bottom_pill_hotzone(x, y);
             if was_in_pill != now_in_pill || now_in_pill {
+                return true;
+            }
+            if banner_hover_changed {
                 return true;
             }
         }
@@ -952,6 +992,7 @@ impl AppUi {
         over_now
             || changed_over
             || tb_changed
+            || banner_hover_changed
             || was_in_sb != now_in_sb
             || was_in_az != now_in_az
             || now_in_az
@@ -972,9 +1013,13 @@ impl AppUi {
             || self.has_settling_hover
             || self.has_active_glass_motion
             || self.last_hovered_interactive
+            || self.banner_hovered
             || self.top_bar_guard_spring.value > 0.004;
         self.mouse_pos = (-9999.0, -9999.0);
         self.last_hovered_interactive = false;
+        self.last_comments_hover_hit = None;
+        self.banner_hovered = false;
+        self.banner_hover_last_at = None;
         was_inside || has_active_hover
     }
 

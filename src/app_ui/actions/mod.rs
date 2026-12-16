@@ -4980,6 +4980,9 @@ impl AppUi {
             }
             UiAction::DismissBanner => {
                 self.banner_text = None;
+                self.banner_hovered = false;
+                self.banner_can_expand = false;
+                self.banner_hover_last_at = None;
             }
             UiAction::SettingsJumpSection(section) => {
                 if matches!(

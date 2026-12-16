@@ -280,6 +280,7 @@ pub struct AppUi {
     pub sidebar_sel_alpha_spring: lyrics::Spring1D,
     sidebar_sel_initialized: bool,
     last_hovered_interactive: bool,
+    last_comments_hover_hit: Option<usize>,
 
     // Minimal Mode (compact sidebar-width square window: sidebar + drill-down list + bottom Now Playing bar)
     pub minimal_mode: bool,
@@ -558,6 +559,10 @@ pub struct AppUi {
     // Transient feedback banner & click-to-play buffering state
     pub banner_text: Option<(String, bool, Instant)>,
     pub banner_duration_ms: u64,
+    pub banner_toast_rect: RectF,
+    pub banner_hovered: bool,
+    pub banner_can_expand: bool,
+    banner_hover_last_at: Option<Instant>,
     pub playback_loading: bool,
     pub playback_loading_started: Option<Instant>,
     pub playback_loading_track_id: Option<String>,
@@ -772,6 +777,7 @@ pub struct AppUi {
     pub artist_picker_modal_open_spring: lyrics::Spring1D,
     pub close_prompt_open_spring: lyrics::Spring1D,
     pub banner_toast_spring: lyrics::Spring1D,
+    pub banner_expand_spring: lyrics::Spring1D,
     closing_context_menu: Option<ContextMenuState>,
     closing_transfer_modal: Option<PlaylistTransferState>,
     closing_update_modal: Option<UpdateAvailableModalState>,

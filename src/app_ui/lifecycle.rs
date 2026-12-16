@@ -214,6 +214,7 @@ impl AppUi {
             sidebar_sel_alpha_spring: lyrics::Spring1D::new(1.0, 1.0, 380.0, 39.0),
             sidebar_sel_initialized: false,
             last_hovered_interactive: false,
+            last_comments_hover_hit: None,
             minimal_mode: false,
             minimal_nav_stack: vec![MinimalNavPage::Root],
             minimal_sec_discover_open: false,
@@ -473,6 +474,10 @@ impl AppUi {
             last_home_scroll_at: now - std::time::Duration::from_secs(10),
             banner_text: None,
             banner_duration_ms: BANNER_DEFAULT_DURATION_MS,
+            banner_toast_rect: RectF::default(),
+            banner_hovered: false,
+            banner_can_expand: false,
+            banner_hover_last_at: None,
             playback_loading: false,
             playback_loading_started: None,
             playback_loading_track_id: None,
@@ -687,6 +692,7 @@ impl AppUi {
             artist_picker_modal_open_spring: lyrics::Spring1D::new(0.0, 1.0, 300.0, 26.0),
             close_prompt_open_spring: lyrics::Spring1D::new(0.0, 1.0, 300.0, 26.0),
             banner_toast_spring: lyrics::Spring1D::new(0.0, 1.0, 320.0, 25.0),
+            banner_expand_spring: lyrics::Spring1D::new(0.0, 1.0, 340.0, 28.0),
             closing_context_menu: None,
             closing_transfer_modal: None,
             closing_update_modal: None,
@@ -3024,6 +3030,8 @@ impl AppUi {
                 self.local_anim.tab_pill_w.to_bits().hash(&mut rh);
                 self.local_anim.sort_reveal_t.to_bits().hash(&mut rh);
                 self.local_anim.more_popover_t.to_bits().hash(&mut rh);
+                self.local_anim.search_focus_t.to_bits().hash(&mut rh);
+                self.local_anim.search_w.to_bits().hash(&mut rh);
                 self.local_folder_modal.is_some().hash(&mut rh);
             }
             PageRoute::LibAlbums => {
@@ -3179,6 +3187,8 @@ impl AppUi {
                 self.local_anim.tab_pill_w.to_bits().hash(&mut ch);
                 self.local_anim.sort_reveal_t.to_bits().hash(&mut ch);
                 self.local_anim.more_popover_t.to_bits().hash(&mut ch);
+                self.local_anim.search_focus_t.to_bits().hash(&mut ch);
+                self.local_anim.search_w.to_bits().hash(&mut ch);
                 self.local_track_file_sizes.len().hash(&mut ch);
                 self.local_track_folder_paths.len().hash(&mut ch);
                 if let Some(ref fm) = self.local_folder_modal {
@@ -3840,6 +3850,11 @@ impl AppUi {
             &self.banner_toast_spring,
             self.banner_text.is_some(),
             self.closing_banner_toast.is_some(),
+            rm,
+        ) || Self::overlay_spring_is_animating(
+            &self.banner_expand_spring,
+            self.banner_text.is_some() && self.banner_hovered && self.banner_can_expand,
+            self.banner_text.is_some() || self.closing_banner_toast.is_some(),
             rm,
         )
     }
@@ -4938,6 +4953,14 @@ impl AppUi {
             // waitable timer (`CREATE_WAITABLE_TIMER_HIGH_RESOLUTION`) to eliminate `Present(1, 0)` +
             // `hr_timer` beat-frequency jitter, and NEVER force choppy 24 Hz stutter on paused/playing
             // animating/scrolling/motion-playing Lyrics!
+            if self.comments_modal.open
+                && !self.comments_modal.is_animating()
+                && self.comments_modal.open_t >= 0.999
+                && !self.has_active_overlay_motion()
+            {
+                let target_hz = focused.1.min(20).max(1);
+                return (0, target_hz, Some(1_000_000_000u64 / target_hz as u64));
+            }
             if !self.is_window_focused && !self.is_window_minimized {
                 let target_hz = if self.settings.lyrics_limit_unfocused_fps {
                     let adap_hz = resolve_adaptive_60_72_hz(mon);

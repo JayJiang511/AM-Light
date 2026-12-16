@@ -3135,16 +3135,46 @@ impl AppUi {
             self.banner_toast_spring.value
         };
         if open_t <= 0.012 {
+            self.banner_toast_rect = RectF::default();
+            self.banner_hovered = false;
+            self.banner_can_expand = false;
             return;
         }
         let u = open_t.max(0.0);
         let tc = open_t.clamp(0.0, 1.0);
-        let bw = banner_toast_width_for_area(area.w, msg);
+        let translated = i18n::translate_ui_text(msg);
+        let tr = translated.as_ref();
+        let single_w = r.measure_single_line_text_width(tr, 12.8, 500).ceil();
+        let compact_cap = if area.w < 360.0 {
+            (area.w - 24.0).max(120.0)
+        } else {
+            (area.w - 60.0).min(560.0).max(220.0)
+        };
+        let base_w = banner_toast_width_for_area(area.w, msg).min(compact_cap);
+        let exp_max_w = (area.w - if area.w < 360.0 { 16.0 } else { 40.0 }).max(base_w);
+        let exp_w = (single_w + 36.0).clamp(base_w, exp_max_w);
+        let wrap_w = (exp_w - 32.0).max(40.0);
+        let wrapped_h = r
+            .measure_wrapped_text_height_raw(tr, wrap_w, 12.8, 500)
+            .ceil();
+        let exp_h = (wrapped_h + 18.0).clamp(36.0, 220.0);
+        let can_expand = !is_closing && (single_w > (base_w - 32.0) + 1.0 || exp_h > 38.0);
+        self.banner_can_expand = can_expand;
+
+        let expand_t = if self.settings.reduce_motion {
+            if can_expand && self.banner_hovered { 1.0 } else { 0.0 }
+        } else {
+            self.banner_expand_spring.value.clamp(0.0, 1.0)
+        };
+        let bw = base_w + (exp_w - base_w) * expand_t;
+        let bh = 36.0 + (exp_h - 36.0) * expand_t;
         let cur_w = (bw * (0.78 + 0.22 * u)).max(84.0);
-        let cur_h = (36.0 * (0.82 + 0.18 * u)).max(24.0);
+        let cur_h = (bh * (0.82 + 0.18 * u)).max(24.0);
         let cur_y = -24.0 + (16.0 - (-24.0)) * u;
         let toast = RectF::new(area.center_x() - cur_w * 0.5, cur_y, cur_w, cur_h);
-        let rad = cur_h * 0.5;
+        let rad = (cur_h * 0.5).min(18.0 - 4.0 * ((cur_h - 36.0) / 24.0).clamp(0.0, 1.0));
+        self.banner_toast_rect = if is_closing { RectF::default() } else { toast };
+
         let glass_alpha = smoothstep(0.0, 0.22, open_t);
         let content_alpha = if is_closing {
             smoothstep(0.45, 0.90, open_t)
@@ -3174,16 +3204,30 @@ impl AppUi {
             } else {
                 Theme::text_primary().with_alpha(content_alpha)
             };
-            r.draw_text(
-                msg,
-                toast.inset(16.0, 0.0),
-                12.8,
-                500,
-                toast_fg,
-                TextAlign::Center,
-                true,
-                false,
-            );
+            if expand_t > 0.08 && exp_h > 38.0 {
+                // Keep final wrapped line breaks centered and clipped so lines do not reflow mid-spring.
+                let clip_r = toast.inset(12.0, 4.0);
+                let text_r = RectF::new(
+                    toast.center_x() - wrap_w * 0.5,
+                    toast.y + ((toast.h - wrapped_h) * 0.5).max(8.0),
+                    wrap_w,
+                    (wrapped_h + 4.0).max(16.0),
+                );
+                r.push_clip(clip_r);
+                r.draw_text_raw(tr, text_r, 12.8, 500, toast_fg, TextAlign::Center, false, true);
+                r.pop_clip();
+            } else {
+                r.draw_text_raw(
+                    tr,
+                    toast.inset(16.0, 0.0),
+                    12.8,
+                    500,
+                    toast_fg,
+                    TextAlign::Center,
+                    true,
+                    false,
+                );
+            }
         }
         if !is_closing {
             self.hit_regions.push(HitRegion {
