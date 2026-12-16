@@ -26,6 +26,7 @@ impl AppUi {
                 self.settings.playback_backend,
                 PlaybackBackend::NetEase
                     | PlaybackBackend::QQMusic
+                    | PlaybackBackend::KuGou
                     | PlaybackBackend::Bilibili
                     | PlaybackBackend::Spotify
             )
@@ -44,6 +45,15 @@ impl AppUi {
                     true,
                     backends::BackendFetchContext {
                         cookie_or_token: non_empty_opt(&self.settings.qq_cookie),
+                        history_limit: 50,
+                        ..backends::BackendFetchContext::default()
+                    },
+                ),
+                PlaybackBackend::KuGou => (
+                    kugou_api::parse_kugou_cookie(&self.settings.kugou_cookie).has_auth(),
+                    backends::BackendFetchContext {
+                        cookie_or_token: non_empty_opt(&self.settings.kugou_cookie),
+                        uid: self.settings.kugou_uid,
                         history_limit: 50,
                         ..backends::BackendFetchContext::default()
                     },
@@ -438,6 +448,154 @@ impl AppUi {
                                     cards,
                                 });
                             }
+                        }
+                        _ => {}
+                    }
+                    Self::post_ui_wake(hwnd);
+                });
+                return;
+            }
+            PlaybackBackend::KuGou => {
+                let tx = self.tx.clone();
+                let hwnd = self.wake_hwnd;
+                let ck = self.settings.kugou_cookie.clone();
+                let uid = self.settings.kugou_uid;
+                let r = route.clone();
+                self.rt.spawn(async move {
+                    let _guard = lib_guard;
+                    let ck_opt = non_empty_opt(&ck);
+                    let home_ctx = || backends::BackendFetchContext {
+                        cookie_or_token: ck_opt.clone(),
+                        uid,
+                        ..backends::BackendFetchContext::default()
+                    };
+                    let authed = kugou_api::parse_kugou_cookie(&ck).has_auth();
+                    match r {
+                        PageRoute::LibSongs => {
+                            let mut songs = Vec::new();
+                            if authed {
+                                if let Ok(det) =
+                                    kugou_api::fetch_platform_detail("kg-playlist", "listid:2", "我喜欢", Some(&ck)).await
+                                {
+                                    songs = det.tracks;
+                                }
+                            }
+                            if songs.is_empty() {
+                                if let Ok(det) = kugou_api::fetch_platform_detail(
+                                    "kg-rank",
+                                    "8888",
+                                    "酷狗 TOP500",
+                                    ck_opt.as_deref(),
+                                )
+                                .await
+                                {
+                                    songs = det.tracks;
+                                }
+                            }
+                            let _ = tx.send(AsyncMsg::LibrarySongsLoaded {
+                                backend: PlaybackBackend::KuGou,
+                                songs,
+                            });
+                        }
+                        PageRoute::LibForYou => {
+                            let mut cards: Vec<MediaCardItem> = vec![MediaCardItem {
+                                id: "daily".to_string(),
+                                kind: "kg-daily".to_string(),
+                                title: "每日推荐".to_string(),
+                                subtitle: "酷狗音乐每日个性推荐".to_string(),
+                                description: String::new(),
+                                artwork_url: None,
+                                badge: Some("每日推荐".to_string()),
+                                track_input: None,
+                            }];
+                            if let Ok(data) = backends::backend_for(PlaybackBackend::KuGou)
+                                .fetch_home(home_ctx())
+                                .await
+                            {
+                                cards.extend(
+                                    data.playlists.into_iter().map(platform_card_to_media_card),
+                                );
+                            }
+                            let _ = tx.send(AsyncMsg::LibraryCardsLoaded {
+                                backend: PlaybackBackend::KuGou,
+                                epoch: sidebar_epoch,
+                                route_key: "foryou".to_string(),
+                                cards,
+                            });
+                        }
+                        PageRoute::LibPlaylists => {
+                            let mut cards = Vec::new();
+                            if authed {
+                                if let Ok(pls) = kugou_api::fetch_user_playlists(&ck).await {
+                                    cards = pls
+                                        .into_iter()
+                                        .map(|p| MediaCardItem {
+                                            id: p.id,
+                                            kind: "kg-playlist".to_string(),
+                                            title: p.name,
+                                            subtitle: format!("{} 首", p.count),
+                                            description: String::new(),
+                                            artwork_url: p.artwork_url,
+                                            badge: None,
+                                            track_input: None,
+                                        })
+                                        .collect();
+                                }
+                            }
+                            if cards.is_empty() {
+                                if let Ok(data) = backends::backend_for(PlaybackBackend::KuGou)
+                                    .fetch_home(home_ctx())
+                                    .await
+                                {
+                                    cards = data
+                                        .playlists
+                                        .into_iter()
+                                        .map(platform_card_to_media_card)
+                                        .collect();
+                                }
+                            }
+                            let _ = tx.send(AsyncMsg::LibraryCardsLoaded {
+                                backend: PlaybackBackend::KuGou,
+                                epoch: sidebar_epoch,
+                                route_key: "playlists".to_string(),
+                                cards,
+                            });
+                        }
+                        PageRoute::LibAlbums => {
+                            if let Ok(data) = backends::backend_for(PlaybackBackend::KuGou)
+                                .fetch_home(home_ctx())
+                                .await
+                            {
+                                let cards: Vec<MediaCardItem> = data
+                                    .albums
+                                    .into_iter()
+                                    .map(platform_card_to_media_card)
+                                    .collect();
+                                let _ = tx.send(AsyncMsg::LibraryCardsLoaded {
+                                    backend: PlaybackBackend::KuGou,
+                                    epoch: sidebar_epoch,
+                                    route_key: "albums".to_string(),
+                                    cards,
+                                });
+                            }
+                        }
+                        PageRoute::LibArtists => {
+                            let cards: Vec<MediaCardItem> = if authed {
+                                kugou_api::fetch_user_followed_artists(&ck)
+                                    .await
+                                    .unwrap_or_default()
+                                    .into_iter()
+                                    .map(platform_card_to_media_card)
+                                    .collect()
+                            } else {
+                                Vec::new()
+                            };
+                            let _ = tx.send(AsyncMsg::LibraryCardsLoaded {
+                                backend: PlaybackBackend::KuGou,
+                                epoch: sidebar_epoch,
+                                route_key: "artists".to_string(),
+                                cards,
+                            });
                         }
                         _ => {}
                     }
@@ -1765,6 +1923,8 @@ impl AppUi {
             Some(PlaybackBackend::NetEase)
         } else if kind.starts_with("qq-") {
             Some(PlaybackBackend::QQMusic)
+        } else if kind.starts_with("kg-") {
+            Some(PlaybackBackend::KuGou)
         } else if kind.starts_with("bili-")
             || kind == bilibili_api::BILI_HIRES_KIND
             || kind.eq_ignore_ascii_case("hires")
@@ -2615,6 +2775,7 @@ impl AppUi {
                         be,
                         PlaybackBackend::NetEase
                             | PlaybackBackend::QQMusic
+                            | PlaybackBackend::KuGou
                             | PlaybackBackend::Bilibili
                             | PlaybackBackend::Spotify
                     )

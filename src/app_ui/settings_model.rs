@@ -610,6 +610,7 @@ pub(crate) fn is_artist_media_kind(kind: &str) -> bool {
             | "library-artists"
             | "ne-artist"
             | "qq-artist"
+            | "kg-artist"
             | "local-artist"
             | "subsonic-artist"
             | "bili-up"
@@ -623,6 +624,8 @@ pub(crate) fn is_exportable_playlist_kind(kind: &str) -> bool {
             kind,
             "ne-daily"
                 | "qq-liked"
+                | "kg-rank"
+                | "kg-daily"
                 | "sp-liked"
                 | "bili-fav"
                 | "bili-season"
@@ -718,6 +721,18 @@ pub struct AppSettings {
     pub qq_nickname: String,
     #[serde(default)]
     pub qq_quality: QQQuality,
+    #[serde(default)]
+    pub kugou_cookie: String,
+    #[serde(default)]
+    pub kugou_uid: u64,
+    #[serde(default)]
+    pub kugou_nickname: String,
+    #[serde(default)]
+    pub kugou_quality: KuGouQuality,
+    #[serde(default)]
+    pub kugou_dfid: String,
+    #[serde(default)]
+    pub kugou_mid: String,
     #[serde(default)]
     pub local_sources: Vec<LocalNasSource>,
     #[serde(default)]
@@ -1118,6 +1133,12 @@ impl Default for AppSettings {
             qq_uin: String::new(),
             qq_nickname: String::new(),
             qq_quality: QQQuality::Mp3_320,
+            kugou_cookie: String::new(),
+            kugou_uid: 0,
+            kugou_nickname: String::new(),
+            kugou_quality: KuGouQuality::Mp3_320,
+            kugou_dfid: String::new(),
+            kugou_mid: String::new(),
             local_sources: Vec::new(),
             lyrics_library_dirs: Vec::new(),
             bili_cookie: String::new(),

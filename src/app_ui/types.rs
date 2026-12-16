@@ -848,6 +848,15 @@ pub enum AsyncMsg {
         message: String,
         cookie: Option<String>,
     },
+    KuGouAccountVerified {
+        cookie: String,
+        info: kugou_api::KuGouAccountInfo,
+    },
+    KuGouQrStarted(NetEaseQrState),
+    KuGouQrPolled {
+        unikey: String,
+        res: kugou_api::KuGouQrPollResult,
+    },
     BiliDirectDetailOpened {
         seq: u64,
         backend: PlaybackBackend,
@@ -1493,6 +1502,14 @@ pub enum UiAction {
     ToggleBiliPreferDolby,
     ToggleBiliReportHistory,
     OpenWebBilibili,
+    // KuGou Music actions
+    StartKuGouQrLogin,
+    CancelKuGouQrLogin,
+    PasteKuGouCookie,
+    VerifyKuGouAccount,
+    ClearKuGouAuth,
+    SetKuGouQuality(KuGouQuality),
+    OpenWebKuGou,
     // Unified HomeSection & Listening History actions
     ToggleHomeShelfExpand(String),
     OpenShelfMore(ShelfMoreTarget),
@@ -2594,6 +2611,7 @@ pub fn is_sidebar_playlist_kind_for_backend(kind: &str, backend: PlaybackBackend
         PlaybackBackend::AppleMusicNative | PlaybackBackend::AppleMusicWeb => {
             !kind.starts_with("ne-")
                 && !kind.starts_with("qq-")
+                && !kind.starts_with("kg-")
                 && !kind.starts_with("bili-")
                 && kind != bilibili_api::BILI_HIRES_KIND
                 && !kind.eq_ignore_ascii_case("hires")
@@ -2605,6 +2623,7 @@ pub fn is_sidebar_playlist_kind_for_backend(kind: &str, backend: PlaybackBackend
         }
         PlaybackBackend::NetEase => kind.starts_with("ne-"),
         PlaybackBackend::QQMusic => kind.starts_with("qq-"),
+        PlaybackBackend::KuGou => kind.starts_with("kg-"),
         PlaybackBackend::Bilibili => {
             kind.starts_with("bili-")
                 || kind == bilibili_api::BILI_HIRES_KIND
@@ -2645,6 +2664,7 @@ impl PlaylistDiskCache {
             }
             PlaybackBackend::NetEase => Some("netease"),
             PlaybackBackend::QQMusic => Some("qqmusic"),
+            PlaybackBackend::KuGou => Some("kugou"),
             PlaybackBackend::Local => Some("local"),
             PlaybackBackend::Bilibili => Some("bilibili"),
             PlaybackBackend::Spotify => Some("spotify"),

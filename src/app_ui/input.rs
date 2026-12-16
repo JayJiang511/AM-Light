@@ -776,6 +776,13 @@ impl AppUi {
                     return true;
                 }
             }
+            if self.settings.playback_backend == PlaybackBackend::KuGou
+                || kugou_api::looks_like_kugou_cookie(pasted)
+            {
+                if self.apply_pasted_kugou_cookie(pasted) {
+                    return true;
+                }
+            }
             if self.settings.playback_backend == PlaybackBackend::Bilibili
                 || pasted.contains("SESSDATA=")
             {

@@ -10,8 +10,8 @@ use crate::amp_compat::{self, AmpCompatReport, AmpProfileId, CommandResolutionSo
 use crate::audio_viz::{self, AudioOutputDevice, LiveVisualizerSnapshot};
 use crate::backends::{
     self, hot_disable_shuffle, hot_enable_shuffle, merge_play_history_entries, BilibiliCdnPref,
-    BilibiliQuality, HomePageData, HomeSection, HomeSectionLayout, LibraryTabKind, LocalNasSource,
-    LocalSourceKind, NetEaseQrState, NetEaseQuality, PlayHistoryBundle, PlayHistoryEntry,
+    BilibiliQuality, HomePageData, HomeSection, HomeSectionLayout, KuGouQuality, LibraryTabKind,
+    LocalNasSource, LocalSourceKind, NetEaseQrState, NetEaseQuality, PlayHistoryBundle, PlayHistoryEntry,
     PlayHistoryTab, PlayReportEvent, PlaybackBackend, PlatformCard, PlatformDetail,
     PlatformReleaseSection, QQQuality, RepeatMode, ShelfMoreTarget, SpotifyQuality, WebAmStatus,
 };
@@ -27,6 +27,7 @@ use crate::liquid_glass_gpu::{GlassUserTint, LiquidGlassStyle, LiquidGlassTuning
 use crate::downloads::{self, DownloadsOverview};
 use crate::drm_fix::{self, DrmDiagReport};
 use crate::i18n::{self, AppLanguage};
+use crate::kugou_api;
 use crate::listen_together::{
     self, ListenTogetherFriend, ListenTogetherInvite, ListenTogetherStatus, ListenTogetherUser,
     ParsedListenInvite, RemoteSyncAction,
@@ -128,6 +129,7 @@ fn backend_from_u8(v: u8) -> PlaybackBackend {
 pub fn native_tag_to_backend(tag: &str) -> PlaybackBackend {
     match tag {
         "qqmusic" => PlaybackBackend::QQMusic,
+        "kugou" => PlaybackBackend::KuGou,
         "local" | "am-pending" => PlaybackBackend::Local,
         "bilibili" => PlaybackBackend::Bilibili,
         "custom-source" => PlaybackBackend::CustomSource,
@@ -150,6 +152,8 @@ pub fn track_playback_backend(tr: &AgentTrackInput, fallback: PlaybackBackend) -
         PlaybackBackend::NetEase
     } else if tr.id.starts_with("qq:") {
         PlaybackBackend::QQMusic
+    } else if tr.id.starts_with("kg:") {
+        PlaybackBackend::KuGou
     } else if tr.id.starts_with("sp:") {
         PlaybackBackend::Spotify
     } else {
@@ -455,6 +459,8 @@ pub struct AppUi {
     pub qq_qr_art_key: Option<String>,
     qq_qr_art_seq: u64,
     qq_qr_create_seq: u64,
+    pub kugou_account: kugou_api::KuGouAccountInfo,
+    pub kugou_qr: Option<NetEaseQrState>,
     pub local_home_summary: String,
     pub local_scanning: bool,
     pub local_songs: Vec<AgentTrackInput>,

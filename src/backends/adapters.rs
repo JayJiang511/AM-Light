@@ -10,6 +10,7 @@ use super::{
 };
 use crate::am_agent::{self, AgentTrackInput};
 use crate::bilibili_api;
+use crate::kugou_api;
 use crate::local_media;
 use crate::lyrics::LyricsSourcePref;
 use crate::netease_api;
@@ -27,6 +28,7 @@ pub struct AppleMusicNativeBackend;
 pub struct AppleMusicWebBackend;
 pub struct NetEaseBackend;
 pub struct QQMusicBackend;
+pub struct KuGouBackend;
 pub struct LocalBackend;
 pub struct BilibiliBackend;
 pub struct SpotifyBackend;
@@ -37,6 +39,7 @@ static AM_NATIVE: AppleMusicNativeBackend = AppleMusicNativeBackend;
 static AM_WEB: AppleMusicWebBackend = AppleMusicWebBackend;
 static NETEASE: NetEaseBackend = NetEaseBackend;
 static QQ: QQMusicBackend = QQMusicBackend;
+static KUGOU: KuGouBackend = KuGouBackend;
 static LOCAL: LocalBackend = LocalBackend;
 static BILIBILI: BilibiliBackend = BilibiliBackend;
 static SPOTIFY: SpotifyBackend = SpotifyBackend;
@@ -51,6 +54,7 @@ pub fn backend_for(backend: PlaybackBackend) -> &'static dyn MusicBackend {
         PlaybackBackend::AppleMusicWeb => &AM_WEB,
         PlaybackBackend::NetEase => &NETEASE,
         PlaybackBackend::QQMusic => &QQ,
+        PlaybackBackend::KuGou => &KUGOU,
         PlaybackBackend::Local => &LOCAL,
         PlaybackBackend::Bilibili => &BILIBILI,
         PlaybackBackend::Spotify => &SPOTIFY,
@@ -330,6 +334,7 @@ fn is_universal_local_kind(kind: &str) -> bool {
 fn is_apple_music_or_generic_kind(kind: &str) -> bool {
     !kind.starts_with("ne-")
         && !kind.starts_with("qq-")
+        && !kind.starts_with("kg-")
         && !kind.starts_with("bili-")
         && !kind.eq_ignore_ascii_case("hires")
         && !kind.starts_with("sp-")
@@ -855,6 +860,142 @@ impl MusicBackend for QQMusicBackend {
                 80
             };
             qq_api::fetch_recent_plays(ctx.cookie_or_token.as_deref(), limit).await
+        })
+    }
+}
+
+// ============================================================================
+// 4b. KuGou Music
+// ============================================================================
+impl MusicBackend for KuGouBackend {
+    fn id(&self) -> PlaybackBackend {
+        PlaybackBackend::KuGou
+    }
+
+    fn home_error_label(&self) -> &str {
+        "获取酷狗音乐主页失败"
+    }
+
+    fn sidebar_radio_label(&self) -> &str {
+        "酷狗电台"
+    }
+
+    fn sidebar_for_you_label(&self) -> &str {
+        "每日推荐"
+    }
+
+    fn is_detail_kind_compatible(&self, kind: &str) -> bool {
+        is_universal_local_kind(kind) || kind.starts_with("kg-")
+    }
+
+    fn preferred_lyrics_source(&self) -> LyricsSourcePref {
+        LyricsSourcePref::Kugou
+    }
+
+    fn auth_status(&self, input: &BackendAuthInput) -> BackendAuthStatus {
+        if kugou_api::parse_kugou_cookie(&input.kugou_cookie).has_auth() {
+            BackendAuthStatus::Authenticated
+        } else {
+            BackendAuthStatus::GuestAvailable
+        }
+    }
+
+    fn is_player_active(&self) -> bool {
+        native_player_is_active()
+    }
+
+    fn playback_snapshot(&self) -> SmtcState {
+        native_player_snapshot()
+    }
+
+    fn control_transport<'a>(
+        &'a self,
+        req: TransportControlRequest,
+    ) -> BoxFuture<'a, Result<SmtcState, String>> {
+        control_native_stream(req)
+    }
+
+    fn fetch_home<'a>(
+        &'a self,
+        ctx: BackendFetchContext,
+    ) -> BoxFuture<'a, Result<HomePageData, String>> {
+        Box::pin(async move {
+            kugou_api::fetch_home_page_data(ctx.cookie_or_token.as_deref()).await
+        })
+    }
+
+    fn search_tracks<'a>(
+        &'a self,
+        query: String,
+        ctx: BackendFetchContext,
+    ) -> BoxFuture<'a, Result<Vec<AgentTrackInput>, String>> {
+        Box::pin(async move {
+            kugou_api::search_songs_only(&query, 30, ctx.cookie_or_token.as_deref()).await
+        })
+    }
+
+    fn search_catalog<'a>(
+        &'a self,
+        query: String,
+        ctx: BackendFetchContext,
+    ) -> BoxFuture<'a, Result<PlatformSearchResult, String>> {
+        Box::pin(async move {
+            let sr = kugou_api::search_catalog(&query, ctx.cookie_or_token.as_deref()).await?;
+            Ok(PlatformSearchResult {
+                artists: sr.artists,
+                albums: sr.albums,
+                playlists: sr.playlists,
+                songs: sr.songs,
+                direct_detail: None,
+            })
+        })
+    }
+
+    fn fetch_detail<'a>(
+        &'a self,
+        kind: String,
+        id: String,
+        title_hint: String,
+        ctx: BackendFetchContext,
+    ) -> BoxFuture<'a, Result<PlatformDetail, String>> {
+        Box::pin(async move {
+            kugou_api::fetch_platform_detail(
+                &kind,
+                &id,
+                &title_hint,
+                ctx.cookie_or_token.as_deref(),
+            )
+            .await
+        })
+    }
+
+    fn fetch_history<'a>(
+        &'a self,
+        ctx: BackendFetchContext,
+    ) -> BoxFuture<'a, Result<PlayHistoryBundle, String>> {
+        Box::pin(async move {
+            let limit = if ctx.history_limit > 0 {
+                ctx.history_limit
+            } else {
+                80
+            };
+            kugou_api::fetch_recent_plays(ctx.cookie_or_token.as_deref(), limit).await
+        })
+    }
+
+    fn resolve_stream<'a>(
+        &'a self,
+        track: &'a TrackRecord,
+        req: &'a StreamResolveRequest,
+    ) -> BoxFuture<'a, Result<ResolvedAudioStream, String>> {
+        Box::pin(async move {
+            let q = match req.quality_hint.to_ascii_lowercase().as_str() {
+                "hires" | "high" | "flac24bit" => super::KuGouQuality::HiRes,
+                "flac" | "lossless" => super::KuGouQuality::Flac,
+                "128" | "128k" | "standard" => super::KuGouQuality::Mp3_128,
+                _ => super::KuGouQuality::Mp3_320,
+            };
+            kugou_api::resolve_song_stream(&track.id, None, q, req.cookie_or_token.as_deref()).await
         })
     }
 }
@@ -1697,7 +1838,7 @@ mod tests {
         assert_eq!(id_a, BackendId(BackendId::FIRST_DYNAMIC_ID));
         assert_eq!(store.intern_id("plugin.alpha"), id_a);
         let id_b = store.intern_id("plugin.beta");
-        assert_eq!(id_b, BackendId(10));
+        assert_eq!(id_b, BackendId(BackendId::FIRST_DYNAMIC_ID + 1));
         assert_eq!(store.id_for_key("plugin.alpha"), Some(id_a));
         assert_eq!(store.key_for_id(id_b).as_deref(), Some("plugin.beta"));
         assert!(store.resolve(id_a).is_none());

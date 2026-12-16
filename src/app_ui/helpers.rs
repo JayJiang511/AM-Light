@@ -969,11 +969,25 @@ pub(in crate::app_ui) async fn resolve_and_start_native_track(
     }
 
     let is_ne = backend_tag == "netease" || track.id.starts_with("ne:");
+    let is_kg = backend_tag == "kugou" || track.id.starts_with("kg:");
     let (stream, quality_tag) = if is_ne {
         let (ck, q) = runtime_ctx::netease_stream_creds();
         let q_tag = format!("{q:?}");
         (
             netease_api::resolve_song_stream(&track.id, q, ck.as_deref()).await?,
+            q_tag,
+        )
+    } else if is_kg {
+        let (ck, q) = runtime_ctx::kugou_stream_creds();
+        let q_tag = format!("{q:?}");
+        (
+            kugou_api::resolve_song_stream(
+                &track.id,
+                track.catalog_id.as_deref(),
+                q,
+                ck.as_deref(),
+            )
+            .await?,
             q_tag,
         )
     } else {
@@ -992,7 +1006,13 @@ pub(in crate::app_ui) async fn resolve_and_start_native_track(
         }
     }
 
-    let tag_str = if is_ne { "netease" } else { "qqmusic" };
+    let tag_str = if is_ne {
+        "netease"
+    } else if is_kg {
+        "kugou"
+    } else {
+        "qqmusic"
+    };
 
     // 1. Persistent keyed cache hit -> play the local file immediately (no audio download).
     let cache_key = native_player::stream_cache_key_for(&stream, tag_str, &track.id, &quality_tag);
@@ -1896,6 +1916,7 @@ pub(in crate::app_ui) fn is_direct_song_kind(kind: &str) -> bool {
         "songs"
             | "ne-song"
             | "qq-song"
+            | "kg-song"
             | "local-song"
             | "bili-song"
             | "sp-song"

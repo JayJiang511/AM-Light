@@ -90,6 +90,8 @@ pub enum DownloadStreamSpec {
         netease_quality: crate::backends::NetEaseQuality,
         qq_cookie: Option<String>,
         qq_quality: crate::backends::QQQuality,
+        kugou_cookie: Option<String>,
+        kugou_quality: crate::backends::KuGouQuality,
         bili_cookie: Option<String>,
         bili_quality: crate::backends::BilibiliQuality,
         bili_cdn_pref: crate::backends::BilibiliCdnPref,
@@ -340,6 +342,8 @@ async fn resolve_download_stream(
             netease_quality,
             qq_cookie,
             qq_quality,
+            kugou_cookie,
+            kugou_quality,
             bili_cookie,
             bili_quality,
             bili_cdn_pref,
@@ -412,6 +416,15 @@ async fn resolve_download_stream(
                         return Err(e);
                     }
                 }
+            }
+            if id.starts_with("kg:") || track.kind.as_deref() == Some("kg-song") {
+                return crate::kugou_api::resolve_song_stream(
+                    id,
+                    track.catalog_id.as_deref(),
+                    *kugou_quality,
+                    kugou_cookie.as_deref(),
+                )
+                .await;
             }
             if id.starts_with("bili:") || track.kind.as_deref() == Some("bili-audio") {
                 let opts = crate::bilibili_api::BiliStreamResolveOpts {

@@ -282,6 +282,7 @@ impl AppUi {
             || kind == "library-artists"
             || kind == "ne-artist"
             || kind == "qq-artist"
+            || kind == "kg-artist"
             || kind == "bili-up"
             || kind == "sp-artist"
         {
@@ -587,6 +588,100 @@ impl AppUi {
                     }
                     Ok(_) => {
                         let _ = tx.send(AsyncMsg::BannerError("该 QQ 音乐歌单/电台暂无可播曲目".to_string()));
+                    }
+                    Err(e) => {
+                        let _ = tx.send(AsyncMsg::BannerError(e));
+                    }
+                }
+                Self::post_ui_wake(hwnd);
+            });
+            return;
+        }
+        // KuGou Music containers & radios (`kg-fm`, `kg-playlist`, `kg-rank`, `kg-album`, `kg-artist`, `kg-daily`, `kg-song`)
+        if kind.starts_with("kg-") || self.settings.playback_backend == PlaybackBackend::KuGou {
+            let tx = self.tx.clone();
+            let hwnd = self.wake_hwnd;
+            let ck = non_empty_opt(&self.settings.kugou_cookie);
+            if shuffle {
+                self.apply_shuffle_mode(true);
+            }
+            let effective_shuffle = shuffle || self.shuffle_on;
+            self.activate_playing_backend(PlaybackBackend::KuGou);
+            let transition_gen = native_player::begin_track_transition_gen();
+            self.begin_optimistic_playback_loading(None, Some(id.clone()));
+            self.rt.spawn(async move {
+                let tracks_res = if kind == "kg-song" {
+                    if let Some(hash) = kugou_api::parse_kugou_track_id(&id) {
+                        Ok(vec![AgentTrackInput {
+                            id: kugou_api::make_kugou_track_id(&hash),
+                            catalog_id: Some(id.clone()),
+                            kind: Some("kg-song".to_string()),
+                            name: "酷狗单曲".to_string(),
+                            ..Default::default()
+                        }])
+                    } else {
+                        Err("无效的酷狗单曲 ID".to_string())
+                    }
+                } else if kind == "kg-fm" {
+                    kugou_api::fetch_fm_songs(&id, 30, ck.as_deref()).await
+                } else {
+                    kugou_api::fetch_platform_detail(&kind, &id, "", ck.as_deref())
+                        .await
+                        .map(|d| d.tracks)
+                };
+                if get_active_playing_backend() != PlaybackBackend::KuGou {
+                    return;
+                }
+                match tracks_res {
+                    Ok(tracks) if !tracks.is_empty() => {
+                        let start_idx = if effective_shuffle && tracks.len() > 1 {
+                            random_start_index(tracks.len())
+                        } else {
+                            0
+                        };
+                        let first = tracks[start_idx].clone();
+                        match tokio::time::timeout(
+                            std::time::Duration::from_secs(25),
+                            resolve_and_start_native_track(
+                                "kugou",
+                                Some((tracks, start_idx)),
+                                None,
+                                &first,
+                                Some(transition_gen),
+                            ),
+                        )
+                        .await
+                        {
+                            Ok(Ok(st)) => {
+                                if get_active_playing_backend() != PlaybackBackend::KuGou {
+                                    let _ = tokio::task::spawn_blocking(|| {
+                                        let _ = native_player::stop_and_clear_timed(
+                                            std::time::Duration::from_millis(400),
+                                        );
+                                    })
+                                    .await;
+                                    return;
+                                }
+                                let _ = tx.send(AsyncMsg::PlaybackUpdated(st));
+                            }
+                            Ok(Err(e)) => {
+                                if !native_player::is_download_cancelled_err(&e) {
+                                    let _ = tx.send(AsyncMsg::BannerError(e));
+                                }
+                            }
+                            Err(_) => {
+                                crate::logger::error(
+                                    "playback",
+                                    "KuGou container playback start timed out after 25s",
+                                );
+                                let _ = tx.send(AsyncMsg::BannerError(
+                                    "播放启动超时，已自动恢复界面，请在设置查看日志".to_string(),
+                                ));
+                            }
+                        }
+                    }
+                    Ok(_) => {
+                        let _ = tx.send(AsyncMsg::BannerError("该酷狗歌单/电台暂无可播曲目".to_string()));
                     }
                     Err(e) => {
                         let _ = tx.send(AsyncMsg::BannerError(e));
@@ -1285,6 +1380,7 @@ impl AppUi {
         let utok = non_empty_opt(&self.settings.user_token);
         let ne_cookie = self.settings.netease_cookie.clone();
         let qq_cookie = self.settings.qq_cookie.clone();
+        let kg_cookie = self.settings.kugou_cookie.clone();
         let bili_cookie = self.settings.bili_cookie.clone();
         let sp_tok = self.settings.spotify_token.trim().to_string();
         let tx = self.tx.clone();
@@ -1343,6 +1439,19 @@ impl AppUi {
                             .await
                             .map(|_| ())
                         }
+                    }
+                }
+                PlaybackBackend::KuGou => {
+                    if !kugou_api::parse_kugou_cookie(&kg_cookie).has_auth() {
+                        Err("请先在设置中登录酷狗账号后再收藏至歌单".to_string())
+                    } else if kugou_api::parse_kugou_track_id(&track.id).is_none() {
+                        Err("当前曲目非酷狗曲源，无法直接写入酷狗歌单".to_string())
+                    } else if playlist_id == "liked" || playlist_name.starts_with("我喜欢") {
+                        kugou_api::add_track_to_playlist(2, &track, &kg_cookie).await
+                    } else if let Some(lid) = kugou_api::extract_playlist_listid(&playlist_id) {
+                        kugou_api::add_track_to_playlist(lid, &track, &kg_cookie).await
+                    } else {
+                        Err("仅支持向自建或「我喜欢」酷狗歌单添加歌曲".to_string())
                     }
                 }
                 PlaybackBackend::Local => {
@@ -1423,6 +1532,7 @@ impl AppUi {
         let utok = non_empty_opt(&self.settings.user_token);
         let ne_ck = non_empty_opt(&self.settings.netease_cookie);
         let qq_ck = non_empty_opt(&self.settings.qq_cookie);
+        let kg_ck = non_empty_opt(&self.settings.kugou_cookie);
         let local_sources = self.settings.local_sources.clone();
         let bili_ck = non_empty_opt(&self.settings.bili_cookie);
         let current_bili_bvid = self
@@ -1449,6 +1559,11 @@ impl AppUi {
                         .await
                         .map(|(id, nm)| ("qq-album".to_string(), id, nm))
                 }
+                PlaybackBackend::KuGou => kugou_api::search_catalog(&clean_alb, kg_ck.as_deref())
+                    .await
+                    .ok()
+                    .and_then(|sr| sr.albums.into_iter().next())
+                    .map(|a| (a.kind, a.id, a.title)),
                 PlaybackBackend::Local => local_media::search_library(&local_sources, &clean_alb)
                     .await
                     .ok()
@@ -1622,6 +1737,7 @@ impl AppUi {
                             PlaybackBackend::ExternalSmtc
                             | PlaybackBackend::Local
                             | PlaybackBackend::Bilibili
+                            | PlaybackBackend::KuGou
                             | PlaybackBackend::CustomSource => None,
                         }
                     }
@@ -2133,6 +2249,7 @@ impl AppUi {
                 PlaybackBackend::ExternalSmtc
                 | PlaybackBackend::Local
                 | PlaybackBackend::Bilibili
+                | PlaybackBackend::KuGou
                 | PlaybackBackend::CustomSource => {}
             }
             Self::post_ui_wake(hwnd);

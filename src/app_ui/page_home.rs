@@ -430,6 +430,8 @@ impl AppUi {
                                     | "ne-station"
                                     | "qq-song"
                                     | "qq-radio"
+                                    | "kg-song"
+                                    | "kg-fm"
                                     | "local-song"
                                     | "bili-song"
                                     | "bili-radio"
@@ -609,6 +611,8 @@ impl AppUi {
                                     | "ne-station"
                                     | "qq-song"
                                     | "qq-radio"
+                                    | "kg-song"
+                                    | "kg-fm"
                                     | "local-song"
                                     | "bili-song"
                                     | "bili-radio"
@@ -819,6 +823,8 @@ impl AppUi {
                                     | "ne-station"
                                     | "qq-song"
                                     | "qq-radio"
+                                    | "kg-song"
+                                    | "kg-fm"
                                     | "local-song"
                                     | "bili-song"
                                     | "bili-radio"
@@ -1306,6 +1312,8 @@ impl AppUi {
                                     | "ne-station"
                                     | "qq-song"
                                     | "qq-radio"
+                                    | "kg-song"
+                                    | "kg-fm"
                                     | "local-song"
                                     | "bili-song"
                                     | "bili-radio"
@@ -1618,6 +1626,8 @@ impl AppUi {
                                     | "ne-station"
                                     | "qq-song"
                                     | "qq-radio"
+                                    | "kg-song"
+                                    | "kg-fm"
                                     | "local-song"
                                     | "bili-song"
                                     | "bili-radio"
@@ -2455,6 +2465,8 @@ impl AppUi {
                                     | "ne-station"
                                     | "qq-song"
                                     | "qq-radio"
+                                    | "kg-song"
+                                    | "kg-fm"
                                     | "local-song"
                                     | "bili-song"
                                     | "bili-radio"
@@ -2622,6 +2634,8 @@ impl AppUi {
                                     | "ne-station"
                                     | "qq-song"
                                     | "qq-radio"
+                                    | "kg-song"
+                                    | "kg-fm"
                                     | "local-song"
                                     | "bili-song"
                                     | "bili-radio"
@@ -2812,6 +2826,8 @@ impl AppUi {
                                     | "ne-station"
                                     | "qq-song"
                                     | "qq-radio"
+                                    | "kg-song"
+                                    | "kg-fm"
                                     | "local-song"
                                     | "bili-song"
                                     | "bili-radio"
@@ -2944,7 +2960,7 @@ impl AppUi {
                         if !it.id.is_empty() {
                             let tr_action = if matches!(
                                 it.play_kind.as_str(),
-                                "ne-song" | "qq-song" | "local-song" | "bili-song" | "sp-song" | "sp-track"
+                                "ne-song" | "qq-song" | "kg-song" | "local-song" | "bili-song" | "sp-song" | "sp-track"
                             ) {
                                 UiAction::PlaySingleTrack(AgentTrackInput {
                                     id: it.id.clone(),
@@ -3142,6 +3158,8 @@ impl AppUi {
                                     | "ne-station"
                                     | "qq-song"
                                     | "qq-radio"
+                                    | "kg-song"
+                                    | "kg-fm"
                                     | "local-song"
                                     | "bili-song"
                                     | "bili-radio"
@@ -3152,7 +3170,7 @@ impl AppUi {
                             if is_direct {
                                 let act = if matches!(
                                     it.play_kind.as_str(),
-                                    "ne-song" | "qq-song" | "local-song" | "bili-song" | "sp-song" | "sp-track"
+                                    "ne-song" | "qq-song" | "kg-song" | "local-song" | "bili-song" | "sp-song" | "sp-track"
                                 ) {
                                     UiAction::PlaySingleTrack(AgentTrackInput {
                                         id: it.id.clone(),
@@ -3484,7 +3502,7 @@ impl AppUi {
                 self.hover_card_seen_this_frame = true;
                 if self.settings.page_cache_enabled
                     && !is_artist
-                    && !matches!(item.kind.as_str(), "stations" | "station" | "songs" | "ne-station" | "am-virtual-playlist")
+                    && !matches!(item.kind.as_str(), "stations" | "station" | "songs" | "ne-station" | "kg-fm" | "am-virtual-playlist")
                     && !am_import::is_virtual_playlist_id(&item.id)
                 {
                     let same = self
@@ -3824,12 +3842,14 @@ impl AppUi {
                     self.settings.playback_backend,
                     PlaybackBackend::NetEase
                         | PlaybackBackend::QQMusic
+                        | PlaybackBackend::KuGou
                         | PlaybackBackend::Bilibili
                 )
             {
                 let logged_in = match self.settings.playback_backend {
                     PlaybackBackend::NetEase => self.netease_account.logged_in,
                     PlaybackBackend::QQMusic => self.qq_account.logged_in,
+                    PlaybackBackend::KuGou => self.kugou_account.logged_in,
                     PlaybackBackend::Bilibili => self.bili_account.logged_in,
                     _ => true,
                 };

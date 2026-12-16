@@ -714,6 +714,8 @@ fn build_custom_track_from_agent_input(track: &AgentTrackInput) -> (Option<Strin
         ("wy", id)
     } else if let Some(id) = track.id.strip_prefix("qq:") {
         ("tx", id)
+    } else if let Some(id) = track.id.strip_prefix("kg:") {
+        ("kg", id)
     } else {
         ("wy", track.id.as_str())
     };

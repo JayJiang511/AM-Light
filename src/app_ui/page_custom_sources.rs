@@ -125,6 +125,7 @@ impl AppUi {
         id.starts_with(crate::custom_sources::CUSTOM_TRACK_ID_PREFIX)
             || id.starts_with("ne:")
             || id.starts_with("qq:")
+            || id.starts_with("kg:")
             || id.starts_with("bili:")
             || id.starts_with("http://")
             || id.starts_with("https://")
@@ -133,6 +134,7 @@ impl AppUi {
                 PlaybackBackend::CustomSource
                     | PlaybackBackend::NetEase
                     | PlaybackBackend::QQMusic
+                    | PlaybackBackend::KuGou
                     | PlaybackBackend::Bilibili
             )
             || self.custom_source_ui.registry.active_source().is_some()
@@ -144,6 +146,7 @@ impl AppUi {
         let quality = self.settings.custom_source_quality.api_str().to_string();
         let (ne_ck, ne_q) = runtime_ctx::netease_stream_creds();
         let (qq_ck, qq_q) = runtime_ctx::qq_stream_creds();
+        let (kg_ck, kg_q) = runtime_ctx::kugou_stream_creds();
         let (bili_ck, bili_q, bili_cdn, bili_dolby) = runtime_ctx::bili_stream_creds();
         let spec = downloader::DownloadStreamSpec::ResolveByTrack {
             quality: quality.clone(),
@@ -151,6 +154,8 @@ impl AppUi {
             netease_quality: ne_q,
             qq_cookie: qq_ck,
             qq_quality: qq_q,
+            kugou_cookie: kg_ck,
+            kugou_quality: kg_q,
             bili_cookie: bili_ck,
             bili_quality: bili_q,
             bili_cdn_pref: bili_cdn,

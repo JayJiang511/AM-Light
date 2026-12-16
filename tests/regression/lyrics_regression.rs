@@ -226,13 +226,18 @@ fn test_regressions_presets_specs_blur_aurora_sliders_and_restraint() {
     // Source cycling roundtrip (Auto -> AppleMusic -> AmllDb -> NetEase -> QQMusic -> Lrclib -> Auto)
     let mut pref = LyricsSourcePref::Auto;
     let mut saw_qq = false;
-    for _ in 0..6 {
+    let mut saw_kg = false;
+    for _ in 0..LyricsSourcePref::ALL.len() {
         pref = pref.next();
         if pref == LyricsSourcePref::QQMusic {
             saw_qq = true;
         }
+        if pref == LyricsSourcePref::Kugou {
+            saw_kg = true;
+        }
     }
     assert!(saw_qq, "LyricsSourcePref cycle must include QQMusic");
+    assert!(saw_kg, "LyricsSourcePref cycle must include Kugou");
     assert_eq!(pref, LyricsSourcePref::Auto);
 
     // 5. Regression: SilkAurora envelope math at i=0..=144 (`u = 1.0`) must never produce NaN!

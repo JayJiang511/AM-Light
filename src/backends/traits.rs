@@ -27,6 +27,7 @@ pub struct BackendAuthInput {
     pub web_am_authorized: bool,
     pub netease_cookie: String,
     pub qq_cookie: String,
+    pub kugou_cookie: String,
     pub bili_cookie: String,
     pub spotify_token: String,
     pub spotify_user_session: bool,
@@ -102,6 +103,8 @@ impl TrackRecord {
                 Some("netease".to_string())
             } else if track.id.starts_with("qq:") {
                 Some("qqmusic".to_string())
+            } else if track.id.starts_with("kg:") {
+                Some("kugou".to_string())
             } else if track.id.starts_with("bili:") {
                 Some("bilibili".to_string())
             } else if track.id.starts_with("sp:") {

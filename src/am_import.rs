@@ -2794,6 +2794,7 @@ fn is_apple_music_track_id(id: &str) -> bool {
     !id.is_empty()
         && !id.starts_with("ne:")
         && !id.starts_with("qq:")
+        && !id.starts_with("kg:")
         && !id.starts_with("local:")
         && !id.starts_with("webdav:")
         && !id.starts_with("subsonic:")

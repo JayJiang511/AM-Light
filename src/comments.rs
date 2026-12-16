@@ -71,6 +71,7 @@ pub fn available_platforms() -> Vec<CommentPlatform> {
 pub fn default_platform_for_backend(backend: PlaybackBackend) -> CommentPlatform {
     match backend {
         PlaybackBackend::QQMusic => CommentPlatform::Qm,
+        PlaybackBackend::KuGou => CommentPlatform::Kg,
         PlaybackBackend::Bilibili => CommentPlatform::Bili,
         _ => CommentPlatform::Ncm,
     }
@@ -149,6 +150,7 @@ pub struct CommentTrackQuery {
     pub ncm_song_id: Option<u64>,
     pub qm_song_id: Option<u64>,
     pub qm_song_mid: Option<String>,
+    pub kg_hash: Option<String>,
     pub bili_bvid: Option<String>,
     pub bili_aid: Option<u64>,
 }
@@ -182,6 +184,9 @@ impl CommentTrackQuery {
                 } else if !id.is_empty() {
                     q.qm_song_mid = Some(id.to_string());
                 }
+            }
+            PlaybackBackend::KuGou => {
+                q.kg_hash = crate::kugou_api::parse_kugou_track_id(raw);
             }
             PlaybackBackend::Bilibili => {
                 if let Ok((vid, _cid)) = crate::bilibili_api::parse_bili_track_id_bvid_cid(raw) {
@@ -789,6 +794,9 @@ async fn resolve_song_id(
                 .ok_or_else(|| NO_MATCH_ERR.to_string())
         }
         CommentPlatform::Kg => {
+            if let Some(hash) = query.kg_hash.as_deref().filter(|s| !s.trim().is_empty()) {
+                return Ok(hash.trim().to_string());
+            }
             let enc: String = url::form_urlencoded::byte_serialize(keyword.as_bytes()).collect();
             let url = format!(
                 "http://mobilecdn.kugou.com/api/v3/search/song?format=json&keyword={enc}&page=1&pagesize=10&showtype=1"

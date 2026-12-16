@@ -113,6 +113,33 @@ impl AppUi {
                     )
                 }
             }
+            PlaybackBackend::KuGou => {
+                if self.kugou_account.logged_in {
+                    let detail = if !self.kugou_account.nickname.trim().is_empty() {
+                        if self.kugou_account.is_vip
+                            && !self.kugou_account.vip_label.trim().is_empty()
+                        {
+                            format!(
+                                "{} · {}",
+                                self.kugou_account.nickname.trim(),
+                                self.kugou_account.vip_label.trim()
+                            )
+                        } else {
+                            self.kugou_account.nickname.trim().to_string()
+                        }
+                    } else {
+                        self.kugou_account.message.clone()
+                    };
+                    (true, "已登录", detail)
+                } else {
+                    (
+                        false,
+                        "游客模式",
+                        i18n::translate_ui_text("支持手机酷狗扫码登录或粘贴 Cookie 同步歌单与 VIP 音质")
+                            .into_owned(),
+                    )
+                }
+            }
             PlaybackBackend::Bilibili => {
                 if self.bili_account.logged_in {
                     let detail = if !self.bili_account.nickname.trim().is_empty() {
@@ -564,6 +591,74 @@ impl AppUi {
                         BackendFaqItem {
                             question: "二维码已失效或扫描超时？",
                             answer: "点击「刷新二维码」重新生成即可；手机端确认后约 1–2 秒会自动保存登录状态。",
+                        },
+                    ],
+                }
+            }
+            PlaybackBackend::KuGou => {
+                let s1 = true;
+                let s2 = self.kugou_account.logged_in;
+                let s3 = self.kugou_account.logged_in;
+                let step1 = BackendOnboardingStep {
+                    step_num: 1,
+                    title: "准备与环境",
+                    detail: i18n::translate_ui_text("内置直出播放与 KRC 逐字歌词引擎已就绪")
+                        .into_owned(),
+                    status: OnboardingStepStatus::Completed,
+                    action_label: None,
+                    action: None,
+                };
+                let step2 = BackendOnboardingStep {
+                    step_num: 2,
+                    title: "账号授权登录",
+                    detail: if s2 {
+                        self.kugou_account.message.clone()
+                    } else {
+                        i18n::translate_ui_text("推荐使用手机「酷狗音乐」扫码登录，也支持粘贴 Cookie")
+                            .into_owned()
+                    },
+                    status: if s2 {
+                        OnboardingStepStatus::Completed
+                    } else {
+                        OnboardingStepStatus::Active
+                    },
+                    action_label: (!s2).then_some("扫码登录"),
+                    action: (!s2).then_some(UiAction::StartKuGouQrLogin),
+                };
+                let step3 = BackendOnboardingStep {
+                    step_num: 3,
+                    title: "曲库同步就绪",
+                    detail: if s3 {
+                        i18n::translate_ui_text("已同步个人歌单、每日推荐、播放历史与对应音质权益")
+                            .into_owned()
+                    } else {
+                        i18n::translate_ui_text("当前可游客浏览榜单与免费曲目；登录后同步个人歌单")
+                            .into_owned()
+                    },
+                    status: if s3 {
+                        OnboardingStepStatus::Completed
+                    } else {
+                        OnboardingStepStatus::Pending
+                    },
+                    action_label: None,
+                    action: None,
+                };
+                BackendOnboardingPlan {
+                    backend: be,
+                    headline: "酷狗音乐登录引导",
+                    ready: s1 && s2 && s3,
+                    completed_steps: usize::from(s1) + usize::from(s2) + usize::from(s3),
+                    steps: [step1, step2, step3],
+                    primary_cta_label: (!s2).then_some("扫码登录"),
+                    primary_cta_action: (!s2).then_some(UiAction::StartKuGouQrLogin),
+                    faqs: vec![
+                        BackendFaqItem {
+                            question: "支持哪些登录方式？",
+                            answer: "推荐使用「扫码登录」打开手机酷狗音乐扫一扫；也支持粘贴含 userid/token 或网页端 KuGoo 字段的 Cookie。",
+                        },
+                        BackendFaqItem {
+                            question: "未登录能否播放？",
+                            answer: "未登录可浏览排行榜、推荐歌单、电台并播放免费曲目；VIP 或付费曲目仅提供官方试听，登录对应权益账号后可播放完整音质。",
                         },
                     ],
                 }
@@ -1140,14 +1235,15 @@ impl AppUi {
             let card = RectF::new(cx, cy, cw, card_h);
             Self::draw_ipad_card_box(r, card, false);
 
-            // Row 1: Streaming Platforms
-            let be_row1: [PlaybackBackend; 4] = [
+            // Row 1: Streaming Platforms (5 symmetrical segments)
+            let be_row1: [PlaybackBackend; 5] = [
                 PlaybackBackend::AppleMusicNative,
                 PlaybackBackend::AppleMusicWeb,
                 PlaybackBackend::NetEase,
                 PlaybackBackend::QQMusic,
+                PlaybackBackend::KuGou,
             ];
-            let row1_items: [(&str, bool, UiAction); 4] = std::array::from_fn(|i| {
+            let row1_items: [(&str, bool, UiAction); 5] = std::array::from_fn(|i| {
                 let be = be_row1[i];
                 (
                     be.short_label(),
@@ -1159,7 +1255,7 @@ impl AppUi {
                 r,
                 RectF::new(cx + 16.0, cy + 10.0, cw - 32.0, 36.0),
                 row1_items,
-                12.2,
+                11.8,
                 false,
             );
 

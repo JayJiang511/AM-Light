@@ -100,6 +100,24 @@ impl AppUi {
                 "未配置 QQ 音乐账号（游客模式可浏览全站并播放免费曲目）".to_string()
             },
         };
+        let init_kg_auth = kugou_api::parse_kugou_cookie(&settings.kugou_cookie);
+        let kg_logged_in = settings.kugou_uid > 0 && init_kg_auth.has_auth();
+        let init_kg_account = kugou_api::KuGouAccountInfo {
+            logged_in: kg_logged_in,
+            uid: settings.kugou_uid,
+            nickname: settings.kugou_nickname.clone(),
+            message: if kg_logged_in {
+                format!(
+                    "已保存连接：{} (UID {})",
+                    settings.kugou_nickname, settings.kugou_uid
+                )
+            } else {
+                "未登录酷狗账号（游客模式可浏览榜单并播放免费曲目）".to_string()
+            },
+            dfid: settings.kugou_dfid.clone(),
+            mid: settings.kugou_mid.clone(),
+            ..Default::default()
+        };
         let init_bili_account = bilibili_api::BiliAccountInfo {
             logged_in: settings.bili_uid > 0 && !settings.bili_cookie.is_empty(),
             uid: settings.bili_uid,
@@ -373,6 +391,8 @@ impl AppUi {
             qq_qr_art_key: None,
             qq_qr_art_seq: 0,
             qq_qr_create_seq: 0,
+            kugou_account: init_kg_account,
+            kugou_qr: None,
             local_home_summary: String::new(),
             local_scanning: false,
             local_songs: Vec::new(),
@@ -1808,6 +1828,9 @@ impl AppUi {
                     && netease_api::has_music_u_cookie(&settings.netease_cookie)
             }
             PlaybackBackend::QQMusic => !settings.qq_cookie.trim().is_empty(),
+            PlaybackBackend::KuGou => {
+                kugou_api::parse_kugou_cookie(&settings.kugou_cookie).has_auth()
+            }
             PlaybackBackend::Bilibili => !settings.bili_cookie.trim().is_empty(),
             PlaybackBackend::Spotify => {
                 !settings.spotify_token.trim().is_empty() || spotify_api::has_saved_session()
@@ -2041,6 +2064,9 @@ impl AppUi {
         if !self.settings.qq_cookie.is_empty() {
             self.verify_qq_account_async(self.settings.qq_cookie.clone(), false);
         }
+        if kugou_api::parse_kugou_cookie(&self.settings.kugou_cookie).has_auth() {
+            self.verify_kugou_account_async(self.settings.kugou_cookie.clone(), false);
+        }
         if !self.settings.bili_cookie.is_empty() {
             self.verify_bili_account_async(self.settings.bili_cookie.clone(), false);
         }
@@ -2059,6 +2085,9 @@ impl AppUi {
                 self.fetch_sidebar_playlists();
             }
             PlaybackBackend::QQMusic => {
+                self.fetch_sidebar_playlists();
+            }
+            PlaybackBackend::KuGou => {
                 self.fetch_sidebar_playlists();
             }
             PlaybackBackend::Local => {
@@ -3095,6 +3124,7 @@ impl AppUi {
             PageRoute::LibSongs => {
                 self.netease_account.logged_in.hash(&mut ch);
                 self.qq_account.logged_in.hash(&mut ch);
+                self.kugou_account.logged_in.hash(&mut ch);
                 self.bili_account.logged_in.hash(&mut ch);
                 self.settings.local_sources.len().hash(&mut ch);
                 sp_has_auth.hash(&mut ch);
@@ -3213,6 +3243,7 @@ impl AppUi {
                 self.settings.user_token.is_empty().hash(&mut ch);
                 self.netease_account.logged_in.hash(&mut ch);
                 self.qq_account.logged_in.hash(&mut ch);
+                self.kugou_account.logged_in.hash(&mut ch);
                 self.bili_account.logged_in.hash(&mut ch);
                 self.settings.local_sources.len().hash(&mut ch);
                 sp_has_auth.hash(&mut ch);
@@ -3238,6 +3269,7 @@ impl AppUi {
                 self.settings.user_token.is_empty().hash(&mut ch);
                 self.netease_account.logged_in.hash(&mut ch);
                 self.qq_account.logged_in.hash(&mut ch);
+                self.kugou_account.logged_in.hash(&mut ch);
                 self.bili_account.logged_in.hash(&mut ch);
                 self.settings.local_sources.len().hash(&mut ch);
                 sp_has_auth.hash(&mut ch);
@@ -4317,6 +4349,7 @@ impl AppUi {
         let ne_ck = self.settings.netease_cookie.clone();
         let ne_uid = self.settings.netease_uid;
         let qq_ck = self.settings.qq_cookie.clone();
+        let kg_ck = self.settings.kugou_cookie.clone();
         let local_sources = self.settings.local_sources.clone();
         let bili_ck = self.settings.bili_cookie.clone();
         let sp_tok = self.settings.spotify_token.clone();
@@ -4560,6 +4593,69 @@ impl AppUi {
                                 description: c.description,
                                 artwork_url: c.artwork_url,
                                 badge: c.badge,
+                                track_input: None,
+                            })
+                            .collect();
+                        let _ = tx.send(AsyncMsg::LibraryCardsLoaded {
+                            backend,
+                            epoch: sidebar_epoch,
+                            route_key: "playlists".to_string(),
+                            cards: mapped,
+                        });
+                    }
+                    Self::post_ui_wake(hwnd);
+                }
+                PlaybackBackend::KuGou => {
+                    let ck_opt = non_empty_opt(&kg_ck);
+                    let radio_fut = kugou_api::fetch_radio_stations(ck_opt.as_deref());
+                    let pls_fut = async {
+                        if kugou_api::parse_kugou_cookie(&kg_ck).has_auth() {
+                            kugou_api::fetch_user_playlists(&kg_ck).await.ok()
+                        } else {
+                            None
+                        }
+                    };
+                    let (r_res, p_res) = tokio::join!(radio_fut, pls_fut);
+                    if get_active_playback_backend() != backend {
+                        return;
+                    }
+                    if let Ok(cards) = r_res {
+                        let mapped: Vec<MediaCardItem> = cards
+                            .iter()
+                            .map(|c| MediaCardItem {
+                                id: c.id.clone(),
+                                kind: c.kind.clone(),
+                                title: c.title.clone(),
+                                subtitle: c.subtitle.clone(),
+                                description: c.description.clone(),
+                                artwork_url: c.artwork_url.clone(),
+                                badge: c.badge.clone(),
+                                track_input: None,
+                            })
+                            .collect();
+                        let shelf = EditorialShelf {
+                            title: "酷狗推荐电台".to_string(),
+                            subtitle: "点击立即播放对应电台".to_string(),
+                            kind: EditorialShelfKind::RadioStationRow,
+                            items: cards.iter().map(|c| c.to_editorial_item()).collect(),
+                        };
+                        let _ = tx.send(AsyncMsg::BackendRadioLoaded {
+                            backend,
+                            shelves: vec![shelf],
+                            cards: mapped,
+                        });
+                    }
+                    if let Some(pls) = p_res {
+                        let mapped: Vec<MediaCardItem> = pls
+                            .into_iter()
+                            .map(|p| MediaCardItem {
+                                id: p.id,
+                                kind: "kg-playlist".to_string(),
+                                title: p.name,
+                                subtitle: format!("{} 首", p.count),
+                                description: String::new(),
+                                artwork_url: p.artwork_url,
+                                badge: None,
                                 track_input: None,
                             })
                             .collect();

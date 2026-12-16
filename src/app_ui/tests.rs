@@ -891,11 +891,13 @@ fn netease_personal_fm_refill_threshold_dedup_and_heartbeat_clear() {
 #[test]
 fn spotify_backend_roundtrip_token_capture_and_state_routing() {
     // 1. Round-trip backend_to_u8 / backend_from_u8 across all 9 backends including Spotify (7) & CustomSource (8)
-    assert_eq!(PlaybackBackend::ALL.len(), 9);
+    assert_eq!(PlaybackBackend::ALL.len(), 10);
     assert_eq!(backend_to_u8(PlaybackBackend::Spotify), 7);
     assert_eq!(backend_from_u8(7), PlaybackBackend::Spotify);
     assert_eq!(backend_to_u8(PlaybackBackend::CustomSource), 8);
     assert_eq!(backend_from_u8(8), PlaybackBackend::CustomSource);
+    assert_eq!(backend_to_u8(PlaybackBackend::KuGou), 9);
+    assert_eq!(backend_from_u8(9), PlaybackBackend::KuGou);
     for &be in &PlaybackBackend::ALL {
         assert_eq!(backend_from_u8(backend_to_u8(be)), be);
     }
@@ -15861,8 +15863,8 @@ fn settings_two_level_home_and_subpages_real_d2d_zero_errors() {
             .iter()
             .filter(|hr| matches!(hr.action, UiAction::SetPlaybackBackend(_)))
             .count()
-            == 9,
-        "Settings Home must expose all 9 playback backend switcher segments"
+            == 10,
+        "Settings Home must expose all 10 playback backend switcher segments"
     );
     for sec in SettingsSectionId::ALL {
         assert!(
@@ -18885,6 +18887,121 @@ fn round6_frosted_4way_border_switch_and_bili_sidebar_overhaul() {
     ui.route = PageRoute::LibAlbums;
     ui.navigate_to(PageRoute::LibAlbums);
     assert!(!ui.albums_cover_flow);
+
+    assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+    Theme::set_light_mode(prev_light);
+    drop(renderer);
+    destroy_offscreen_test_window(hwnd, com_init);
+}
+
+#[test]
+fn kugou_settings_home_and_sources_qr_offscreen_proof() {
+    let prev_light = Theme::is_light();
+    Theme::reset_custom_palettes();
+    Theme::set_light_mode(false);
+    let proof_dir = std::env::var("AM_LIGHT_PROOF_DIR")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(std::path::PathBuf::from);
+    if let Some(ref d) = proof_dir {
+        let _ = std::fs::create_dir_all(d);
+    }
+
+    let (hwnd, com_init, mut renderer) =
+        create_offscreen_test_renderer(windows::core::w!("AMLightKuGouProof"));
+    renderer.resize(1280, 820, 1.0);
+    renderer.set_light_mode(false);
+    let mut ui = AppUi::new(0);
+    ui.settings.theme_mode = AppThemeMode::Dark;
+    ui.settings.reduce_motion = true;
+    ui.settings.playback_backend = PlaybackBackend::KuGou;
+    ui.settings.kugou_quality = KuGouQuality::Flac;
+    ui.settings.kugou_nickname = "酷狗测试号".to_string();
+    ui.settings.kugou_uid = 123456;
+    ui.settings.kugou_dfid = "demo-dfid".to_string();
+    ui.settings.kugou_mid = "demo-mid".to_string();
+
+    // JSON round-trip for KuGou settings
+    let rt: AppSettings =
+        serde_json::from_str(&serde_json::to_string(&ui.settings).unwrap()).unwrap();
+    assert_eq!(rt.playback_backend, PlaybackBackend::KuGou);
+    assert_eq!(rt.kugou_quality, KuGouQuality::Flac);
+    assert_eq!(rt.kugou_uid, 123456);
+    assert_eq!(rt.kugou_nickname, "酷狗测试号");
+    assert_eq!(rt.kugou_dfid, "demo-dfid");
+    assert_eq!(rt.kugou_mid, "demo-mid");
+
+    // 1. Settings Home: verify symmetrical 10-backend switcher & sidebar footer
+    ui.route = PageRoute::Settings;
+    assert_eq!(ui.settings_nav.active_subpage(), None);
+    ui.route_trans = 1.0;
+    ui.scroll_y = 0.0;
+    ui.scroll_target_y = 0.0;
+    for _ in 0..3 {
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+    }
+    let backend_hits = ui
+        .hit_regions
+        .iter()
+        .filter(|h| matches!(h.action, UiAction::SetPlaybackBackend(_)))
+        .count();
+    assert_eq!(
+        backend_hits, 10,
+        "Settings Home must expose all 10 built-in playback backends (including KuGou)"
+    );
+    assert!(ui
+        .hit_regions
+        .iter()
+        .any(|h| matches!(h.action, UiAction::SetPlaybackBackend(PlaybackBackend::KuGou))));
+    if let Some(ref d) = proof_dir {
+        renderer
+            .save_backbuffer_to_png(&d.join("kugou_settings_home_dark_1280x820.png"))
+            .expect("save kugou_settings_home_dark_1280x820");
+    }
+
+    // 2. Sources subpage: KuGou card + inline QR matrix + 4-segment quality bar
+    let qr_url = "https://h5.kugou.com/apps/loginQRCode/html/index.html?qrcode=demo".to_string();
+    let code = qrcode::QrCode::new(qr_url.as_bytes()).expect("encode demo QR");
+    let qr_width = code.width();
+    let qr_modules: Vec<bool> = code
+        .to_colors()
+        .into_iter()
+        .map(|c| matches!(c, qrcode::Color::Dark))
+        .collect();
+    ui.kugou_qr = Some(NetEaseQrState {
+        unikey: "demo-key".to_string(),
+        qr_url,
+        qr_width,
+        qr_modules,
+        status_code: 1,
+        status_text: "请使用手机「酷狗音乐」扫码登录".to_string(),
+    });
+    ui.execute_action(UiAction::OpenSettingsSubpage(
+        settings_nav::SettingsSectionId::Sources,
+    ));
+    ui.route_trans = 1.0;
+    ui.scroll_y = 0.0;
+    ui.scroll_target_y = 0.0;
+    for _ in 0..3 {
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+    }
+    assert!(ui
+        .hit_regions
+        .iter()
+        .any(|h| matches!(h.action, UiAction::StartKuGouQrLogin)));
+    assert!(ui
+        .hit_regions
+        .iter()
+        .any(|h| matches!(h.action, UiAction::CancelKuGouQrLogin)));
+    assert!(ui
+        .hit_regions
+        .iter()
+        .any(|h| matches!(h.action, UiAction::SetKuGouQuality(KuGouQuality::Flac))));
+    if let Some(ref d) = proof_dir {
+        renderer
+            .save_backbuffer_to_png(&d.join("kugou_sources_qr_dark_1280x820.png"))
+            .expect("save kugou_sources_qr_dark_1280x820");
+    }
 
     assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
     Theme::set_light_mode(prev_light);

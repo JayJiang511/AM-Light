@@ -1174,6 +1174,13 @@ impl AppUi {
                     "QQ 音乐 · 巅峰热歌"
                 }
             }
+            PlaybackBackend::KuGou => {
+                if self.kugou_account.logged_in {
+                    "酷狗 · 我喜欢的音乐"
+                } else {
+                    "酷狗 · TOP500 热歌"
+                }
+            }
             PlaybackBackend::Local => "本地与 NAS 歌曲",
             PlaybackBackend::Bilibili => "B 站音频列表",
             PlaybackBackend::Spotify => "Spotify · 已点赞的歌曲",
@@ -3619,6 +3626,12 @@ impl AppUi {
             PlaybackBackend::QQMusic => (
                 "登录 QQ 音乐账号",
                 "支持 QQ / 微信扫码登录或粘贴完整 Cookie，登录后自动同步「我喜欢」与个人歌单。",
+                "前往扫码登录",
+                UiAction::OpenSettingsSubpage(settings_nav::SettingsSectionId::Sources),
+            ),
+            PlaybackBackend::KuGou => (
+                "登录酷狗音乐账号",
+                "支持手机酷狗扫码登录或粘贴 Cookie，登录后自动同步个人歌单、关注歌手与每日推荐。",
                 "前往扫码登录",
                 UiAction::OpenSettingsSubpage(settings_nav::SettingsSectionId::Sources),
             ),

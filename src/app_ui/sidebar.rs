@@ -1433,6 +1433,7 @@ impl AppUi {
             PlaybackBackend::AppleMusicWeb => Color::rgb(218, 44, 72),
             PlaybackBackend::NetEase => Color::rgb(214, 48, 49),
             PlaybackBackend::QQMusic => Color::rgb(26, 168, 82),
+            PlaybackBackend::KuGou => Color::rgb(12, 143, 255),
             PlaybackBackend::Local => Color::rgb(20, 184, 166),
             PlaybackBackend::Bilibili => Color::rgb(251, 114, 153),
             PlaybackBackend::Spotify => Color::rgb(29, 185, 84),
@@ -1446,6 +1447,7 @@ impl AppUi {
         let av_glyph: String = match be {
             PlaybackBackend::NetEase => "云".to_string(),
             PlaybackBackend::QQMusic => "Q".to_string(),
+            PlaybackBackend::KuGou => "K".to_string(),
             PlaybackBackend::Local => "本".to_string(),
             PlaybackBackend::Bilibili => "B".to_string(),
             PlaybackBackend::Spotify => "S".to_string(),
@@ -1492,6 +1494,13 @@ impl AppUi {
                     format!("QQ 音乐 · {}", self.settings.qq_nickname)
                 } else {
                     "QQ 音乐 · 设置".to_string()
+                }
+            }
+            PlaybackBackend::KuGou => {
+                if !self.settings.kugou_nickname.is_empty() {
+                    format!("酷狗 · {}", self.settings.kugou_nickname)
+                } else {
+                    "酷狗音乐 · 设置".to_string()
                 }
             }
             PlaybackBackend::Local => {
@@ -2852,7 +2861,7 @@ impl AppUi {
                 }
                 let is_direct = matches!(
                     item.kind.as_str(),
-                    "songs" | "song" | "stations" | "station" | "ne-song" | "qq-song"
+                    "songs" | "song" | "stations" | "station" | "ne-song" | "qq-song" | "kg-song" | "kg-fm"
                 );
                 let act = if is_direct {
                     UiAction::PlayContainer {
@@ -2898,7 +2907,7 @@ impl AppUi {
                 }
                 let is_direct = matches!(
                     c.kind.as_str(),
-                    "songs" | "song" | "stations" | "station" | "ne-song" | "qq-song"
+                    "songs" | "song" | "stations" | "station" | "ne-song" | "qq-song" | "kg-song" | "kg-fm"
                 ) || c.track_input.is_some();
                 let act = if let Some(ref tr) = c.track_input {
                     UiAction::PlaySingleTrack(tr.clone())

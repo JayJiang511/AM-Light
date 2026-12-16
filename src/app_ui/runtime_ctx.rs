@@ -9,7 +9,7 @@ use crate::am_agent;
 use crate::am_import;
 use crate::audio_viz;
 use crate::backends::{
-    BackendFetchContext, BackendId, BilibiliCdnPref, BilibiliQuality, LocalNasSource,
+    BackendFetchContext, BackendId, BilibiliCdnPref, BilibiliQuality, KuGouQuality, LocalNasSource,
     NetEaseQuality, PlaybackBackend, QQQuality, SpotifyQuality,
 };
 use crate::native_player;
@@ -39,6 +39,9 @@ pub(in crate::app_ui) struct BackendRuntimeContext {
     pub ne_quality: NetEaseQuality,
     pub qq_cookie: String,
     pub qq_quality: QQQuality,
+    pub kugou_cookie: String,
+    pub kugou_quality: KuGouQuality,
+    pub kugou_uid: u64,
     pub local_sources: Vec<LocalNasSource>,
     pub bili_cookie: String,
     pub bili_quality: BilibiliQuality,
@@ -57,6 +60,9 @@ impl Default for BackendRuntimeContext {
             ne_quality: NetEaseQuality::ExHigh,
             qq_cookie: String::new(),
             qq_quality: QQQuality::Mp3_320,
+            kugou_cookie: String::new(),
+            kugou_quality: KuGouQuality::Mp3_320,
+            kugou_uid: 0,
             local_sources: Vec::new(),
             bili_cookie: String::new(),
             bili_quality: BilibiliQuality::High192k,
@@ -239,6 +245,18 @@ pub(in crate::app_ui) fn qq_stream_creds() -> (Option<String>, QQQuality) {
     .unwrap_or((None, QQQuality::Mp3_320))
 }
 
+pub(in crate::app_ui) fn kugou_stream_creds() -> (Option<String>, KuGouQuality) {
+    with_ctx("runtime_ctx::kugou_stream_creds", |c| {
+        let ck = if c.kugou_cookie.trim().is_empty() {
+            None
+        } else {
+            Some(c.kugou_cookie.clone())
+        };
+        (ck, c.kugou_quality)
+    })
+    .unwrap_or((None, KuGouQuality::Mp3_320))
+}
+
 pub(in crate::app_ui) fn custom_source_quality() -> crate::custom_sources::CustomSourceQuality {
     with_ctx("runtime_ctx::custom_source_quality", |c| c.custom_source_quality)
         .unwrap_or(crate::custom_sources::CustomSourceQuality::K320)
@@ -252,6 +270,11 @@ pub(in crate::app_ui) fn fetch_context_for(backend: PlaybackBackend) -> BackendF
         },
         PlaybackBackend::QQMusic => BackendFetchContext {
             cookie_or_token: (!c.qq_cookie.trim().is_empty()).then(|| c.qq_cookie.clone()),
+            ..BackendFetchContext::default()
+        },
+        PlaybackBackend::KuGou => BackendFetchContext {
+            cookie_or_token: (!c.kugou_cookie.trim().is_empty()).then(|| c.kugou_cookie.clone()),
+            uid: c.kugou_uid,
             ..BackendFetchContext::default()
         },
         PlaybackBackend::Bilibili => BackendFetchContext {
@@ -279,11 +302,15 @@ pub(in crate::app_ui) fn fetch_context_for(backend: PlaybackBackend) -> BackendF
 
 pub(in crate::app_ui) fn sync_backend_runtime_globals(s: &AppSettings) {
     set_active_playback_backend(s.playback_backend);
+    crate::kugou_api::seed_device_identity(&s.kugou_dfid, &s.kugou_mid);
     let _ = with_ctx_mut("runtime_ctx::sync_backend_runtime_globals", |c| {
         c.ne_cookie = s.netease_cookie.clone();
         c.ne_quality = s.netease_quality;
         c.qq_cookie = s.qq_cookie.clone();
         c.qq_quality = s.qq_quality;
+        c.kugou_cookie = s.kugou_cookie.clone();
+        c.kugou_quality = s.kugou_quality;
+        c.kugou_uid = s.kugou_uid;
         c.local_sources = s.local_sources.clone();
         c.bili_cookie = s.bili_cookie.clone();
         c.bili_quality = s.bili_quality;

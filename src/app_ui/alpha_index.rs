@@ -1069,6 +1069,7 @@ impl AppUi {
                             PlaybackBackend::CustomSource
                                 | PlaybackBackend::NetEase
                                 | PlaybackBackend::QQMusic
+                                | PlaybackBackend::KuGou
                                 | PlaybackBackend::Bilibili
                         )
                         && self.is_track_downloadable(tr);

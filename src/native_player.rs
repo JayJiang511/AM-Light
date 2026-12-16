@@ -1591,6 +1591,8 @@ fn normalize_cache_track_id(track_id: &str) -> String {
         .or_else(|| t.strip_prefix("ne:"))
         .or_else(|| t.strip_prefix("qq-song:"))
         .or_else(|| t.strip_prefix("qq:"))
+        .or_else(|| t.strip_prefix("kg-song:"))
+        .or_else(|| t.strip_prefix("kg:"))
         .unwrap_or(t);
     stripped.trim().to_ascii_lowercase()
 }

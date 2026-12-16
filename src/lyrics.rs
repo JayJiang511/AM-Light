@@ -3506,6 +3506,183 @@ pub fn parse_yrc_lyrics(yrc: &str, tlyric: Option<&str>) -> Option<ParsedLyrics>
     })
 }
 
+/// Parses KuGou word-by-word KRC (`[lineStartMs,lineDurMs]<relStartMs,wordDurMs,0>字...`)
+/// plus optional base64 `[language:...]` header carrying `type == 1` line translations and
+/// `type == 0` syllable transliterations/romaji.
+pub fn parse_krc_lyrics(krc: &str) -> Option<ParsedLyrics> {
+    use base64::{engine::general_purpose, Engine as _};
+    static LINE_HDR_RE: Lazy<Regex> =
+        Lazy::new(|| Regex::new(r"^\[(\d+),(\d+)\](.*)$").expect("valid krc line regex"));
+    static WORD_TAG_RE: Lazy<Regex> =
+        Lazy::new(|| Regex::new(r"<(\d+),(\d+),[^>]*>").expect("valid krc word tag regex"));
+
+    let krc = krc.trim_start_matches('\u{feff}');
+    let krc_offset_sec = parse_lrc_offset_sec_opt(krc).unwrap_or(0.0);
+
+    let mut translations: Vec<String> = Vec::new();
+    let mut romajis: Vec<String> = Vec::new();
+    for raw_line in krc.lines() {
+        let t = raw_line.trim();
+        if let Some(b64) = t.strip_prefix("[language:").and_then(|s| s.strip_suffix(']')) {
+            if let Ok(bytes) = general_purpose::STANDARD.decode(b64.trim()) {
+                if let Ok(v) = serde_json::from_slice::<Value>(&bytes) {
+                    if let Some(arr) = v.get("content").and_then(Value::as_array) {
+                        for entry in arr {
+                            let ty = entry.get("type").and_then(Value::as_i64).unwrap_or(-1);
+                            let Some(lc) = entry.get("lyricContent").and_then(Value::as_array) else {
+                                continue;
+                            };
+                            let mapped: Vec<String> = lc
+                                .iter()
+                                .map(|row| {
+                                    row.as_array()
+                                        .map(|parts| {
+                                            parts
+                                                .iter()
+                                                .filter_map(Value::as_str)
+                                                .collect::<String>()
+                                        })
+                                        .unwrap_or_default()
+                                })
+                                .collect();
+                            if ty == 1 && translations.is_empty() {
+                                translations = mapped;
+                            } else if ty == 0 && romajis.is_empty() {
+                                romajis = mapped;
+                            }
+                        }
+                    }
+                }
+            }
+            break;
+        }
+    }
+
+    let mut lines = Vec::new();
+    let mut timed_idx = 0usize;
+    for raw_line in krc.lines() {
+        let trimmed = raw_line.trim();
+        let Some(cap) = LINE_HDR_RE.captures(trimmed) else {
+            continue;
+        };
+        let row_i = timed_idx;
+        timed_idx += 1;
+
+        let Ok(line_start_ms) = cap[1].parse::<f64>() else {
+            continue;
+        };
+        if !line_start_ms.is_finite() || line_start_ms < 0.0 {
+            continue;
+        }
+        let line_dur_ms: f64 = cap[2]
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite() && *v >= 0.0)
+            .unwrap_or(2500.0);
+        let rest = &cap[3];
+
+        let tag_caps: Vec<_> = WORD_TAG_RE.captures_iter(rest).collect();
+        let mut syllables = Vec::with_capacity(tag_caps.len());
+        for idx in 0..tag_caps.len() {
+            let full_m = tag_caps[idx].get(0).unwrap();
+            let Some(rel_ms) = tag_caps[idx][1]
+                .parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite() && *v >= 0.0)
+            else {
+                continue;
+            };
+            let wd_ms: f64 = tag_caps[idx][2]
+                .parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite() && *v >= 0.0)
+                .unwrap_or(200.0);
+            let txt_start = full_m.end();
+            let txt_end = tag_caps
+                .get(idx + 1)
+                .map(|nc| nc.get(0).unwrap().start())
+                .unwrap_or(rest.len());
+            let w_txt = rest[txt_start..txt_end].to_string();
+            if w_txt.is_empty() {
+                continue;
+            }
+            let abs_ms = line_start_ms + rel_ms;
+            let s0 = (abs_ms / 1000.0 - krc_offset_sec).max(0.0);
+            let s1 = ((abs_ms + wd_ms.max(30.0)) / 1000.0 - krc_offset_sec).max(s0 + 0.03);
+            if !s0.is_finite() || !s1.is_finite() {
+                continue;
+            }
+            syllables.push(LyricSyllable {
+                text: w_txt,
+                start_sec: s0,
+                end_sec: s1,
+                utf16_start: 0,
+                utf16_len: 0,
+                is_sustained: false,
+                is_explicit_emphasis: false,
+            });
+        }
+        if syllables.is_empty() {
+            continue;
+        }
+        let mut main_text = String::new();
+        recompute_utf16_offsets(&mut main_text, &mut syllables);
+        if main_text.trim().is_empty() {
+            continue;
+        }
+        let start_sec = (line_start_ms / 1000.0 - krc_offset_sec).max(0.0);
+        let raw_end_sec = ((line_start_ms + line_dur_ms.max(150.0)) / 1000.0 - krc_offset_sec)
+            .max(start_sec + 0.15);
+        let max_syl_end = syllables
+            .iter()
+            .map(|s| s.end_sec)
+            .filter(|v| v.is_finite())
+            .fold(start_sec, f64::max);
+        let end_sec = raw_end_sec.max(max_syl_end);
+        let translation = translations
+            .get(row_i)
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty() && s != main_text.trim());
+        let romaji = romajis
+            .get(row_i)
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty() && s != main_text.trim());
+        let is_rtl = contains_rtl_chars(&main_text);
+        let word_cjk_units = build_word_cjk_units_from_syllables(&syllables);
+        let char_units = build_char_units_from_syllables(&syllables);
+
+        lines.push(LyricLine {
+            start_sec,
+            end_sec,
+            text: main_text,
+            syllables,
+            word_cjk_units,
+            char_units,
+            has_word_sync: true,
+            bg_text: None,
+            bg_syllables: Vec::new(),
+            bg_word_cjk_units: Vec::new(),
+            bg_char_units: Vec::new(),
+            translation,
+            romaji,
+            is_duet_secondary: false,
+            is_rtl,
+        });
+    }
+
+    if lines.is_empty() {
+        return None;
+    }
+    lines.sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec));
+    Some(ParsedLyrics {
+        source_name: "酷狗逐字 (KRC)".to_string(),
+        is_syllable_synced: true,
+        lines,
+        songwriters: Vec::new(),
+        source_lang: None,
+    })
+}
+
 fn parse_lrc_timestamp_map_with_clears_and_offset(
     lrc: &str,
     default_offset_sec: f64,
@@ -5115,6 +5292,7 @@ pub enum LyricsSourcePref {
     AmllDb,
     NetEase,
     QQMusic,
+    Kugou,
     Lrclib,
 }
 
@@ -5125,6 +5303,7 @@ impl LyricsSourcePref {
         Self::AmllDb,
         Self::NetEase,
         Self::QQMusic,
+        Self::Kugou,
         Self::Lrclib,
     ];
 
@@ -5134,7 +5313,8 @@ impl LyricsSourcePref {
             Self::AppleMusic => Self::AmllDb,
             Self::AmllDb => Self::NetEase,
             Self::NetEase => Self::QQMusic,
-            Self::QQMusic => Self::Lrclib,
+            Self::QQMusic => Self::Kugou,
+            Self::Kugou => Self::Lrclib,
             Self::Lrclib => Self::Auto,
         }
     }
@@ -5146,6 +5326,7 @@ impl LyricsSourcePref {
             Self::AmllDb => "AMLL 词库",
             Self::NetEase => "网易云逐字",
             Self::QQMusic => "QQ 音乐",
+            Self::Kugou => "酷狗逐字",
             Self::Lrclib => "LRCLIB",
         }
     }
@@ -5640,6 +5821,7 @@ async fn fetch_lyrics_with_pref_ex_inner(
     let try_amll = matches!(pref, LyricsSourcePref::Auto | LyricsSourcePref::AmllDb);
     let try_ne = matches!(pref, LyricsSourcePref::Auto | LyricsSourcePref::NetEase);
     let try_qq = matches!(pref, LyricsSourcePref::Auto | LyricsSourcePref::QQMusic);
+    let try_kg = matches!(pref, LyricsSourcePref::Auto | LyricsSourcePref::Kugou);
     let try_lrc = matches!(pref, LyricsSourcePref::Auto | LyricsSourcePref::Lrclib);
 
     let clean_utok_opt = user_token
@@ -5879,6 +6061,20 @@ async fn fetch_lyrics_with_pref_ex_inner(
         {
             if let Some(parsed) = fetch_qq_lyrics_by_mid(raw_aid).await {
                 if parsed.is_syllable_synced || pref == LyricsSourcePref::QQMusic {
+                    if can_cache {
+                        put_cache_bounded(&key, Some(parsed.clone()));
+                    }
+                    return Some(parsed);
+                }
+                line_fallback = Some(parsed);
+            }
+        } else if raw_aid.starts_with("kg:")
+            && matches!(pref, LyricsSourcePref::Auto | LyricsSourcePref::Kugou)
+        {
+            if let Some(parsed) =
+                crate::kugou_api::fetch_lyrics(Some(raw_aid), &title, &artist, duration_sec).await
+            {
+                if parsed.is_syllable_synced || pref == LyricsSourcePref::Kugou {
                     if can_cache {
                         put_cache_bounded(&key, Some(parsed.clone()));
                     }
@@ -6198,6 +6394,29 @@ async fn fetch_lyrics_with_pref_ex_inner(
         .await
         {
             if parsed.is_syllable_synced || pref == LyricsSourcePref::QQMusic {
+                cache_and_persist_online_lyrics_ex(
+                    is_local_track,
+                    can_cache,
+                    persist_local_disk,
+                    &key,
+                    &parsed,
+                    mark_syllable_checked,
+                )
+                .await;
+                return Some(parsed);
+            }
+            if line_fallback.is_none() {
+                line_fallback = Some(parsed);
+            }
+        }
+    }
+
+    // Tier 1F: KuGou Word-by-Word KRC / LRC (skip under strict_local_mode when user didn't pick Kugou)
+    if try_kg && (!strict_local_mode || pref == LyricsSourcePref::Kugou) && !title.trim().is_empty() {
+        if let Some(parsed) =
+            crate::kugou_api::fetch_lyrics(None, &title, &artist, duration_sec).await
+        {
+            if parsed.is_syllable_synced || pref == LyricsSourcePref::Kugou {
                 cache_and_persist_online_lyrics_ex(
                     is_local_track,
                     can_cache,

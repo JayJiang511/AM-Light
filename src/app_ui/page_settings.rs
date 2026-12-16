@@ -661,6 +661,199 @@ impl AppUi {
                 }
                 y += sec_h;
             }
+            PlaybackBackend::KuGou => {
+                let has_qr = self.kugou_qr.is_some();
+                let card_h = if has_qr { 326.0f32 } else { 158.0f32 };
+                let foot_h = 34.0f32;
+                let sec_h = 27.0 + card_h + 6.0 + foot_h + 14.0;
+                if y + sec_h >= -60.0 && y <= view_h + 60.0 {
+                    let cy = Self::draw_ipad_section_header(r, cx, y, cw, "酷狗音乐账号与音质");
+                    let card = RectF::new(cx, cy, cw, card_h);
+                    Self::draw_ipad_card_box(r, card, false);
+
+                    r.draw_text(
+                        "酷狗账号",
+                        RectF::new(cx + 18.0, cy + 8.0, 140.0, 22.0),
+                        14.5,
+                        500,
+                        Theme::text_primary(),
+                        TextAlign::Left,
+                        true,
+                        false,
+                    );
+                    if self.kugou_account.logged_in
+                        && self.kugou_account.is_vip
+                        && !self.kugou_account.vip_label.trim().is_empty()
+                    {
+                        let badge = RectF::new(cx + cw - 102.0, cy + 9.0, 84.0, 20.0);
+                        r.fill_rounded_rect(badge, 10.0, be_accent.with_alpha(0.18));
+                        r.draw_text(
+                            &self.kugou_account.vip_label,
+                            badge,
+                            10.6,
+                            600,
+                            be_accent,
+                            TextAlign::Center,
+                            true,
+                            false,
+                        );
+                    }
+                    r.draw_text(
+                        &self.kugou_account.message,
+                        RectF::new(cx + 18.0, cy + 31.0, cw - 36.0, 22.0),
+                        12.2,
+                        400,
+                        if self.kugou_account.logged_in {
+                            Theme::signal_green()
+                        } else {
+                            muted_50
+                        },
+                        TextAlign::Left,
+                        true,
+                        false,
+                    );
+                    Self::draw_ipad_divider(r, cx, cw, cy + 58.0);
+
+                    let mut kbx = cx + 18.0;
+                    for (lbl, bw, acc, dest, act) in [
+                        ("扫码登录", 78.0f32, Some(be_accent), false, UiAction::StartKuGouQrLogin),
+                        ("粘贴 Cookie", 88.0, None, false, UiAction::PasteKuGouCookie),
+                        ("验证账号", 76.0, None, false, UiAction::VerifyKuGouAccount),
+                        ("酷狗网页端", 82.0, None, false, UiAction::OpenWebKuGou),
+                        ("退出登录", 72.0, None, true, UiAction::ClearKuGouAuth),
+                    ] {
+                        let br = RectF::new(kbx, cy + 69.0, bw, 28.0);
+                        self.draw_ipad_pill_btn(r, br, lbl, acc, dest, Some(act));
+                        kbx += bw + 8.0;
+                    }
+
+                    let mut q_row_y = cy + 106.0;
+                    let mut qr_btn_origin: Option<(f32, f32)> = None;
+                    if let Some(ref qr) = self.kugou_qr {
+                        Self::draw_ipad_divider(r, cx, cw, q_row_y);
+                        let qr_box = RectF::new(cx + 22.0, q_row_y + 12.0, 144.0, 144.0);
+                        r.fill_rounded_rect(qr_box, 10.0, Color::rgba(255, 255, 255, 0.98));
+                        if qr.qr_width > 0 && qr.qr_modules.len() == qr.qr_width * qr.qr_width {
+                            let quiet = 10.0;
+                            let cell = (qr_box.w - quiet * 2.0) / (qr.qr_width as f32);
+                            let dark = Color::rgb(14, 16, 20);
+                            for row_i in 0..qr.qr_width {
+                                for col_i in 0..qr.qr_width {
+                                    if qr.qr_modules[row_i * qr.qr_width + col_i] {
+                                        r.fill_rect(
+                                            RectF::new(
+                                                qr_box.x + quiet + (col_i as f32) * cell,
+                                                qr_box.y + quiet + (row_i as f32) * cell,
+                                                cell + 0.25,
+                                                cell + 0.25,
+                                            ),
+                                            dark,
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                        let info_x = qr_box.right() + 18.0;
+                        let info_w = (cx + cw - 18.0 - info_x).max(160.0);
+                        r.draw_text(
+                            "打开手机「酷狗音乐」扫一扫",
+                            RectF::new(info_x, q_row_y + 18.0, info_w, 22.0),
+                            14.5,
+                            600,
+                            Theme::text_primary(),
+                            TextAlign::Left,
+                            true,
+                            false,
+                        );
+                        r.draw_text(
+                            &qr.status_text,
+                            RectF::new(info_x, q_row_y + 46.0, info_w, 22.0),
+                            12.8,
+                            500,
+                            if qr.status_code == 2 || qr.status_code == 4 {
+                                Theme::signal_green()
+                            } else if qr.status_code == 0 {
+                                Theme::accent()
+                            } else {
+                                Theme::signal_amber()
+                            },
+                            TextAlign::Left,
+                            true,
+                            false,
+                        );
+                        r.draw_text(
+                            "扫码确认后自动保存登录态并同步个人歌单、每日推荐与账号对应的音质权益。",
+                            RectF::new(info_x, q_row_y + 74.0, info_w, 36.0),
+                            11.6,
+                            400,
+                            muted_50,
+                            TextAlign::Left,
+                            false,
+                            true,
+                        );
+                        qr_btn_origin = Some((info_x, q_row_y + 120.0));
+                        q_row_y += 168.0;
+                    }
+                    if let Some((bx0, by0)) = qr_btn_origin {
+                        let ref_btn = RectF::new(bx0, by0, 96.0, 28.0);
+                        self.draw_ipad_pill_btn(
+                            r,
+                            ref_btn,
+                            "刷新二维码",
+                            None,
+                            false,
+                            Some(UiAction::StartKuGouQrLogin),
+                        );
+                        let cls_btn = RectF::new(ref_btn.right() + 8.0, by0, 68.0, 28.0);
+                        self.draw_ipad_pill_btn(
+                            r,
+                            cls_btn,
+                            "收起",
+                            None,
+                            false,
+                            Some(UiAction::CancelKuGouQrLogin),
+                        );
+                    }
+
+                    Self::draw_ipad_divider(r, cx, cw, q_row_y);
+                    r.draw_text(
+                        "酷狗音乐音质",
+                        RectF::new(cx + 18.0, q_row_y, 120.0, 52.0),
+                        14.5,
+                        400,
+                        Theme::text_primary(),
+                        TextAlign::Left,
+                        true,
+                        false,
+                    );
+                    let kg_q_items: [(&str, bool, UiAction); 4] = std::array::from_fn(|i| {
+                        let q = KuGouQuality::ALL[i];
+                        (
+                            q.label(),
+                            self.settings.kugou_quality == q,
+                            UiAction::SetKuGouQuality(q),
+                        )
+                    });
+                    let q_seg_w = (cw - 146.0).min(430.0).max(260.0);
+                    self.draw_ipad_segmented(
+                        r,
+                        RectF::new(cx + cw - 18.0 - q_seg_w, q_row_y + 10.0, q_seg_w, 32.0),
+                        kg_q_items,
+                        11.2,
+                        false,
+                    );
+
+                    Self::draw_ipad_section_footer(
+                        r,
+                        cx,
+                        cy + card_h,
+                        cw,
+                        "未登录可游客浏览榜单与播放免费曲目；VIP 曲目仅提供官方试听，登录对应权益账号后可播放完整无损音质。",
+                        foot_h,
+                    );
+                }
+                y += sec_h;
+            }
             PlaybackBackend::Local => {
                 y = self.draw_local_nas_and_lyrics_settings_section(r, cx, y, sec1_base_y, cw, view_h);
             }

@@ -110,6 +110,7 @@ impl AppUi {
         let utok = non_empty_opt(&self.settings.user_token);
         let ne_ck = non_empty_opt(&self.settings.netease_cookie);
         let qq_ck = non_empty_opt(&self.settings.qq_cookie);
+        let kg_ck = non_empty_opt(&self.settings.kugou_cookie);
         let local_sources = self.settings.local_sources.clone();
         let bili_ck = non_empty_opt(&self.settings.bili_cookie);
         let sp_tok = self.settings.spotify_token.trim().to_string();
@@ -128,6 +129,11 @@ impl AppUi {
                         .await
                         .map(|(id, nm)| ("qq-artist".to_string(), id, nm))
                 }
+                PlaybackBackend::KuGou => kugou_api::search_catalog(&clean, kg_ck.as_deref())
+                    .await
+                    .ok()
+                    .and_then(|sr| sr.artists.into_iter().next())
+                    .map(|a| (a.kind, a.id, a.title)),
                 PlaybackBackend::Local => local_media::search_library(&local_sources, &clean)
                     .await
                     .ok()
@@ -233,6 +239,7 @@ impl AppUi {
                     PlaybackBackend::Local => "local",
                     PlaybackBackend::Bilibili => "bilibili",
                     PlaybackBackend::QQMusic => "qqmusic",
+                    PlaybackBackend::KuGou => "kugou",
                     _ => "netease",
                 }
             }
@@ -1440,6 +1447,8 @@ impl AppUi {
             PlaybackBackend::NetEase
         } else if kind.starts_with("qq-") {
             PlaybackBackend::QQMusic
+        } else if kind.starts_with("kg-") {
+            PlaybackBackend::KuGou
         } else if kind.starts_with("bili-") || kind.eq_ignore_ascii_case("hires") {
             PlaybackBackend::Bilibili
         } else if kind.starts_with("sp-") {

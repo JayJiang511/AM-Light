@@ -127,6 +127,7 @@ impl AppUi {
                     || kind == "station"
                     || kind == "songs"
                     || kind == "ne-station"
+                    || kind == "kg-fm"
                 {
                     self.execute_action(UiAction::PlayContainer {
                         kind,
@@ -496,6 +497,7 @@ impl AppUi {
                     let res = match backend {
                         PlaybackBackend::NetEase
                         | PlaybackBackend::QQMusic
+                        | PlaybackBackend::KuGou
                         | PlaybackBackend::Local
                         | PlaybackBackend::Bilibili
                         | PlaybackBackend::CustomSource => {
@@ -2045,6 +2047,97 @@ impl AppUi {
                     self.nas_editor.kind = LocalSourceKind::SmbShare;
                 }
                 self.nas_editor.focused_field = Some(0);
+            }
+            UiAction::StartKuGouQrLogin => {
+                let tx = self.tx.clone();
+                let hwnd = self.wake_hwnd;
+                self.set_banner("正在生成酷狗扫码登录二维码...".to_string(), false);
+                self.rt.spawn(async move {
+                    match kugou_api::generate_qr_login().await {
+                        Ok(qr) => {
+                            let key = qr.unikey.clone();
+                            let _ = tx.send(AsyncMsg::KuGouQrStarted(qr));
+                            Self::post_ui_wake(hwnd);
+                            for _ in 0..90 {
+                                tokio::time::sleep(std::time::Duration::from_millis(1600)).await;
+                                if let Ok(res) = kugou_api::poll_qr_login(&key).await {
+                                    let done = res.code == 4 || res.code == 0;
+                                    let _ = tx.send(AsyncMsg::KuGouQrPolled {
+                                        unikey: key.clone(),
+                                        res,
+                                    });
+                                    Self::post_ui_wake(hwnd);
+                                    if done {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            let _ = tx.send(AsyncMsg::BannerError(e));
+                            Self::post_ui_wake(hwnd);
+                        }
+                    }
+                });
+            }
+            UiAction::CancelKuGouQrLogin => {
+                self.kugou_qr = None;
+            }
+            UiAction::PasteKuGouCookie => {
+                if let Some(clip) = read_clipboard_unicode_text() {
+                    if !self.apply_pasted_kugou_cookie(&clip) {
+                        self.set_banner(
+                            "剪贴板中未检测到包含 userid 与 token（或 KuGoo）的酷狗 Cookie".to_string(),
+                            true,
+                        );
+                    }
+                } else {
+                    self.set_banner("剪贴板为空或无法读取".to_string(), true);
+                }
+            }
+            UiAction::VerifyKuGouAccount => {
+                if self.settings.kugou_cookie.trim().is_empty() {
+                    self.set_banner("请先扫码登录或粘贴酷狗 Cookie".to_string(), true);
+                } else {
+                    self.set_banner("正在验证酷狗账号状态...".to_string(), false);
+                    self.verify_kugou_account_async(self.settings.kugou_cookie.clone(), true);
+                }
+            }
+            UiAction::ClearKuGouAuth => {
+                self.settings.kugou_cookie.clear();
+                self.settings.kugou_uid = 0;
+                self.settings.kugou_nickname.clear();
+                self.bump_sidebar_epoch();
+                sync_backend_runtime_globals(&self.settings);
+                self.save_settings();
+                self.kugou_qr = None;
+                self.kugou_account = kugou_api::KuGouAccountInfo {
+                    logged_in: false,
+                    message: "已退出酷狗账号（当前使用游客模式）".to_string(),
+                    ..Default::default()
+                };
+                self.playlist_cache.clear_sidebar_for(PlaybackBackend::KuGou);
+                self.save_playlist_cache_async();
+                if self.settings.playback_backend == PlaybackBackend::KuGou {
+                    self.sidebar_playlists.clear();
+                }
+                self.set_banner("已退出酷狗账号".to_string(), false);
+            }
+            UiAction::SetKuGouQuality(q) => {
+                if self.settings.kugou_quality != q {
+                    self.settings.kugou_quality = q;
+                    sync_backend_runtime_globals(&self.settings);
+                    self.save_settings();
+                    self.set_banner(format!("酷狗音质已切换为 {}", q.label()), false);
+                }
+            }
+            UiAction::OpenWebKuGou => {
+                self.rt.spawn(async move {
+                    let _ = tokio::task::spawn_blocking(|| {
+                        open_external_browser("https://www.kugou.com/");
+                    })
+                    .await;
+                });
             }
             UiAction::StartBiliQrLogin => {
                 let tx = self.tx.clone();

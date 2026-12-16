@@ -2230,7 +2230,7 @@ pub fn is_qq_foreign_track_id(raw: &str) -> bool {
         let p = prefix.to_ascii_lowercase();
         matches!(
             p.as_str(),
-            "ne" | "netease" | "local" | "bili" | "bilibili" | "webdav" | "subsonic" | "spotify" | "am"
+            "ne" | "netease" | "kg" | "kugou" | "local" | "bili" | "bilibili" | "webdav" | "subsonic" | "spotify" | "am"
         )
     } else {
         false

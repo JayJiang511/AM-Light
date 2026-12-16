@@ -37,6 +37,8 @@ pub mod drm_fix;
 pub mod http_client;
 pub mod i18n;
 #[cfg(feature = "full-app")]
+pub mod kugou_api;
+#[cfg(feature = "full-app")]
 pub mod listen_together;
 #[cfg(feature = "full-app")]
 pub mod local_media;

@@ -1058,6 +1058,7 @@ impl AppUi {
                 || id.starts_with("webdav:")
                 || id.starts_with("subsonic:")
                 || id.starts_with("bili:")
+                || id.starts_with("kg:")
                 || id.starts_with(crate::custom_sources::CUSTOM_TRACK_ID_PREFIX)
                 || id.starts_with(am_import::AM_PENDING_ID_PREFIX)
         };
@@ -1361,7 +1362,7 @@ impl AppUi {
             } => {
                 let is_artist = matches!(
                     kind.as_str(),
-                    "artists" | "library-artists" | "ne-artist" | "qq-artist" | "sp-artist"
+                    "artists" | "library-artists" | "ne-artist" | "qq-artist" | "kg-artist" | "sp-artist"
                 );
                 let is_virtual_pl = kind == "am-virtual-playlist"
                     || am_import::is_virtual_playlist_id(id);

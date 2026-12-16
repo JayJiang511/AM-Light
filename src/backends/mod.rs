@@ -200,6 +200,8 @@ pub enum PlaybackBackend {
     NetEase,
     /// QQ 音乐 (原生 MediaFoundation + WASAPI 直出播放，支持巅峰榜/电台与 Cookie 高音质)
     QQMusic,
+    /// 酷狗音乐 (原生流媒体直出播放，支持排行榜/歌单/电台、扫码登录与 KRC 逐字歌词)
+    KuGou,
     /// 本地硬盘与 NAS 曲库 (SMB / WebDAV / Subsonic / Navidrome，原生 MediaFoundation + WASAPI 直出)
     Local,
     /// B 站纯音频流播放 (仅拉取 DASH 音频轨，支持音乐区推荐、ASMR/播客、观看历史与多 P 合集)
@@ -213,11 +215,12 @@ pub enum PlaybackBackend {
 }
 
 impl PlaybackBackend {
-    pub const ALL: [PlaybackBackend; 9] = [
+    pub const ALL: [PlaybackBackend; 10] = [
         PlaybackBackend::AppleMusicNative,
         PlaybackBackend::AppleMusicWeb,
         PlaybackBackend::NetEase,
         PlaybackBackend::QQMusic,
+        PlaybackBackend::KuGou,
         PlaybackBackend::Local,
         PlaybackBackend::Bilibili,
         PlaybackBackend::Spotify,
@@ -231,6 +234,7 @@ impl PlaybackBackend {
             Self::AppleMusicWeb => "AM 网页 (不推荐)",
             Self::NetEase => "网易云音乐",
             Self::QQMusic => "QQ 音乐",
+            Self::KuGou => "酷狗音乐",
             Self::Local => "本地与 NAS",
             Self::Bilibili => "B 站音频",
             Self::Spotify => "Spotify",
@@ -245,6 +249,7 @@ impl PlaybackBackend {
             Self::AppleMusicWeb => "Apple Music 网页版 (不推荐)",
             Self::NetEase => "网易云音乐",
             Self::QQMusic => "QQ 音乐",
+            Self::KuGou => "酷狗音乐",
             Self::Local => "本地与 NAS",
             Self::Bilibili => "B 站音频",
             Self::Spotify => "Spotify",
@@ -259,6 +264,7 @@ impl PlaybackBackend {
             Self::AppleMusicWeb => "web-am",
             Self::NetEase => "netease",
             Self::QQMusic => "qqmusic",
+            Self::KuGou => "kugou",
             Self::Local => "local",
             Self::Bilibili => "bilibili",
             Self::Spotify => "spotify",
@@ -273,6 +279,7 @@ impl PlaybackBackend {
             Self::AppleMusicWeb => "不推荐：通过内置 Edge 后台零渲染引擎（MusicKit JS / Widevine）播放，音质上限为 AAC 256kbps 且依赖浏览器进程；建议优先使用 Apple Music 原生无损后端",
             Self::NetEase => "原生流媒体解码直出，主页/发现/电台/搜索全面切换为网易云曲库，支持内置扫码登录与 YRC 逐字歌词",
             Self::QQMusic => "原生流媒体解码直出，主页/发现/电台/搜索全面切换为 QQ 音乐巅峰榜与歌单，支持扫码登录与 Cookie 解锁高音质",
+            Self::KuGou => "原生流媒体解码直出，主页/发现/电台/搜索切换为酷狗音乐榜单与歌单，支持内置扫码登录、Cookie 凭证与 KRC 逐字歌词",
             Self::Local => "播放本机硬盘、SMB 共享 (\\\\nas\\share)、WebDAV 与 Subsonic/Navidrome 曲库，原生 MediaFoundation + WASAPI 直出",
             Self::Bilibili => "仅提取纯音频流播放（不下载视频画面），支持音乐区推荐、ASMR/播客、观看历史同步、多 P 合集与无损 FLAC",
             Self::Spotify => "纯 Rust Pathfinder/spclient 曲库与轻量 Widevine 音频引擎，支持主页推荐、最近播放、歌词同步与完整播放控制",
@@ -286,6 +293,7 @@ impl PlaybackBackend {
             Self::AppleMusicNative | Self::AppleMusicWeb => Color::rgba(250, 45, 72, 1.0),
             Self::NetEase => Color::rgba(236, 65, 65, 1.0),
             Self::QQMusic => Color::rgba(34, 197, 94, 1.0),
+            Self::KuGou => Color::rgba(12, 143, 255, 1.0),
             Self::Local => Color::rgba(20, 184, 166, 1.0),
             Self::Bilibili => Color::rgba(251, 114, 153, 1.0),
             Self::Spotify => Color::rgba(29, 185, 84, 1.0),
@@ -301,7 +309,12 @@ impl PlaybackBackend {
     pub fn uses_native_stream_player(self) -> bool {
         matches!(
             self,
-            Self::NetEase | Self::QQMusic | Self::Local | Self::Bilibili | Self::CustomSource
+            Self::NetEase
+                | Self::QQMusic
+                | Self::KuGou
+                | Self::Local
+                | Self::Bilibili
+                | Self::CustomSource
         )
     }
 
@@ -314,6 +327,7 @@ impl PlaybackBackend {
             Self::AppleMusicNative | Self::AppleMusicWeb => "搜索 Apple Music",
             Self::NetEase => "搜索网易云歌曲、专辑、歌单",
             Self::QQMusic => "搜索 QQ 音乐歌曲、专辑、歌单",
+            Self::KuGou => "搜索酷狗音乐歌曲、专辑、歌单、歌手",
             Self::Local => "搜索本地与 NAS 歌曲、专辑、艺人、目录",
             Self::Bilibili => "搜索 B 站音频，或粘贴 BV 号 / b23.tv / 收藏夹 / UP 主链接",
             Self::Spotify => "搜索 Spotify 歌曲、专辑、艺人，或粘贴 Spotify 链接",
@@ -327,6 +341,7 @@ impl PlaybackBackend {
             Self::AppleMusicNative | Self::AppleMusicWeb => "主页",
             Self::NetEase => "网易云 · 发现主页",
             Self::QQMusic => "QQ 音乐 · 推荐主页",
+            Self::KuGou => "酷狗音乐 · 推荐主页",
             Self::Local => "本地与 NAS 音乐库",
             Self::Bilibili => "B 站音频 · 音乐与电台",
             Self::Spotify => "Spotify · 主页",
@@ -340,6 +355,7 @@ impl PlaybackBackend {
             Self::AppleMusicNative | Self::AppleMusicWeb => "新发现",
             Self::NetEase => "新碟与热歌广场",
             Self::QQMusic => "新碟首发与广场",
+            Self::KuGou => "新碟上架与榜单广场",
             Self::Local => "目录与网络源",
             Self::Bilibili => "新发现",
             Self::Spotify => "Spotify · 发现与新发行",
@@ -353,6 +369,7 @@ impl PlaybackBackend {
             Self::AppleMusicNative | Self::AppleMusicWeb => "广播",
             Self::NetEase => "私人 FM 与电台",
             Self::QQMusic => "QQ 音乐电台",
+            Self::KuGou => "酷狗音乐电台",
             Self::Local => "本地随机漫游",
             Self::Bilibili => "B 站声音电台",
             Self::Spotify => "Spotify · 随心听",
@@ -372,6 +389,7 @@ impl PlaybackBackend {
             Self::Bilibili => 6,
             Self::Spotify => 7,
             Self::CustomSource => 8,
+            Self::KuGou => 9,
         }
     }
 
@@ -385,6 +403,7 @@ impl PlaybackBackend {
             6 => Self::Bilibili,
             7 => Self::Spotify,
             8 => Self::CustomSource,
+            9 => Self::KuGou,
             _ => Self::AppleMusicNative,
         }
     }
@@ -394,7 +413,8 @@ impl PlaybackBackend {
             Self::AppleMusicNative => Self::AppleMusicWeb,
             Self::AppleMusicWeb => Self::NetEase,
             Self::NetEase => Self::QQMusic,
-            Self::QQMusic => Self::Local,
+            Self::QQMusic => Self::KuGou,
+            Self::KuGou => Self::Local,
             Self::Local => Self::Bilibili,
             Self::Bilibili => Self::Spotify,
             Self::Spotify => Self::CustomSource,
@@ -439,6 +459,20 @@ impl PlaybackBackend {
             has_scrobble_report: false,
             has_daily_recs: true,
             has_personal_fm: true,
+            supports_guest_browse: true,
+            supports_playlist_write: true,
+            supports_like_track: true,
+            supports_artist_tabs: true,
+            supports_user_albums: false,
+            supports_user_artists: true,
+            supports_quality_select: true,
+        };
+        const CAPS_KUGOU: BackendCapabilities = BackendCapabilities {
+            has_cloud_history: true,
+            has_top_rank: false,
+            has_scrobble_report: false,
+            has_daily_recs: true,
+            has_personal_fm: false,
             supports_guest_browse: true,
             supports_playlist_write: true,
             supports_like_track: true,
@@ -523,6 +557,7 @@ impl PlaybackBackend {
             Self::AppleMusicWeb => &CAPS_APPLE_MUSIC_WEB,
             Self::NetEase => &CAPS_NETEASE,
             Self::QQMusic => &CAPS_QQ_MUSIC,
+            Self::KuGou => &CAPS_KUGOU,
             Self::Local => &CAPS_LOCAL,
             Self::Bilibili => &CAPS_BILIBILI,
             Self::Spotify => &CAPS_SPOTIFY,
@@ -552,8 +587,9 @@ impl BackendId {
     pub const BILIBILI: Self = Self(6);
     pub const SPOTIFY: Self = Self(7);
     pub const CUSTOM_SOURCE: Self = Self(8);
+    pub const KUGOU: Self = Self(9);
 
-    pub const FIRST_DYNAMIC_ID: u16 = 9;
+    pub const FIRST_DYNAMIC_ID: u16 = 10;
 
     #[inline]
     pub const fn from_builtin(b: PlaybackBackend) -> Self {
@@ -572,6 +608,7 @@ impl BackendId {
             6 => Some(PlaybackBackend::Bilibili),
             7 => Some(PlaybackBackend::Spotify),
             8 => Some(PlaybackBackend::CustomSource),
+            9 => Some(PlaybackBackend::KuGou),
             _ => None,
         }
     }
@@ -758,6 +795,55 @@ impl QQQuality {
                 ("O600", "ogg", "标准 192k OGG", 192),
                 ("RS02", "mp3", "试听 128k MP3", 128),
             ],
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum KuGouQuality {
+    Mp3_128,
+    #[default]
+    Mp3_320,
+    Flac,
+    HiRes,
+}
+
+impl KuGouQuality {
+    pub const ALL: [KuGouQuality; 4] = [
+        KuGouQuality::Mp3_128,
+        KuGouQuality::Mp3_320,
+        KuGouQuality::Flac,
+        KuGouQuality::HiRes,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Mp3_128 => "标准 128k",
+            Self::Mp3_320 => "HQ 320k",
+            Self::Flac => "SQ 无损 FLAC",
+            Self::HiRes => "Hi-Res 无损",
+        }
+    }
+
+    /// Ordered downgrade ladder `(api_quality_code, label, nominal_kbps)` for plaintext `/v5/url` streams.
+    pub fn fallback_chain(self) -> &'static [(&'static str, &'static str, u32)] {
+        match self {
+            Self::HiRes => &[
+                ("high", "Hi-Res 无损", 1920),
+                ("flac", "SQ 无损 FLAC", 960),
+                ("320", "HQ 320k MP3", 320),
+                ("128", "标准 128k MP3", 128),
+            ],
+            Self::Flac => &[
+                ("flac", "SQ 无损 FLAC", 960),
+                ("320", "HQ 320k MP3", 320),
+                ("128", "标准 128k MP3", 128),
+            ],
+            Self::Mp3_320 => &[
+                ("320", "HQ 320k MP3", 320),
+                ("128", "标准 128k MP3", 128),
+            ],
+            Self::Mp3_128 => &[("128", "标准 128k MP3", 128)],
         }
     }
 }
@@ -986,7 +1072,14 @@ impl PlatformCard {
         let badge = (!it.badge.is_empty()).then_some(it.badge);
         let track_input = matches!(
             kind.as_str(),
-            "songs" | "ne-song" | "qq-song" | "local-song" | "bili-song" | "sp-song" | "sp-track"
+            "songs"
+                | "ne-song"
+                | "qq-song"
+                | "kg-song"
+                | "local-song"
+                | "bili-song"
+                | "sp-song"
+                | "sp-track"
         )
         .then(|| AgentTrackInput {
             id: it.id.clone(),
@@ -2551,7 +2644,7 @@ mod tests {
 
     #[test]
     fn playback_backend_cycle_and_native_stream_flags() {
-        assert_eq!(PlaybackBackend::ALL.len(), 9);
+        assert_eq!(PlaybackBackend::ALL.len(), 10);
         let mut cur = PlaybackBackend::AppleMusicNative;
         for expected in PlaybackBackend::ALL {
             assert_eq!(cur, expected);
@@ -2569,6 +2662,7 @@ mod tests {
 
         assert!(PlaybackBackend::NetEase.uses_native_stream_player());
         assert!(PlaybackBackend::QQMusic.uses_native_stream_player());
+        assert!(PlaybackBackend::KuGou.uses_native_stream_player());
         assert!(PlaybackBackend::Local.uses_native_stream_player());
         assert!(PlaybackBackend::Bilibili.uses_native_stream_player());
         assert!(PlaybackBackend::CustomSource.uses_native_stream_player());
@@ -3133,9 +3227,10 @@ mod tests {
         assert_eq!(BackendId::BILIBILI.raw(), 6);
         assert_eq!(BackendId::SPOTIFY.raw(), 7);
         assert_eq!(BackendId::CUSTOM_SOURCE.raw(), 8);
-        assert_eq!(BackendId::FIRST_DYNAMIC_ID, 9);
+        assert_eq!(BackendId::KUGOU.raw(), 9);
+        assert_eq!(BackendId::FIRST_DYNAMIC_ID, 10);
 
-        let mut seen = [false; 9];
+        let mut seen = [false; 10];
         for b in PlaybackBackend::ALL {
             let id = BackendId::from_builtin(b);
             let from_id: BackendId = b.into();
@@ -3151,7 +3246,7 @@ mod tests {
             let back: BackendId = serde_json::from_str(&json).expect("deserialize BackendId");
             assert_eq!(back, id);
         }
-        assert!(seen.iter().all(|&v| v), "all 0..=8 builtin slots must be covered");
+        assert!(seen.iter().all(|&v| v), "all 0..=9 builtin slots must be covered");
 
         for raw in [BackendId::FIRST_DYNAMIC_ID, 42, 300, u16::MAX] {
             let dyn_id = BackendId(raw);
@@ -3179,7 +3274,7 @@ mod tests {
             supports_user_artists: true,
             supports_quality_select: false,
         };
-        let expected: [(PlaybackBackend, BackendCapabilities); 9] = [
+        let expected: [(PlaybackBackend, BackendCapabilities); 10] = [
             (PlaybackBackend::AppleMusicNative, expected_am),
             (PlaybackBackend::AppleMusicWeb, expected_am),
             (
@@ -3207,6 +3302,23 @@ mod tests {
                     has_scrobble_report: false,
                     has_daily_recs: true,
                     has_personal_fm: true,
+                    supports_guest_browse: true,
+                    supports_playlist_write: true,
+                    supports_like_track: true,
+                    supports_artist_tabs: true,
+                    supports_user_albums: false,
+                    supports_user_artists: true,
+                    supports_quality_select: true,
+                },
+            ),
+            (
+                PlaybackBackend::KuGou,
+                BackendCapabilities {
+                    has_cloud_history: true,
+                    has_top_rank: false,
+                    has_scrobble_report: false,
+                    has_daily_recs: true,
+                    has_personal_fm: false,
                     supports_guest_browse: true,
                     supports_playlist_write: true,
                     supports_like_track: true,

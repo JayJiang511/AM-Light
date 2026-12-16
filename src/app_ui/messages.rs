@@ -1340,6 +1340,96 @@ impl AppUi {
                         }
                     }
                 }
+                AsyncMsg::KuGouAccountVerified { cookie, info } => {
+                    if self.settings.kugou_cookie.trim().is_empty()
+                        || self.settings.kugou_cookie != cookie
+                    {
+                        continue;
+                    }
+                    if !info.dfid.is_empty() && info.dfid != "-" {
+                        self.settings.kugou_dfid = info.dfid.clone();
+                    }
+                    if !info.mid.is_empty() {
+                        self.settings.kugou_mid = info.mid.clone();
+                    }
+                    if info.logged_in {
+                        let uid_changed = self.settings.kugou_uid != info.uid;
+                        let settings_changed = uid_changed
+                            || self.settings.kugou_nickname != info.nickname
+                            || !info.dfid.is_empty();
+                        self.settings.kugou_uid = info.uid;
+                        self.settings.kugou_nickname = info.nickname.clone();
+                        sync_backend_runtime_globals(&self.settings);
+                        if settings_changed {
+                            self.save_settings();
+                        }
+                        if uid_changed {
+                            self.detail_history_cache
+                                .retain(|(k, _, _)| !k.starts_with("KuGou:"));
+                        }
+                        if self.settings.playback_backend == PlaybackBackend::KuGou {
+                            let missing_sidebar = self.sidebar_playlists.is_empty();
+                            let missing_home =
+                                self.home_shelves.is_empty() && self.home_sections.is_empty();
+                            if uid_changed || missing_sidebar {
+                                self.fetch_sidebar_playlists();
+                            }
+                            if uid_changed || missing_home {
+                                self.fetch_home_charts();
+                            }
+                        }
+                    }
+                    self.kugou_account = info;
+                }
+                AsyncMsg::KuGouQrStarted(qr) => {
+                    self.kugou_qr = Some(qr);
+                }
+                AsyncMsg::KuGouQrPolled { unikey, res } => {
+                    if let Some(ref mut qr) = self.kugou_qr {
+                        if qr.unikey == unikey {
+                            qr.status_code = res.code;
+                            qr.status_text = res.message.clone();
+                        }
+                    }
+                    if res.code == 4 {
+                        self.kugou_qr = None;
+                        if let Some(ck) = res.cookie.filter(|s| !s.trim().is_empty()) {
+                            self.settings.kugou_cookie = ck.clone();
+                            if res.uid > 0 {
+                                self.settings.kugou_uid = res.uid;
+                            }
+                            if !res.nickname.is_empty() {
+                                self.settings.kugou_nickname = res.nickname.clone();
+                            }
+                            if !res.dfid.is_empty() {
+                                self.settings.kugou_dfid = res.dfid.clone();
+                            }
+                            if !res.mid.is_empty() {
+                                self.settings.kugou_mid = res.mid.clone();
+                            }
+                            self.bump_sidebar_epoch();
+                            sync_backend_runtime_globals(&self.settings);
+                            self.kugou_account.logged_in = true;
+                            self.kugou_account.uid = res.uid;
+                            if !res.nickname.is_empty() {
+                                self.kugou_account.nickname = res.nickname;
+                            }
+                            self.kugou_account.message =
+                                "酷狗扫码登录成功，正在同步账号与个人歌单...".to_string();
+                            self.save_settings();
+                            self.verify_kugou_account_async(ck, true);
+                            self.set_banner(
+                                "酷狗扫码登录成功，已自动保存登录状态并同步个人歌单".to_string(),
+                                false,
+                            );
+                        } else {
+                            self.set_banner(
+                                "扫码已确认但未收到有效酷狗凭证，请重试或粘贴 Cookie".to_string(),
+                                true,
+                            );
+                        }
+                    }
+                }
                 AsyncMsg::BiliDirectDetailOpened {
                     seq,
                     backend,
@@ -3401,6 +3491,7 @@ impl AppUi {
         if let Some(tr) = track {
             let aid = if tr.id.starts_with("ne:")
                 || tr.id.starts_with("qq:")
+                || tr.id.starts_with("kg:")
                 || tr.id.starts_with(am_import::AM_PENDING_ID_PREFIX)
                 || tr.id.starts_with("local:")
                 || tr.id.starts_with("webdav:")
@@ -3473,6 +3564,7 @@ impl AppUi {
                 PlaybackBackend::AppleMusicWeb => st.backend_mode == "web-am",
                 PlaybackBackend::NetEase => st.backend_mode == "netease",
                 PlaybackBackend::QQMusic => st.backend_mode == "qqmusic",
+                PlaybackBackend::KuGou => st.backend_mode == "kugou",
                 PlaybackBackend::Local => matches!(st.backend_mode.as_str(), "local" | "am-pending"),
                 PlaybackBackend::Bilibili => st.backend_mode == "bilibili",
                 PlaybackBackend::Spotify => st.backend_mode == "spotify",

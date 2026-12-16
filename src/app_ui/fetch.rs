@@ -815,6 +815,7 @@ impl AppUi {
             PlaybackBackend::Bilibili => (6u8, native_player::state_seq()),
             PlaybackBackend::Spotify => (7u8, spotify_player::state_seq()),
             PlaybackBackend::CustomSource => (8u8, native_player::state_seq()),
+            PlaybackBackend::KuGou => (9u8, native_player::state_seq()),
         };
         (
             be_tag,
@@ -840,6 +841,7 @@ impl AppUi {
             match playing_be {
                 PlaybackBackend::NetEase
                 | PlaybackBackend::QQMusic
+                | PlaybackBackend::KuGou
                 | PlaybackBackend::Local
                 | PlaybackBackend::Bilibili
                 | PlaybackBackend::CustomSource => native_player::get_queue_tracks(),
@@ -1021,6 +1023,7 @@ impl AppUi {
         self.qq_qr_art_key = None;
         self.qq_qr_poll_in_flight = false;
         self.bili_qr = None;
+        self.kugou_qr = None;
         self.nas_editor.focused_field = None;
         self.context_menu = None;
         if let Some(ap) = self.artist_picker_modal.take() {
@@ -1192,6 +1195,11 @@ impl AppUi {
                     self.verify_qq_account_async(self.settings.qq_cookie.clone(), false);
                 }
             }
+            PlaybackBackend::KuGou => {
+                if kugou_api::parse_kugou_cookie(&self.settings.kugou_cookie).has_auth() {
+                    self.verify_kugou_account_async(self.settings.kugou_cookie.clone(), false);
+                }
+            }
             PlaybackBackend::Bilibili => {
                 if !self.settings.bili_cookie.is_empty() {
                     self.verify_bili_account_async(self.settings.bili_cookie.clone(), false);
@@ -1304,6 +1312,59 @@ impl AppUi {
         true
     }
 
+    pub fn verify_kugou_account_async(&self, cookie: String, show_error_banner: bool) {
+        let tx = self.tx.clone();
+        let hwnd = self.wake_hwnd;
+        self.rt.spawn(async move {
+            match kugou_api::verify_account(&cookie).await {
+                Ok(info) => {
+                    let _ = tx.send(AsyncMsg::KuGouAccountVerified { cookie, info });
+                    Self::post_ui_wake(hwnd);
+                }
+                Err(e) => {
+                    let _ = tx.send(AsyncMsg::KuGouAccountVerified {
+                        cookie,
+                        info: kugou_api::KuGouAccountInfo {
+                            logged_in: false,
+                            message: e.clone(),
+                            ..Default::default()
+                        },
+                    });
+                    if show_error_banner {
+                        let _ = tx.send(AsyncMsg::BannerError(format!("验证酷狗账号失败: {e}")));
+                    }
+                    Self::post_ui_wake(hwnd);
+                }
+            }
+        });
+    }
+
+    pub fn apply_pasted_kugou_cookie(&mut self, raw: &str) -> bool {
+        let norm = kugou_api::normalize_kugou_cookie(raw);
+        if norm.is_empty() {
+            return false;
+        }
+        let auth = kugou_api::parse_kugou_cookie(&norm);
+        self.settings.kugou_cookie = norm.clone();
+        if auth.userid > 0 {
+            self.settings.kugou_uid = auth.userid;
+        }
+        if !auth.dfid.is_empty() {
+            self.settings.kugou_dfid = auth.dfid;
+        }
+        if !auth.mid.is_empty() {
+            self.settings.kugou_mid = auth.mid;
+        }
+        self.bump_sidebar_epoch();
+        sync_backend_runtime_globals(&self.settings);
+        self.kugou_qr = None;
+        self.kugou_account.message = "已保存酷狗 Cookie，正在验证账号并同步歌单...".to_string();
+        self.save_settings();
+        self.verify_kugou_account_async(norm, true);
+        self.set_banner("已保存酷狗 Cookie，正在验证账号并同步歌单...".to_string(), false);
+        true
+    }
+
     pub fn verify_bili_account_async(&self, cookie: String, show_error_banner: bool) {
         let tx = self.tx.clone();
         let hwnd = self.wake_hwnd;
@@ -1342,6 +1403,7 @@ impl AppUi {
         self.bump_sidebar_epoch();
         sync_backend_runtime_globals(&self.settings);
         self.bili_qr = None;
+        self.kugou_qr = None;
         self.bili_account.message = "已保存 B 站 Cookie，正在验证账号并同步收藏夹...".to_string();
         self.save_settings();
         self.verify_bili_account_async(trimmed.to_string(), true);
@@ -2006,17 +2068,17 @@ impl AppUi {
         let hwnd = self.wake_hwnd;
 
         match backend {
-            PlaybackBackend::NetEase | PlaybackBackend::QQMusic => {
+            PlaybackBackend::NetEase | PlaybackBackend::QQMusic | PlaybackBackend::KuGou => {
                 let ctx = backends::BackendFetchContext {
-                    cookie_or_token: if backend == PlaybackBackend::NetEase {
-                        non_empty_opt(&self.settings.netease_cookie)
-                    } else {
-                        non_empty_opt(&self.settings.qq_cookie)
+                    cookie_or_token: match backend {
+                        PlaybackBackend::NetEase => non_empty_opt(&self.settings.netease_cookie),
+                        PlaybackBackend::QQMusic => non_empty_opt(&self.settings.qq_cookie),
+                        _ => non_empty_opt(&self.settings.kugou_cookie),
                     },
-                    uid: if backend == PlaybackBackend::NetEase {
-                        self.settings.netease_uid
-                    } else {
-                        0
+                    uid: match backend {
+                        PlaybackBackend::NetEase => self.settings.netease_uid,
+                        PlaybackBackend::KuGou => self.settings.kugou_uid,
+                        _ => 0,
                     },
                     ..backends::BackendFetchContext::default()
                 };
@@ -2284,6 +2346,39 @@ impl AppUi {
                         let _ = tx.send(AsyncMsg::BackendRadioLoaded {
                             backend,
                             shelves,
+                            cards: mapped,
+                        });
+                        Self::post_ui_wake(hwnd);
+                    }
+                });
+                return;
+            }
+            PlaybackBackend::KuGou => {
+                let ck = non_empty_opt(&self.settings.kugou_cookie);
+                self.rt.spawn(async move {
+                    if let Ok(cards) = kugou_api::fetch_radio_stations(ck.as_deref()).await {
+                        let mapped: Vec<MediaCardItem> = cards
+                            .iter()
+                            .map(|c| MediaCardItem {
+                                id: c.id.clone(),
+                                kind: c.kind.clone(),
+                                title: c.title.clone(),
+                                subtitle: c.subtitle.clone(),
+                                description: c.description.clone(),
+                                artwork_url: c.artwork_url.clone(),
+                                badge: c.badge.clone(),
+                                track_input: None,
+                            })
+                            .collect();
+                        let shelf = EditorialShelf {
+                            title: "酷狗推荐电台".to_string(),
+                            subtitle: "点击立即播放对应电台".to_string(),
+                            kind: EditorialShelfKind::RadioStationRow,
+                            items: cards.iter().map(|c| c.to_editorial_item()).collect(),
+                        };
+                        let _ = tx.send(AsyncMsg::BackendRadioLoaded {
+                            backend,
+                            shelves: vec![shelf],
                             cards: mapped,
                         });
                         Self::post_ui_wake(hwnd);
@@ -2757,6 +2852,7 @@ impl AppUi {
         match backend {
             PlaybackBackend::NetEase
             | PlaybackBackend::QQMusic
+            | PlaybackBackend::KuGou
             | PlaybackBackend::Local
             | PlaybackBackend::Spotify
             | PlaybackBackend::CustomSource => {
@@ -2767,6 +2863,11 @@ impl AppUi {
                     },
                     PlaybackBackend::QQMusic => backends::BackendFetchContext {
                         cookie_or_token: non_empty_opt(&self.settings.qq_cookie),
+                        ..backends::BackendFetchContext::default()
+                    },
+                    PlaybackBackend::KuGou => backends::BackendFetchContext {
+                        cookie_or_token: non_empty_opt(&self.settings.kugou_cookie),
+                        uid: self.settings.kugou_uid,
                         ..backends::BackendFetchContext::default()
                     },
                     PlaybackBackend::Local => backends::BackendFetchContext {
@@ -3052,6 +3153,37 @@ impl AppUi {
                         &tx,
                         hwnd,
                         PlaybackBackend::QQMusic,
+                        epoch,
+                        manual,
+                        res,
+                    );
+                });
+                return;
+            }
+            PlaybackBackend::KuGou => {
+                let ck = self.settings.kugou_cookie.clone();
+                if !kugou_api::parse_kugou_cookie(&ck).has_auth() {
+                    return;
+                }
+                self.rt.spawn(async move {
+                    let res = kugou_api::fetch_user_playlists(&ck).await.map(|pls| {
+                        pls.into_iter()
+                            .map(|p| MediaCardItem {
+                                id: p.id,
+                                kind: "kg-playlist".to_string(),
+                                title: p.name,
+                                subtitle: format!("{} 首", p.count),
+                                description: String::new(),
+                                artwork_url: p.artwork_url,
+                                badge: None,
+                                track_input: None,
+                            })
+                            .collect()
+                    });
+                    Self::send_sidebar_playlist_result(
+                        &tx,
+                        hwnd,
+                        PlaybackBackend::KuGou,
                         epoch,
                         manual,
                         res,
