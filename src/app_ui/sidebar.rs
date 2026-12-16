@@ -651,6 +651,9 @@ impl AppUi {
             action: UiAction::SwallowClick,
         });
 
+        let layout = std::sync::Arc::clone(self.ui_layout.active(
+            self.plugins_ui.effective_safe_mode().bypass_third_party_plugins,
+        ));
         let x0 = sb.x;
         let (tb_inset, top_y, btn_h) = self.concentric_top_bar_metrics();
         let pad_x = tb_inset;
@@ -659,64 +662,75 @@ impl AppUi {
 
         // Top Header Row: Left `编辑` pill + Right Sidebar Collapse Circle (`sb.x`-relative for smooth slide,
         // concentrically inset & 100% horizontally level with the main-panel top bar!)
-        let edit_pill = RectF::new(x0 + tb_inset, top_y, 58.0, btn_h);
-        let edit_hov = self.sidebar_header_pill_hovered(edit_pill);
-        r.draw_liquid_glass_button(
-            edit_pill,
-            btn_r,
-            if self.sidebar_edit_mode {
-                GlassBtnVariant::Tinted(Theme::accent())
-            } else {
-                GlassBtnVariant::Regular
-            },
-            edit_hov,
-            self.mouse_down,
-            self.mouse_pos,
-            self.glass_off(),
-        );
-        r.draw_text(
-            if self.sidebar_edit_mode { "完成" } else { "编辑" },
-            edit_pill,
-            13.0,
-            600,
-            if self.sidebar_edit_mode {
-                Color::rgb(255, 255, 255)
-            } else {
-                Theme::text_primary()
-            },
-            TextAlign::Center,
-            true,
-            false,
-        );
-        self.hit_regions.push(HitRegion {
-            rect: edit_pill,
-            action: UiAction::ToggleSidebarEdit,
-        });
+        if !layout.sidebar.hide_edit {
+            let edit_pill = RectF::new(x0 + tb_inset, top_y, 58.0, btn_h);
+            let edit_hov = self.sidebar_header_pill_hovered(edit_pill);
+            r.draw_liquid_glass_button(
+                edit_pill,
+                btn_r,
+                if self.sidebar_edit_mode {
+                    GlassBtnVariant::Tinted(Theme::accent())
+                } else {
+                    GlassBtnVariant::Regular
+                },
+                edit_hov,
+                self.mouse_down,
+                self.mouse_pos,
+                self.glass_off(),
+            );
+            r.draw_text(
+                if self.sidebar_edit_mode { "完成" } else { "编辑" },
+                edit_pill,
+                13.0,
+                600,
+                if self.sidebar_edit_mode {
+                    Color::rgb(255, 255, 255)
+                } else {
+                    Theme::text_primary()
+                },
+                TextAlign::Center,
+                true,
+                false,
+            );
+            self.hit_regions.push(HitRegion {
+                rect: edit_pill,
+                action: UiAction::ToggleSidebarEdit,
+            });
+        }
 
-        let collapse_btn = RectF::new(sb.right() - tb_inset - btn_h, top_y, btn_h, btn_h);
-        let col_hov = self.sidebar_header_pill_hovered(collapse_btn);
-        r.draw_liquid_glass_button(
-            collapse_btn,
-            btn_r,
-            GlassBtnVariant::Regular,
-            col_hov,
-            self.mouse_down,
-            self.mouse_pos,
-            self.glass_off(),
-        );
-        r.draw_icon(
-            SfIcon::SidebarLeft,
-            collapse_btn.inset(8.0, 8.0),
-            Theme::text_primary(),
-        );
-        self.hit_regions.push(HitRegion {
-            rect: collapse_btn,
-            action: UiAction::ToggleSidebar,
-        });
+        if !layout.sidebar.hide_collapse {
+            let collapse_btn = RectF::new(sb.right() - tb_inset - btn_h, top_y, btn_h, btn_h);
+            let col_hov = self.sidebar_header_pill_hovered(collapse_btn);
+            r.draw_liquid_glass_button(
+                collapse_btn,
+                btn_r,
+                GlassBtnVariant::Regular,
+                col_hov,
+                self.mouse_down,
+                self.mouse_pos,
+                self.glass_off(),
+            );
+            r.draw_icon(
+                SfIcon::SidebarLeft,
+                collapse_btn.inset(8.0, 8.0),
+                Theme::text_primary(),
+            );
+            self.hit_regions.push(HitRegion {
+                rect: collapse_btn,
+                action: UiAction::ToggleSidebar,
+            });
+        }
 
-        let mut y = top_y + btn_h + 12.0;
+        let mut y = if !layout.sidebar.hide_edit || !layout.sidebar.hide_collapse {
+            top_y + btn_h + 12.0
+        } else {
+            top_y
+        };
 
         // Search Bar Capsule (rounded pill, red magnifying glass + native centered caret & selection)
+        if layout.sidebar.hide_search {
+            self.search_box_rect = RectF::default();
+        } else {
         let sbox = RectF::new(x0 + pad_x, y, sb.w - pad_x * 2.0, 36.0);
         self.search_box_rect = sbox;
         r.fill_rounded_rect(sbox, 18.0, Theme::sidebar_pill());
@@ -832,9 +846,11 @@ impl AppUi {
         }
 
         y += 46.0;
+        }
 
-        // Scrollable Sidebar Navigation Items (reserve 56px at bottom for user/settings bar)
-        let nav_clip = RectF::new(x0, y, sb.w - 1.0, (sb.h - y - 58.0).max(80.0));
+        // Scrollable Sidebar Navigation Items (reserve 58px at bottom for user/settings bar)
+        let footer_reserve = if layout.sidebar.hide_footer { 12.0 } else { 58.0 };
+        let nav_clip = RectF::new(x0, y, sb.w - 1.0, (sb.h - y - footer_reserve).max(80.0));
         self.sidebar_nav_rect = nav_clip;
         r.push_clip(nav_clip);
 
@@ -857,40 +873,73 @@ impl AppUi {
         }
 
         let mut found_sel_rel_y: Option<f32> = None;
+        let is_bili = self.settings.playback_backend == PlaybackBackend::Bilibili;
+        let mut drew_any_section = false;
 
-        // Primary Items (`主页`, `新发现`, `广播/电台`, `可视化`) — dynamically refined per active backend!
-        let radio_lbl = backends::backend_for(self.settings.playback_backend).sidebar_radio_label();
-        let primary_items = [
-            ("home", "主页", SfIcon::House, PageRoute::Home),
-            ("browse", "新发现", SfIcon::Grid, PageRoute::Browse),
-            ("radio", radio_lbl, SfIcon::Radio, PageRoute::Radio),
-            ("viz", "可视化", SfIcon::Visualizer, PageRoute::Visualizer),
-        ];
-        for (key, label, icon, target_route) in primary_items {
-            let hidden = self.settings.hidden_sidebar_keys.iter().any(|k| k == key);
-            if hidden && edit_t <= 0.005 {
-                continue;
-            }
-            if !hidden && !self.sidebar_edit_mode && self.route == target_route {
-                found_sel_rel_y = Some(y - nav_origin_y + self.sidebar_scroll_y);
-            }
-            y = self.draw_sidebar_row(
-                r,
-                x0,
-                sb.w,
-                y,
-                nav_clip,
-                key,
-                label,
-                icon,
-                target_route,
-                hidden,
-                1.0,
-                edit_t,
-            );
-        }
-
-        y += 12.0;
+        for &sec_id in &layout.sidebar.sections {
+            match sec_id {
+                "primary" => {
+                    if drew_any_section {
+                        y += 12.0;
+                    }
+                    drew_any_section = true;
+                    let radio_lbl =
+                        backends::backend_for(self.settings.playback_backend).sidebar_radio_label();
+                    let primary_items = [
+                        ("home", "主页", SfIcon::House, PageRoute::Home),
+                        ("browse", "新发现", SfIcon::Grid, PageRoute::Browse),
+                        ("radio", radio_lbl, SfIcon::Radio, PageRoute::Radio),
+                        ("viz", "可视化", SfIcon::Visualizer, PageRoute::Visualizer),
+                    ];
+                    for slot in &layout.sidebar.primary {
+                        match slot {
+                            crate::plugins::ui_layout::ResolvedSlot::Builtin(key) => {
+                                let Some(&(_, label, icon, ref target_route)) =
+                                    primary_items.iter().find(|(k, _, _, _)| k == key)
+                                else {
+                                    continue;
+                                };
+                                let hidden =
+                                    self.settings.hidden_sidebar_keys.iter().any(|k| k == key);
+                                if hidden && edit_t <= 0.005 {
+                                    continue;
+                                }
+                                if !hidden
+                                    && !self.sidebar_edit_mode
+                                    && self.route == *target_route
+                                {
+                                    found_sel_rel_y = Some(y - nav_origin_y + self.sidebar_scroll_y);
+                                }
+                                y = self.draw_sidebar_row(
+                                    r,
+                                    x0,
+                                    sb.w,
+                                    y,
+                                    nav_clip,
+                                    key,
+                                    label,
+                                    icon,
+                                    target_route.clone(),
+                                    hidden,
+                                    1.0,
+                                    edit_t,
+                                );
+                            }
+                            crate::plugins::ui_layout::ResolvedSlot::Plugin(btn) => {
+                                if self.is_layout_plugin_button_active(&btn.plugin_id) {
+                                    y = self.draw_sidebar_plugin_row(
+                                        r, x0, sb.w, y, nav_clip, btn, 1.0,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                "library" => {
+                    if drew_any_section {
+                        y += 12.0;
+                    }
+                    drew_any_section = true;
 
         // Collapsible Section: `资料库` (smooth accordion height + continuous chevron rotation!)
         let lib_t = self.sec_library_spring.value.clamp(0.0, 1.0);
@@ -934,13 +983,30 @@ impl AppUi {
 
         if lib_t > 0.004 {
             let lib_items = self.sidebar_library_items_for();
+            let lib_slots = if is_bili {
+                &layout.sidebar.library_bilibili
+            } else {
+                &layout.sidebar.library_standard
+            };
             let mut full_lib_h = 0.0f32;
-            for (key, _, _, _) in &lib_items {
-                let hidden = self.settings.hidden_sidebar_keys.iter().any(|k| k == key);
-                if !hidden {
-                    full_lib_h += 37.0;
-                } else if edit_t > 0.005 {
-                    full_lib_h += 37.0 * edit_t;
+            for slot in lib_slots {
+                match slot {
+                    crate::plugins::ui_layout::ResolvedSlot::Builtin(key) => {
+                        if !lib_items.iter().any(|(k, _, _, _)| k == key) {
+                            continue;
+                        }
+                        let hidden = self.settings.hidden_sidebar_keys.iter().any(|k| k == key);
+                        if !hidden {
+                            full_lib_h += 37.0;
+                        } else if edit_t > 0.005 {
+                            full_lib_h += 37.0 * edit_t;
+                        }
+                    }
+                    crate::plugins::ui_layout::ResolvedSlot::Plugin(btn) => {
+                        if self.is_layout_plugin_button_active(&btn.plugin_id) {
+                            full_lib_h += 37.0;
+                        }
+                    }
                 }
             }
             let vis_lib_h = full_lib_h * lib_t;
@@ -955,32 +1021,50 @@ impl AppUi {
             let row_alpha = lib_t.powf(0.65);
 
             if !pushed_sec || sec_clip.h > 0.5 {
-                for (key, label, icon, target_route) in lib_items {
-                    let hidden = self.settings.hidden_sidebar_keys.iter().any(|k| k == key);
-                    if hidden && edit_t <= 0.005 {
-                        continue;
+                for slot in lib_slots {
+                    match slot {
+                        crate::plugins::ui_layout::ResolvedSlot::Builtin(key) => {
+                            let Some(&(_, label, icon, ref target_route)) =
+                                lib_items.iter().find(|(k, _, _, _)| k == key)
+                            else {
+                                continue;
+                            };
+                            let hidden =
+                                self.settings.hidden_sidebar_keys.iter().any(|k| k == key);
+                            if hidden && edit_t <= 0.005 {
+                                continue;
+                            }
+                            if !hidden
+                                && !self.sidebar_edit_mode
+                                && lib_t > 0.45
+                                && self.route == *target_route
+                            {
+                                found_sel_rel_y =
+                                    Some(inner_y - nav_origin_y + self.sidebar_scroll_y);
+                            }
+                            inner_y = self.draw_sidebar_row(
+                                r,
+                                x0,
+                                sb.w,
+                                inner_y,
+                                active_clip,
+                                key,
+                                label,
+                                icon,
+                                target_route.clone(),
+                                hidden,
+                                row_alpha,
+                                edit_t,
+                            );
+                        }
+                        crate::plugins::ui_layout::ResolvedSlot::Plugin(btn) => {
+                            if self.is_layout_plugin_button_active(&btn.plugin_id) {
+                                inner_y = self.draw_sidebar_plugin_row(
+                                    r, x0, sb.w, inner_y, active_clip, btn, row_alpha,
+                                );
+                            }
+                        }
                     }
-                    if !hidden
-                        && !self.sidebar_edit_mode
-                        && lib_t > 0.45
-                        && self.route == target_route
-                    {
-                        found_sel_rel_y = Some(inner_y - nav_origin_y + self.sidebar_scroll_y);
-                    }
-                    inner_y = self.draw_sidebar_row(
-                        r,
-                        x0,
-                        sb.w,
-                        inner_y,
-                        active_clip,
-                        key,
-                        label,
-                        icon,
-                        target_route,
-                        hidden,
-                        row_alpha,
-                        edit_t,
-                    );
                 }
             }
             if pushed_sec && sec_clip.h > 0.5 {
@@ -988,11 +1072,14 @@ impl AppUi {
             }
             y += vis_lib_h;
         }
-
-        y += 12.0;
+                }
+                "playlists" => {
+                    if drew_any_section {
+                        y += 12.0;
+                    }
+                    drew_any_section = true;
 
         // Collapsible Section: `播放列表` (`收藏夹` on Bilibili)
-        let is_bili = self.settings.playback_backend == PlaybackBackend::Bilibili;
         let pl_t = self.sec_playlists_spring.value.clamp(0.0, 1.0);
         let pl_hdr = RectF::new(x0 + pad_x, y, sb.w - pad_x * 2.0, 28.0);
         if pl_hdr.bottom() >= nav_clip.y && pl_hdr.y <= nav_clip.bottom() {
@@ -1073,7 +1160,8 @@ impl AppUi {
                 .settings
                 .hidden_sidebar_keys
                 .iter()
-                .any(|k| k == "pl_all");
+                .any(|k| k == "pl_all")
+                || layout.sidebar.is_hidden("pl_all");
             // Zero-copy: borrow `sidebar_playlists` out for the row loop (restored right after)
             // instead of deep-cloning every playlist card each frame.
             let pls_own = std::mem::take(&mut self.sidebar_playlists);
@@ -1153,10 +1241,14 @@ impl AppUi {
             }
             y += vis_pl_h;
         }
-
+                }
+                "bili_seasons" => {
         // Bilibili-only separate collapsible section: `订阅的合集` (multi-episode `>= 2` only)
         if is_bili {
-            y += 12.0;
+            if drew_any_section {
+                y += 12.0;
+            }
+            drew_any_section = true;
             let bs_t = self.sec_bili_seasons_spring.value.clamp(0.0, 1.0);
             let bs_hdr = RectF::new(x0 + pad_x, y, sb.w - pad_x * 2.0, 28.0);
             if bs_hdr.bottom() >= nav_clip.y && bs_hdr.y <= nav_clip.bottom() {
@@ -1261,6 +1353,10 @@ impl AppUi {
                 y += vis_bs_h;
             }
         }
+                }
+                _ => {}
+            }
+        }
 
         // Update sliding selection pill spring target!
         if let Some(rel_y) = found_sel_rel_y {
@@ -1296,6 +1392,9 @@ impl AppUi {
         r.pop_clip();
 
         // Bottom Account / Settings Footer (`sb.x`-relative) with concentric bottom-left corner radius
+        if layout.sidebar.hide_footer {
+            return;
+        }
         let foot = RectF::new(
             x0 + SIDEBAR_FOOTER_MARGIN,
             sb.bottom() - SIDEBAR_FOOTER_H - SIDEBAR_FOOTER_MARGIN,
@@ -3294,221 +3393,531 @@ impl AppUi {
             r.stroke_rounded_rect(bar, bar_rad, outer_rim, 1.0);
         }
 
-        // Left circular album cover concentrically nested inside the left pill curve (`pad = 7 DIP`).
+        let layout = std::sync::Arc::clone(self.ui_layout.active(
+            self.plugins_ui.effective_safe_mode().bypass_third_party_plugins,
+        ));
         let art_sz = MINIMAL_PILL_ART_SIZE;
         let art_rad = art_sz * 0.5;
         let concentric_pad = (bar.h - art_sz) * 0.5;
-        let art_rect = RectF::new(bar.x + concentric_pad, bar.y + concentric_pad, art_sz, art_sz);
-        if let Some(ref u) = self.smtc.artwork_url.clone() {
-            self.request_artwork_sized(r, u, false, 160);
-        }
-        let drew_cov = self
-            .smtc
-            .artwork_url
-            .as_deref()
-            .map(|u| r.draw_rounded_artwork(u, false, art_rect, art_rad, 1.0))
-            .unwrap_or(false);
-        if !drew_cov {
-            let ph_bg = if style == UiSurfaceStyle::Solid {
-                Theme::control_fill()
-            } else if is_light {
-                Color::rgba(15, 23, 42, 0.07)
-            } else {
-                Color::rgba(255, 255, 255, 0.11)
+        let inner_left = bar.x + concentric_pad;
+        let inner_w = (bar.w - concentric_pad * 2.0).max(40.0);
+        let slot_gap = 8.5f32;
+        let plugin_sz = 26.0f32;
+
+        // Gather active slot indices on the stack (max 3 built-ins + 2 plugin buttons, zero alloc).
+        let order = &layout.mini_capsule.order;
+        let mut active_idx = [0usize; 6];
+        let mut active_len = 0usize;
+        for (i, slot) in order.iter().enumerate() {
+            if active_len >= active_idx.len() {
+                break;
+            }
+            let keep = match slot {
+                crate::plugins::ui_layout::ResolvedSlot::Builtin(id) => {
+                    matches!(*id, "cover" | "meta" | "play_pause")
+                }
+                crate::plugins::ui_layout::ResolvedSlot::Plugin(btn) => {
+                    self.is_layout_plugin_button_active(&btn.plugin_id)
+                }
             };
-            r.fill_circle(art_rect.center_x(), art_rect.center_y(), art_rad, ph_bg);
-            r.draw_icon(
-                SfIcon::MusicNote,
-                art_rect.inset(10.0, 10.0),
-                if is_light {
-                    Theme::text_muted()
-                } else {
-                    Color::rgba(255, 255, 255, 0.62)
-                },
-            );
+            if keep {
+                active_idx[active_len] = i;
+                active_len += 1;
+            }
         }
-        let art_rim = if is_light {
-            Color::rgba(15, 23, 42, 0.12)
-        } else {
-            Color::rgba(255, 255, 255, 0.18)
-        };
-        r.stroke_circle(
-            art_rect.center_x(),
-            art_rect.center_y(),
-            art_rad - 0.5,
-            art_rim,
-            1.0,
-        );
-
-        // Right circular Play/Pause control + crisp clockwise circular playback progress ring,
-        // concentrically inset on the right end of the capsule.
-        let ring_diam = art_sz;
-        let play_r = RectF::new(
-            bar.right() - concentric_pad - ring_diam,
-            bar.y + concentric_pad,
-            ring_diam,
-            ring_diam,
-        );
-        let ring_cx = play_r.center_x();
-        let ring_cy = play_r.center_y();
-        let stroke_w = MINIMAL_PILL_RING_STROKE_W;
-        let ring_radius = ring_diam * 0.5 - stroke_w * 0.5 - 0.5;
-        let is_playing = self.smtc.status == "Playing";
-        let play_hov = play_r.contains(self.mouse_pos.0, self.mouse_pos.1);
-        let play_hov_t = self.eval_hover_alpha(fnv1a_hover_key("min_pill", "play"), play_hov);
-        let play_down = play_hov && self.mouse_down;
-
-        let inner_fill_rad = (ring_radius - stroke_w * 0.5).max(8.0);
-        let inner_fill = if is_light {
-            let base = Color::rgba(15, 23, 42, 0.06);
-            let hov = Color::rgba(15, 23, 42, 0.13);
-            let down = Color::rgba(15, 23, 42, 0.18);
-            if play_down {
-                down
-            } else {
-                base.lerp(hov, play_hov_t)
+        // Drop trailing plugin buttons if `meta` would shrink below 40 DIP.
+        loop {
+            let mut has_meta = false;
+            let mut fixed_w = 0.0f32;
+            for &idx in &active_idx[..active_len] {
+                match &order[idx] {
+                    crate::plugins::ui_layout::ResolvedSlot::Builtin("cover" | "play_pause") => {
+                        fixed_w += art_sz;
+                    }
+                    crate::plugins::ui_layout::ResolvedSlot::Builtin("meta") => has_meta = true,
+                    crate::plugins::ui_layout::ResolvedSlot::Plugin(_) => fixed_w += plugin_sz,
+                    _ => {}
+                }
             }
-        } else {
-            let base = Color::rgba(0, 0, 0, 0.24);
-            let hov = Color::rgba(255, 255, 255, 0.18);
-            let down = Color::rgba(255, 255, 255, 0.10);
-            if play_down {
-                down
-            } else {
-                base.lerp(hov, play_hov_t)
-            }
-        };
-        r.fill_circle(ring_cx, ring_cy, inner_fill_rad, inner_fill);
-
-        let track_color = if is_light {
-            Color::rgba(15, 23, 42, 0.14 + 0.06 * play_hov_t)
-        } else {
-            Color::rgba(255, 255, 255, 0.18 + 0.08 * play_hov_t)
-        };
-        let active_color = if is_light {
-            Theme::accent()
-        } else {
-            Color::rgba(255, 255, 255, 0.96)
-        };
-        if self.playback_loading {
-            r.draw_circular_loading_ring(
-                ring_cx,
-                ring_cy,
-                ring_radius,
-                stroke_w,
-                self.spinner_phase,
-                self.settings.reduce_motion,
-                track_color,
-                active_color,
-            );
-        } else {
-            let progress = if self.smtc.duration_sec > 0.5 && !self.smtc.title.trim().is_empty() {
-                (self.smtc.position_sec / self.smtc.duration_sec).clamp(0.0, 1.0) as f32
+            let gaps = if active_len > 1 {
+                (active_len - 1) as f32 * slot_gap
             } else {
                 0.0
             };
-            r.draw_circular_progress_ring(
-                ring_cx,
-                ring_cy,
-                ring_radius,
-                stroke_w,
-                progress,
-                track_color,
-                active_color,
-            );
-        }
-
-        let icon_color = if is_light {
-            Theme::text_primary()
-        } else {
-            Color::rgba(255, 255, 255, 0.96)
-        };
-        let icon_alpha = if self.playback_loading { 0.55 } else { 1.0 };
-        r.draw_icon(
-            if is_playing {
-                SfIcon::Pause
-            } else {
-                SfIcon::Play
-            },
-            play_r.inset(11.0, 11.0),
-            icon_color.with_alpha(icon_color.a * icon_alpha),
-        );
-
-        // Center two-line metadata: bold track title + active live synced lyric (or artist/idle fallback).
-        let meta_x = art_rect.right() + 9.0;
-        let meta_w = (play_r.x - meta_x - 8.0).max(40.0);
-        let title_str = if self.smtc.title.trim().is_empty() {
-            self.settings.playback_backend.display_name().to_string()
-        } else {
-            self.smtc.title.clone()
-        };
-        let (sub_str, is_live_lyric) = resolve_minimal_pill_subtitle(
-            self.current_lyrics.as_ref(),
-            self.smtc.position_sec,
-            self.lyrics_view.sync_offset_sec,
-            &self.smtc.title,
-            &self.smtc.artist,
-        );
-        if self.mini_marquee_title_key != title_str {
-            self.mini_marquee_title_key = title_str.clone();
-            self.mini_marquee_start = Instant::now();
-        }
-        let title_rect = RectF::new(meta_x, bar.y + 9.5, meta_w, 18.0);
-        self.mini_marquee_text_w = r.measure_single_line_text_width(&title_str, 13.0, 600);
-        self.mini_marquee_box_w = title_rect.w;
-        let marquee_elapsed = self.mini_marquee_start.elapsed().as_secs_f32();
-        let title_color = if is_light {
-            Theme::text_primary()
-        } else {
-            Color::rgba(255, 255, 255, 0.96)
-        };
-        let _ = r.draw_marquee_text(
-            &title_str,
-            title_rect,
-            13.0,
-            600,
-            title_color,
-            true,
-            marquee_elapsed,
-            self.settings.reduce_motion,
-        );
-
-        let sub_color = if is_light {
-            if is_live_lyric {
-                Theme::text_primary().with_alpha(0.76)
-            } else {
-                Theme::text_secondary()
+            if !has_meta || inner_w - fixed_w - gaps >= 40.0 {
+                break;
             }
-        } else if is_live_lyric {
-            Color::rgba(255, 255, 255, 0.80)
+            if let Some(pos) = active_idx[..active_len]
+                .iter()
+                .rposition(|&idx| matches!(order[idx], crate::plugins::ui_layout::ResolvedSlot::Plugin(_)))
+            {
+                active_idx.copy_within(pos + 1..active_len, pos);
+                active_len -= 1;
+            } else {
+                break;
+            }
+        }
+        let mut fixed_w = 0.0f32;
+        for &idx in &active_idx[..active_len] {
+            match &order[idx] {
+                crate::plugins::ui_layout::ResolvedSlot::Builtin("cover" | "play_pause") => {
+                    fixed_w += art_sz;
+                }
+                crate::plugins::ui_layout::ResolvedSlot::Plugin(_) => fixed_w += plugin_sz,
+                _ => {}
+            }
+        }
+        let gaps = if active_len > 1 {
+            (active_len - 1) as f32 * slot_gap
         } else {
-            Color::rgba(255, 255, 255, 0.66)
+            0.0
         };
+        let meta_w = (inner_w - fixed_w - gaps).max(40.0);
+
+        let mut cur_x = inner_left;
+        let mut play_hit_rect: Option<RectF> = None;
+        for &idx in &active_idx[..active_len] {
+            match &order[idx] {
+                crate::plugins::ui_layout::ResolvedSlot::Builtin("cover") => {
+                    let art_rect = RectF::new(cur_x, bar.y + concentric_pad, art_sz, art_sz);
+                    if let Some(ref u) = self.smtc.artwork_url.clone() {
+                        self.request_artwork_sized(r, u, false, 160);
+                    }
+                    let drew_cov = self
+                        .smtc
+                        .artwork_url
+                        .as_deref()
+                        .map(|u| r.draw_rounded_artwork(u, false, art_rect, art_rad, 1.0))
+                        .unwrap_or(false);
+                    if !drew_cov {
+                        let ph_bg = if style == UiSurfaceStyle::Solid {
+                            Theme::control_fill()
+                        } else if is_light {
+                            Color::rgba(15, 23, 42, 0.07)
+                        } else {
+                            Color::rgba(255, 255, 255, 0.11)
+                        };
+                        r.fill_circle(art_rect.center_x(), art_rect.center_y(), art_rad, ph_bg);
+                        r.draw_icon(
+                            SfIcon::MusicNote,
+                            art_rect.inset(10.0, 10.0),
+                            if is_light {
+                                Theme::text_muted()
+                            } else {
+                                Color::rgba(255, 255, 255, 0.62)
+                            },
+                        );
+                    }
+                    let art_rim = if is_light {
+                        Color::rgba(15, 23, 42, 0.12)
+                    } else {
+                        Color::rgba(255, 255, 255, 0.18)
+                    };
+                    r.stroke_circle(
+                        art_rect.center_x(),
+                        art_rect.center_y(),
+                        art_rad - 0.5,
+                        art_rim,
+                        1.0,
+                    );
+                    self.hit_regions.push(HitRegion {
+                        rect: art_rect,
+                        action: UiAction::ExitMinimalModeAndOpenLyrics,
+                    });
+                    cur_x += art_sz + slot_gap;
+                }
+                crate::plugins::ui_layout::ResolvedSlot::Builtin("meta") => {
+                    let meta_x = cur_x;
+                    let title_str = if self.smtc.title.trim().is_empty() {
+                        self.settings.playback_backend.display_name().to_string()
+                    } else {
+                        self.smtc.title.clone()
+                    };
+                    let (sub_str, is_live_lyric) = resolve_minimal_pill_subtitle(
+                        self.current_lyrics.as_ref(),
+                        self.smtc.position_sec,
+                        self.lyrics_view.sync_offset_sec,
+                        &self.smtc.title,
+                        &self.smtc.artist,
+                    );
+                    if self.mini_marquee_title_key != title_str {
+                        self.mini_marquee_title_key = title_str.clone();
+                        self.mini_marquee_start = Instant::now();
+                    }
+                    let title_rect = RectF::new(meta_x, bar.y + 9.5, meta_w, 18.0);
+                    self.mini_marquee_text_w =
+                        r.measure_single_line_text_width(&title_str, 13.0, 600);
+                    self.mini_marquee_box_w = title_rect.w;
+                    let marquee_elapsed = self.mini_marquee_start.elapsed().as_secs_f32();
+                    let title_color = if is_light {
+                        Theme::text_primary()
+                    } else {
+                        Color::rgba(255, 255, 255, 0.96)
+                    };
+                    let _ = r.draw_marquee_text(
+                        &title_str,
+                        title_rect,
+                        13.0,
+                        600,
+                        title_color,
+                        true,
+                        marquee_elapsed,
+                        self.settings.reduce_motion,
+                    );
+                    let sub_color = if is_light {
+                        if is_live_lyric {
+                            Theme::text_primary().with_alpha(0.76)
+                        } else {
+                            Theme::text_secondary()
+                        }
+                    } else if is_live_lyric {
+                        Color::rgba(255, 255, 255, 0.80)
+                    } else {
+                        Color::rgba(255, 255, 255, 0.66)
+                    };
+                    r.draw_text(
+                        &sub_str,
+                        RectF::new(meta_x, bar.y + 28.0, meta_w, 16.0),
+                        11.0,
+                        400,
+                        sub_color,
+                        TextAlign::Left,
+                        true,
+                        false,
+                    );
+                    self.hit_regions.push(HitRegion {
+                        rect: RectF::new(meta_x, bar.y + 2.0, meta_w, bar.h - 4.0),
+                        action: UiAction::ExitMinimalModeAndOpenLyrics,
+                    });
+                    cur_x += meta_w + slot_gap;
+                }
+                crate::plugins::ui_layout::ResolvedSlot::Builtin("play_pause") => {
+                    let ring_diam = art_sz;
+                    let play_r = RectF::new(cur_x, bar.y + concentric_pad, ring_diam, ring_diam);
+                    let ring_cx = play_r.center_x();
+                    let ring_cy = play_r.center_y();
+                    let stroke_w = MINIMAL_PILL_RING_STROKE_W;
+                    let ring_radius = ring_diam * 0.5 - stroke_w * 0.5 - 0.5;
+                    let is_playing = self.smtc.status == "Playing";
+                    let play_hov = play_r.contains(self.mouse_pos.0, self.mouse_pos.1);
+                    let play_hov_t =
+                        self.eval_hover_alpha(fnv1a_hover_key("min_pill", "play"), play_hov);
+                    let play_down = play_hov && self.mouse_down;
+
+                    let inner_fill_rad = (ring_radius - stroke_w * 0.5).max(8.0);
+                    let inner_fill = if is_light {
+                        let base = Color::rgba(15, 23, 42, 0.06);
+                        let hov = Color::rgba(15, 23, 42, 0.13);
+                        let down = Color::rgba(15, 23, 42, 0.18);
+                        if play_down {
+                            down
+                        } else {
+                            base.lerp(hov, play_hov_t)
+                        }
+                    } else {
+                        let base = Color::rgba(0, 0, 0, 0.24);
+                        let hov = Color::rgba(255, 255, 255, 0.18);
+                        let down = Color::rgba(255, 255, 255, 0.10);
+                        if play_down {
+                            down
+                        } else {
+                            base.lerp(hov, play_hov_t)
+                        }
+                    };
+                    r.fill_circle(ring_cx, ring_cy, inner_fill_rad, inner_fill);
+
+                    let track_color = if is_light {
+                        Color::rgba(15, 23, 42, 0.14 + 0.06 * play_hov_t)
+                    } else {
+                        Color::rgba(255, 255, 255, 0.18 + 0.08 * play_hov_t)
+                    };
+                    let active_color = if is_light {
+                        Theme::accent()
+                    } else {
+                        Color::rgba(255, 255, 255, 0.96)
+                    };
+                    if self.playback_loading {
+                        r.draw_circular_loading_ring(
+                            ring_cx,
+                            ring_cy,
+                            ring_radius,
+                            stroke_w,
+                            self.spinner_phase,
+                            self.settings.reduce_motion,
+                            track_color,
+                            active_color,
+                        );
+                    } else {
+                        let progress = if self.smtc.duration_sec > 0.5
+                            && !self.smtc.title.trim().is_empty()
+                        {
+                            (self.smtc.position_sec / self.smtc.duration_sec).clamp(0.0, 1.0) as f32
+                        } else {
+                            0.0
+                        };
+                        r.draw_circular_progress_ring(
+                            ring_cx,
+                            ring_cy,
+                            ring_radius,
+                            stroke_w,
+                            progress,
+                            track_color,
+                            active_color,
+                        );
+                    }
+
+                    let icon_color = if is_light {
+                        Theme::text_primary()
+                    } else {
+                        Color::rgba(255, 255, 255, 0.96)
+                    };
+                    let icon_alpha = if self.playback_loading { 0.55 } else { 1.0 };
+                    r.draw_icon(
+                        if is_playing {
+                            SfIcon::Pause
+                        } else {
+                            SfIcon::Play
+                        },
+                        play_r.inset(11.0, 11.0),
+                        icon_color.with_alpha(icon_color.a * icon_alpha),
+                    );
+                    play_hit_rect = Some(play_r);
+                    cur_x += art_sz + slot_gap;
+                }
+                crate::plugins::ui_layout::ResolvedSlot::Plugin(btn) => {
+                    let br = RectF::new(
+                        cur_x,
+                        bar.center_y() - plugin_sz * 0.5,
+                        plugin_sz,
+                        plugin_sz,
+                    );
+                    self.draw_mini_capsule_plugin_btn(r, br, btn, is_light);
+                    cur_x += plugin_sz + slot_gap;
+                }
+                _ => {}
+            }
+        }
+        if let Some(play_r) = play_hit_rect {
+            self.hit_regions.push(HitRegion {
+                rect: play_r,
+                action: UiAction::TogglePlayPause,
+            });
+        }
+    }
+
+    #[inline]
+    fn is_layout_plugin_button_active(&self, plugin_id: &str) -> bool {
+        if self
+            .plugins_ui
+            .effective_safe_mode()
+            .bypass_third_party_plugins
+        {
+            return false;
+        }
+        self.plugins_ui
+            .plugins
+            .iter()
+            .any(|p| p.id == plugin_id && p.enabled && (!p.requires_trust || p.trusted))
+    }
+
+    fn current_track_plugin_payload_json(&self) -> String {
+        serde_json::json!({
+            "id": "",
+            "title": self.smtc.title,
+            "artist": self.smtc.artist,
+            "album": self.smtc.album,
+        })
+        .to_string()
+    }
+
+    fn plugin_slot_action(
+        &self,
+        btn: &crate::plugins::ui_layout::ResolvedPluginButton,
+    ) -> UiAction {
+        UiAction::PluginInvokeMenuAction {
+            plugin_id: btn.plugin_id.clone(),
+            action_id: btn.action_id.clone(),
+            target: btn.target,
+            payload_json: self.current_track_plugin_payload_json(),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_sidebar_plugin_row(
+        &mut self,
+        r: &mut D2DRenderer,
+        x0: f32,
+        sb_w: f32,
+        y: f32,
+        nav_clip: RectF,
+        btn: &crate::plugins::ui_layout::ResolvedPluginButton,
+        sec_alpha: f32,
+    ) -> f32 {
+        let row = RectF::new(x0 + 10.0, y, sb_w - 20.0, 36.0);
+        if row.bottom() < nav_clip.y || row.y > nav_clip.bottom() || nav_clip.h <= 0.5 {
+            return y + 37.0;
+        }
+        let is_hov = nav_clip.contains(self.mouse_pos.0, self.mouse_pos.1)
+            && row.contains(self.mouse_pos.0, self.mouse_pos.1);
+        let hov_t = self.eval_hover_alpha(fnv1a_hover_key("sb_plg", &btn.id), is_hov);
+        if hov_t > 0.005 {
+            let rh = Theme::row_hover();
+            r.fill_rounded_rect(row, 9.0, rh.with_alpha(rh.a * hov_t * sec_alpha));
+        }
+        let ic_rect = RectF::new(row.x + 10.0, row.y + 8.5, 19.0, 19.0);
+        r.draw_icon(btn.icon, ic_rect, Theme::accent().with_alpha(sec_alpha));
         r.draw_text(
-            &sub_str,
-            RectF::new(meta_x, bar.y + 28.0, meta_w, 16.0),
-            11.0,
+            &btn.label,
+            RectF::new(row.x + 38.0, row.y, row.w - 50.0, row.h),
+            14.2,
             400,
-            sub_color,
+            Theme::text_primary().with_alpha(sec_alpha),
             TextAlign::Left,
             true,
             false,
         );
+        if sec_alpha > 0.45 {
+            if let Some(clipped) = intersect_rect(row, nav_clip) {
+                self.hit_regions.push(HitRegion {
+                    rect: clipped,
+                    action: self.plugin_slot_action(btn),
+                });
+            }
+        }
+        y + 37.0
+    }
 
-        // Clicking cover/metadata restores full window and opens immersive Lyrics view;
-        // clicking the circular Play/Pause ring toggles playback (pushed last to win hit-tests).
+    fn measure_slot_plugin_btn_w(
+        r: &mut D2DRenderer,
+        btn: &crate::plugins::ui_layout::ResolvedPluginButton,
+        base_size: f32,
+        max_w: f32,
+    ) -> f32 {
+        if !btn.show_label || btn.label.is_empty() {
+            return base_size;
+        }
+        let tw = r.measure_single_line_text_width(&btn.label, 11.8, 600);
+        (base_size + tw + 10.0).clamp(base_size, max_w)
+    }
+
+    fn draw_top_nav_plugin_btn(
+        &mut self,
+        r: &mut D2DRenderer,
+        rect: RectF,
+        btn: &crate::plugins::ui_layout::ResolvedPluginButton,
+    ) {
+        let br = rect.h * 0.5;
+        let hov = rect.contains(self.mouse_pos.0, self.mouse_pos.1);
+        let hov_t = self.eval_hover_alpha(fnv1a_hover_key("tb_plg", &btn.id), hov);
+        r.draw_liquid_glass_floating_button(
+            rect,
+            br,
+            GlassBtnVariant::Regular,
+            hov,
+            self.mouse_down,
+            self.mouse_pos,
+            self.glass_off(),
+        );
+        let fg = Theme::text_secondary().lerp(Theme::text_primary(), hov_t);
+        if btn.show_label && rect.w > rect.h + 6.0 {
+            let ic_r = RectF::new(rect.x + 10.0, rect.center_y() - 7.5, 15.0, 15.0);
+            r.draw_icon(btn.icon, ic_r, fg);
+            r.draw_text(
+                &btn.label,
+                RectF::new(
+                    ic_r.right() + 5.0,
+                    rect.y,
+                    (rect.right() - ic_r.right() - 12.0).max(16.0),
+                    rect.h,
+                ),
+                11.8,
+                600,
+                fg,
+                TextAlign::Left,
+                true,
+                false,
+            );
+        } else {
+            r.draw_icon(btn.icon, rect.inset(8.5, 8.5), fg);
+        }
         self.hit_regions.push(HitRegion {
-            rect: RectF::new(
-                bar.x + 2.0,
-                bar.y + 2.0,
-                (play_r.x - bar.x - 4.0).max(40.0),
-                bar.h - 4.0,
-            ),
-            action: UiAction::ExitMinimalModeAndOpenLyrics,
+            rect,
+            action: self.plugin_slot_action(btn),
         });
+    }
+
+    fn draw_player_bar_plugin_btn(
+        &mut self,
+        r: &mut D2DRenderer,
+        rect: RectF,
+        btn: &crate::plugins::ui_layout::ResolvedPluginButton,
+    ) {
+        let hov = rect.contains(self.mouse_pos.0, self.mouse_pos.1);
+        let hov_t = self.eval_hover_alpha(fnv1a_hover_key("pb_plg", &btn.id), hov);
+        if hov_t > 0.005 {
+            r.draw_liquid_glass_button_alpha(
+                rect,
+                rect.h * 0.5,
+                GlassBtnVariant::Regular,
+                hov,
+                self.mouse_down && hov,
+                self.mouse_pos,
+                self.glass_off(),
+                hov_t,
+            );
+        }
+        let fg = Theme::ink(0.72 + 0.24 * hov_t);
+        if btn.show_label && rect.w > rect.h + 6.0 {
+            let ic_r = RectF::new(rect.x + 9.0, rect.center_y() - 7.0, 14.0, 14.0);
+            r.draw_icon(btn.icon, ic_r, fg);
+            r.draw_text(
+                &btn.label,
+                RectF::new(
+                    ic_r.right() + 4.0,
+                    rect.y,
+                    (rect.right() - ic_r.right() - 10.0).max(16.0),
+                    rect.h,
+                ),
+                11.4,
+                600,
+                fg,
+                TextAlign::Left,
+                true,
+                false,
+            );
+        } else {
+            r.draw_icon(btn.icon, rect.inset(7.5, 7.5), fg);
+        }
         self.hit_regions.push(HitRegion {
-            rect: play_r,
-            action: UiAction::TogglePlayPause,
+            rect,
+            action: self.plugin_slot_action(btn),
+        });
+    }
+
+    fn draw_mini_capsule_plugin_btn(
+        &mut self,
+        r: &mut D2DRenderer,
+        rect: RectF,
+        btn: &crate::plugins::ui_layout::ResolvedPluginButton,
+        is_light: bool,
+    ) {
+        let hov = rect.contains(self.mouse_pos.0, self.mouse_pos.1);
+        let hov_t = self.eval_hover_alpha(fnv1a_hover_key("mc_plg", &btn.id), hov);
+        let bg = if is_light {
+            Color::rgba(15, 23, 42, 0.06 + 0.09 * hov_t)
+        } else {
+            Color::rgba(255, 255, 255, 0.08 + 0.12 * hov_t)
+        };
+        r.fill_circle(rect.center_x(), rect.center_y(), rect.h * 0.5, bg);
+        let fg = if is_light {
+            Theme::text_primary().with_alpha(0.78 + 0.20 * hov_t)
+        } else {
+            Color::rgba(255, 255, 255, 0.78 + 0.20 * hov_t)
+        };
+        r.draw_icon(btn.icon, rect.inset(6.0, 6.0), fg);
+        self.hit_regions.push(HitRegion {
+            rect,
+            action: self.plugin_slot_action(btn),
         });
     }
 
@@ -3653,6 +4062,9 @@ impl AppUi {
         area: RectF,
         sb_open_t: f32,
     ) {
+        let layout = std::sync::Arc::clone(self.ui_layout.active(
+            self.plugins_ui.effective_safe_mode().bypass_third_party_plugins,
+        ));
         let (tb_inset, ty, bh) = self.concentric_top_bar_metrics();
         let br = bh * 0.5;
         let mut lx = area.x + tb_inset;
@@ -3662,81 +4074,103 @@ impl AppUi {
         } else {
             (1.0 - sb_open_t).clamp(0.0, 1.0)
         };
-        if reopen_t > 0.01 {
-            let sb_btn = RectF::new(lx, ty, bh, bh);
-            let sb_hov = reopen_t > 0.45 && sb_btn.contains(self.mouse_pos.0, self.mouse_pos.1);
-            let pushed = if reopen_t < 0.99 {
-                r.push_opacity_layer(sb_btn.inset(-4.0, -4.0), reopen_t)
-            } else {
-                false
-            };
-            if pushed {
-                r.draw_liquid_glass_button(
-                    sb_btn,
-                    br,
-                    GlassBtnVariant::Regular,
-                    sb_hov,
-                    self.mouse_down,
-                    self.mouse_pos,
-                    self.glass_off(),
-                );
-            } else {
-                r.draw_liquid_glass_floating_button(
-                    sb_btn,
-                    br,
-                    GlassBtnVariant::Regular,
-                    sb_hov,
-                    self.mouse_down,
-                    self.mouse_pos,
-                    self.glass_off(),
-                );
+        for slot in &layout.top_floating_nav.left {
+            match slot {
+                crate::plugins::ui_layout::ResolvedSlot::Builtin("sidebar_toggle") => {
+                    if reopen_t > 0.01 {
+                        let sb_btn = RectF::new(lx, ty, bh, bh);
+                        let sb_hov =
+                            reopen_t > 0.45 && sb_btn.contains(self.mouse_pos.0, self.mouse_pos.1);
+                        let pushed = if reopen_t < 0.99 {
+                            r.push_opacity_layer(sb_btn.inset(-4.0, -4.0), reopen_t)
+                        } else {
+                            false
+                        };
+                        if pushed {
+                            r.draw_liquid_glass_button(
+                                sb_btn,
+                                br,
+                                GlassBtnVariant::Regular,
+                                sb_hov,
+                                self.mouse_down,
+                                self.mouse_pos,
+                                self.glass_off(),
+                            );
+                        } else {
+                            r.draw_liquid_glass_floating_button(
+                                sb_btn,
+                                br,
+                                GlassBtnVariant::Regular,
+                                sb_hov,
+                                self.mouse_down,
+                                self.mouse_pos,
+                                self.glass_off(),
+                            );
+                        }
+                        r.draw_icon(
+                            SfIcon::SidebarLeft,
+                            sb_btn.inset(8.0, 8.0),
+                            Theme::text_primary(),
+                        );
+                        if pushed {
+                            r.pop_layer();
+                        }
+                        if reopen_t > 0.45 {
+                            self.hit_regions.push(HitRegion {
+                                rect: sb_btn,
+                                action: UiAction::ToggleSidebar,
+                            });
+                        }
+                        lx += (bh + 8.0) * reopen_t;
+                    }
+                }
+                crate::plugins::ui_layout::ResolvedSlot::Builtin("back") => {
+                    let back_btn = RectF::new(lx, ty, bh, bh);
+                    let can_back = !self.nav_history.is_empty();
+                    let back_hov = can_back && back_btn.contains(self.mouse_pos.0, self.mouse_pos.1);
+                    r.draw_liquid_glass_floating_button(
+                        back_btn,
+                        br,
+                        if can_back {
+                            GlassBtnVariant::Regular
+                        } else {
+                            GlassBtnVariant::Subtle
+                        },
+                        back_hov,
+                        self.mouse_down,
+                        self.mouse_pos,
+                        self.glass_off(),
+                    );
+                    r.draw_icon(
+                        SfIcon::ChevronLeft,
+                        back_btn.inset(9.0, 9.0),
+                        if can_back {
+                            Theme::text_primary()
+                        } else {
+                            Theme::text_muted()
+                        },
+                    );
+                    self.hit_regions.push(HitRegion {
+                        rect: back_btn,
+                        action: if can_back {
+                            UiAction::NavigateBack
+                        } else {
+                            UiAction::SwallowClick
+                        },
+                    });
+                    lx += bh + 8.0;
+                }
+                crate::plugins::ui_layout::ResolvedSlot::Plugin(btn) => {
+                    if self.is_layout_plugin_button_active(&btn.plugin_id) {
+                        let bw = Self::measure_slot_plugin_btn_w(r, btn, bh, 156.0);
+                        let br_rect = RectF::new(lx, ty, bw, bh);
+                        self.draw_top_nav_plugin_btn(r, br_rect, btn);
+                        lx += bw + 8.0;
+                    }
+                }
+                _ => {}
             }
-            r.draw_icon(SfIcon::SidebarLeft, sb_btn.inset(8.0, 8.0), Theme::text_primary());
-            if pushed {
-                r.pop_layer();
-            }
-            if reopen_t > 0.45 {
-                self.hit_regions.push(HitRegion {
-                    rect: sb_btn,
-                    action: UiAction::ToggleSidebar,
-                });
-            }
-            lx += (bh + 8.0) * reopen_t;
         }
-
-        let back_btn = RectF::new(lx, ty, bh, bh);
-        let can_back = !self.nav_history.is_empty();
-        let back_hov = can_back && back_btn.contains(self.mouse_pos.0, self.mouse_pos.1);
-        r.draw_liquid_glass_floating_button(
-            back_btn,
-            br,
-            if can_back {
-                GlassBtnVariant::Regular
-            } else {
-                GlassBtnVariant::Subtle
-            },
-            back_hov,
-            self.mouse_down,
-            self.mouse_pos,
-            self.glass_off(),
-        );
-        r.draw_icon(
-            SfIcon::ChevronLeft,
-            back_btn.inset(9.0, 9.0),
-            if can_back {
-                Theme::text_primary()
-            } else {
-                Theme::text_muted()
-            },
-        );
-        self.hit_regions.push(HitRegion {
-            rect: back_btn,
-            action: if can_back {
-                UiAction::NavigateBack
-            } else {
-                UiAction::SwallowClick
-            },
-        });
 
         // Top-right Unified Liquid Glass Window Controls (concentric right & top inset = `tb_inset`)
         let cls_r = RectF::new(area.right() - tb_inset - bh, ty, bh, bh);
@@ -3824,24 +4258,27 @@ impl AppUi {
             return;
         }
 
-        let max_r = RectF::new(cls_r.x - 8.0 - bh, ty, bh, bh);
-        let min_r = RectF::new(max_r.x - 8.0 - bh, ty, bh, bh);
-
-        for (btn_key, wr, ic, is_close, act) in [
-            ("min", min_r, SfIcon::WinMinimize, false, UiAction::WindowMinimize),
-            (
-                "max",
-                max_r,
-                if self.is_window_maximized {
-                    SfIcon::WinRestore
-                } else {
-                    SfIcon::WinMaximize
-                },
-                false,
-                UiAction::WindowToggleMaximize,
-            ),
-            ("cls", cls_r, SfIcon::WinClose, true, UiAction::WindowClose),
-        ] {
+        let mut win_cursor_r = area.right() - tb_inset;
+        let mut win_count = 0usize;
+        for &wc_id in layout.top_floating_nav.window_controls.iter().rev() {
+            let (btn_key, ic, is_close, act) = match wc_id {
+                "minimize" => ("min", SfIcon::WinMinimize, false, UiAction::WindowMinimize),
+                "maximize" => (
+                    "max",
+                    if self.is_window_maximized {
+                        SfIcon::WinRestore
+                    } else {
+                        SfIcon::WinMaximize
+                    },
+                    false,
+                    UiAction::WindowToggleMaximize,
+                ),
+                "close" => ("cls", SfIcon::WinClose, true, UiAction::WindowClose),
+                _ => continue,
+            };
+            let wr = RectF::new(win_cursor_r - bh, ty, bh, bh);
+            win_cursor_r = wr.x - 8.0;
+            win_count += 1;
             let hov = wr.contains(self.mouse_pos.0, self.mouse_pos.1);
             let hov_t = self.eval_hover_alpha(fnv1a_hover_key("tb_win", btn_key), hov);
             r.draw_liquid_glass_floating_button(
@@ -3877,180 +4314,232 @@ impl AppUi {
             });
         }
 
-        // Top-right Unified Liquid Glass Functional Buttons (Listen Together [NetEase], Fullscreen [Visualizer], Minimal Mode, Settings •••)
-        let more_r = RectF::new(min_r.x - 14.0 - bh, ty, bh, bh);
-        let min_mode_r = RectF::new(more_r.x - 8.0 - bh, ty, bh, bh);
-        let mut next_left_anchor = min_mode_r.x;
-        if self.route == PageRoute::Visualizer {
-            let fs_r = RectF::new(next_left_anchor - 8.0 - bh, ty, bh, bh);
-            next_left_anchor = fs_r.x;
-            let hov = fs_r.contains(self.mouse_pos.0, self.mouse_pos.1);
-            let hov_t = self.eval_hover_alpha(fnv1a_hover_key("tb_fn", "fs"), hov);
-            r.draw_liquid_glass_floating_button(
-                fs_r,
-                br,
-                GlassBtnVariant::Regular,
-                hov,
-                self.mouse_down,
-                self.mouse_pos,
-                self.glass_off(),
-            );
-            r.draw_icon(
-                SfIcon::FullscreenEnter,
-                fs_r.inset(9.5, 9.5),
-                Theme::text_secondary().lerp(Theme::text_primary(), hov_t),
-            );
-            self.hit_regions.push(HitRegion {
-                rect: fs_r,
-                action: UiAction::ToggleFullscreen,
-            });
-        }
-        if let Some((lt_active, _)) = self.build_listen_together_pill_info() {
-            let lt_r = RectF::new(next_left_anchor - 8.0 - bh, ty, bh, bh);
-            self.lt_btn_anchor = lt_r;
-            let lt_hov = lt_r.contains(self.mouse_pos.0, self.mouse_pos.1);
-            let lt_hov_t = self.eval_hover_alpha(fnv1a_hover_key("tb_fn", "lt"), lt_hov);
-            let lt_tinted = lt_active || self.listen_together.modal_open;
-            r.draw_liquid_glass_floating_button(
-                lt_r,
-                br,
-                if lt_tinted {
-                    GlassBtnVariant::Tinted(PlaybackBackend::NetEase.accent_color())
-                } else {
-                    GlassBtnVariant::Regular
-                },
-                lt_hov,
-                self.mouse_down,
-                self.mouse_pos,
-                self.glass_off(),
-            );
-            r.draw_icon(
-                SfIcon::ListenTogetherPeople,
-                lt_r.inset(7.5, 7.5),
-                if lt_tinted {
-                    Color::rgb(255, 255, 255)
-                } else {
-                    Theme::text_secondary().lerp(Theme::text_primary(), lt_hov_t)
-                },
-            );
-            if lt_active {
-                let dot_cx = lt_r.right() - 4.5;
-                let dot_cy = lt_r.y + 4.5;
-                r.fill_circle(dot_cx, dot_cy, 4.8, Theme::bg_primary());
-                r.fill_circle(dot_cx, dot_cy, 3.4, Theme::SIGNAL_GREEN);
-            }
-            self.hit_regions.push(HitRegion {
-                rect: lt_r,
-                action: UiAction::OpenListenTogetherModal,
-            });
-
-            // NetEase Heartbeat Mode ("心动模式") button placed immediately left of Listen Together ("一起听")
-            let hb_r = RectF::new(lt_r.x - 8.0 - bh, ty, bh, bh);
-            let hb_hov = hb_r.contains(self.mouse_pos.0, self.mouse_pos.1);
-            let hb_hov_t = self.eval_hover_alpha(fnv1a_hover_key("tb_fn", "ne_hb"), hb_hov);
-            r.draw_liquid_glass_floating_button(
-                hb_r,
-                br,
-                GlassBtnVariant::Regular,
-                hb_hov,
-                self.mouse_down,
-                self.mouse_pos,
-                self.glass_off(),
-            );
-            r.draw_icon(
-                SfIcon::Heartbeat,
-                hb_r.inset(8.5, 8.5),
-                Theme::text_secondary().lerp(Theme::text_primary(), hb_hov_t),
-            );
-            let (seed_song, seed_playlist) = if matches!(self.route, PageRoute::ContainerDetail { .. }) {
-                if let Some(ref det) = self.detail_data {
-                    if (det.kind == "ne-playlist" || det.kind.contains("playlist"))
-                        && netease_api::is_liked_music_playlist(&det.title, None)
-                    {
-                        (
-                            det.tracks.first().map(|t| t.effective_adam_id()),
-                            Some(det.id.clone()),
-                        )
-                    } else {
-                        (None, None)
+        // Top-right Unified Liquid Glass Functional Buttons (slot-ordered, right-aligned before window controls)
+        self.lt_btn_anchor = RectF::default();
+        let lt_info = self.build_listen_together_pill_info();
+        let mut fn_cursor_r = if win_count > 0 {
+            win_cursor_r - 6.0 // 8.0 existing gap + 6.0 = 14.0 DIP gap before window controls
+        } else {
+            area.right() - tb_inset
+        };
+        let left_guard = lx + 4.0;
+        for slot in layout.top_floating_nav.right.iter().rev() {
+            match slot {
+                crate::plugins::ui_layout::ResolvedSlot::Builtin("settings") => {
+                    let hr = RectF::new(fn_cursor_r - bh, ty, bh, bh);
+                    if hr.x < left_guard {
+                        continue;
                     }
-                } else {
-                    (None, None)
+                    fn_cursor_r = hr.x - 8.0;
+                    let is_active = self.route == PageRoute::Settings;
+                    let has_err_badge = self.playback_mismatch_unread_count > 0;
+                    let hov = hr.contains(self.mouse_pos.0, self.mouse_pos.1);
+                    r.draw_liquid_glass_floating_button(
+                        hr,
+                        br,
+                        if is_active {
+                            GlassBtnVariant::Tinted(Theme::accent())
+                        } else {
+                            GlassBtnVariant::Regular
+                        },
+                        hov,
+                        self.mouse_down,
+                        self.mouse_pos,
+                        self.glass_off(),
+                    );
+                    r.draw_icon(
+                        SfIcon::MoreDots,
+                        hr.inset(8.5, 8.5),
+                        if is_active {
+                            Color::rgb(255, 255, 255)
+                        } else {
+                            Theme::text_primary()
+                        },
+                    );
+                    if has_err_badge {
+                        let dot_cx = hr.right() - 4.0;
+                        let dot_cy = hr.y + 4.5;
+                        r.fill_circle(dot_cx, dot_cy, 5.4, Theme::bg_primary());
+                        r.fill_circle(dot_cx, dot_cy, 4.0, Theme::accent());
+                    }
+                    self.hit_regions.push(HitRegion {
+                        rect: hr,
+                        action: if has_err_badge || !self.recent_playback_mismatches.is_empty() {
+                            UiAction::OpenSettingsToDiagnostics
+                        } else {
+                            UiAction::Navigate(PageRoute::Settings)
+                        },
+                    });
                 }
-            } else {
-                (None, None)
-            };
-            self.hit_regions.push(HitRegion {
-                rect: hb_r,
-                action: UiAction::StartNetEaseHeartbeatMode {
-                    song_id: seed_song,
-                    playlist_id: seed_playlist,
-                },
-            });
-        }
-        {
-            let hov = min_mode_r.contains(self.mouse_pos.0, self.mouse_pos.1);
-            let hov_t = self.eval_hover_alpha(fnv1a_hover_key("tb_fn", "min_mode"), hov);
-            r.draw_liquid_glass_floating_button(
-                min_mode_r,
-                br,
-                GlassBtnVariant::Regular,
-                hov,
-                self.mouse_down,
-                self.mouse_pos,
-                self.glass_off(),
-            );
-            r.draw_icon(
-                SfIcon::MinimalMode,
-                min_mode_r.inset(8.5, 8.5),
-                Theme::text_secondary().lerp(Theme::text_primary(), hov_t),
-            );
-            self.hit_regions.push(HitRegion {
-                rect: min_mode_r,
-                action: UiAction::ToggleMinimalMode,
-            });
-        }
-        {
-            let hr = more_r;
-            let is_active = self.route == PageRoute::Settings;
-            let has_err_badge = self.playback_mismatch_unread_count > 0;
-            let hov = hr.contains(self.mouse_pos.0, self.mouse_pos.1);
-            r.draw_liquid_glass_floating_button(
-                hr,
-                br,
-                if is_active {
-                    GlassBtnVariant::Tinted(Theme::accent())
-                } else {
-                    GlassBtnVariant::Regular
-                },
-                hov,
-                self.mouse_down,
-                self.mouse_pos,
-                self.glass_off(),
-            );
-            r.draw_icon(
-                SfIcon::MoreDots,
-                hr.inset(8.5, 8.5),
-                if is_active {
-                    Color::rgb(255, 255, 255)
-                } else {
-                    Theme::text_primary()
-                },
-            );
-            if has_err_badge {
-                let dot_cx = hr.right() - 4.0;
-                let dot_cy = hr.y + 4.5;
-                r.fill_circle(dot_cx, dot_cy, 5.4, Theme::bg_primary());
-                r.fill_circle(dot_cx, dot_cy, 4.0, Theme::accent());
+                crate::plugins::ui_layout::ResolvedSlot::Builtin("minimal_mode") => {
+                    let min_mode_r = RectF::new(fn_cursor_r - bh, ty, bh, bh);
+                    if min_mode_r.x < left_guard {
+                        continue;
+                    }
+                    fn_cursor_r = min_mode_r.x - 8.0;
+                    let hov = min_mode_r.contains(self.mouse_pos.0, self.mouse_pos.1);
+                    let hov_t = self.eval_hover_alpha(fnv1a_hover_key("tb_fn", "min_mode"), hov);
+                    r.draw_liquid_glass_floating_button(
+                        min_mode_r,
+                        br,
+                        GlassBtnVariant::Regular,
+                        hov,
+                        self.mouse_down,
+                        self.mouse_pos,
+                        self.glass_off(),
+                    );
+                    r.draw_icon(
+                        SfIcon::MinimalMode,
+                        min_mode_r.inset(8.5, 8.5),
+                        Theme::text_secondary().lerp(Theme::text_primary(), hov_t),
+                    );
+                    self.hit_regions.push(HitRegion {
+                        rect: min_mode_r,
+                        action: UiAction::ToggleMinimalMode,
+                    });
+                }
+                crate::plugins::ui_layout::ResolvedSlot::Builtin("fullscreen") => {
+                    if self.route != PageRoute::Visualizer {
+                        continue;
+                    }
+                    let fs_r = RectF::new(fn_cursor_r - bh, ty, bh, bh);
+                    if fs_r.x < left_guard {
+                        continue;
+                    }
+                    fn_cursor_r = fs_r.x - 8.0;
+                    let hov = fs_r.contains(self.mouse_pos.0, self.mouse_pos.1);
+                    let hov_t = self.eval_hover_alpha(fnv1a_hover_key("tb_fn", "fs"), hov);
+                    r.draw_liquid_glass_floating_button(
+                        fs_r,
+                        br,
+                        GlassBtnVariant::Regular,
+                        hov,
+                        self.mouse_down,
+                        self.mouse_pos,
+                        self.glass_off(),
+                    );
+                    r.draw_icon(
+                        SfIcon::FullscreenEnter,
+                        fs_r.inset(9.5, 9.5),
+                        Theme::text_secondary().lerp(Theme::text_primary(), hov_t),
+                    );
+                    self.hit_regions.push(HitRegion {
+                        rect: fs_r,
+                        action: UiAction::ToggleFullscreen,
+                    });
+                }
+                crate::plugins::ui_layout::ResolvedSlot::Builtin("listen_together") => {
+                    let Some((lt_active, _)) = lt_info else {
+                        continue;
+                    };
+                    let lt_r = RectF::new(fn_cursor_r - bh, ty, bh, bh);
+                    if lt_r.x < left_guard {
+                        continue;
+                    }
+                    fn_cursor_r = lt_r.x - 8.0;
+                    self.lt_btn_anchor = lt_r;
+                    let lt_hov = lt_r.contains(self.mouse_pos.0, self.mouse_pos.1);
+                    let lt_hov_t = self.eval_hover_alpha(fnv1a_hover_key("tb_fn", "lt"), lt_hov);
+                    let lt_tinted = lt_active || self.listen_together.modal_open;
+                    r.draw_liquid_glass_floating_button(
+                        lt_r,
+                        br,
+                        if lt_tinted {
+                            GlassBtnVariant::Tinted(PlaybackBackend::NetEase.accent_color())
+                        } else {
+                            GlassBtnVariant::Regular
+                        },
+                        lt_hov,
+                        self.mouse_down,
+                        self.mouse_pos,
+                        self.glass_off(),
+                    );
+                    r.draw_icon(
+                        SfIcon::ListenTogetherPeople,
+                        lt_r.inset(7.5, 7.5),
+                        if lt_tinted {
+                            Color::rgb(255, 255, 255)
+                        } else {
+                            Theme::text_secondary().lerp(Theme::text_primary(), lt_hov_t)
+                        },
+                    );
+                    if lt_active {
+                        let dot_cx = lt_r.right() - 4.5;
+                        let dot_cy = lt_r.y + 4.5;
+                        r.fill_circle(dot_cx, dot_cy, 4.8, Theme::bg_primary());
+                        r.fill_circle(dot_cx, dot_cy, 3.4, Theme::SIGNAL_GREEN);
+                    }
+                    self.hit_regions.push(HitRegion {
+                        rect: lt_r,
+                        action: UiAction::OpenListenTogetherModal,
+                    });
+                }
+                crate::plugins::ui_layout::ResolvedSlot::Builtin("heartbeat") => {
+                    if lt_info.is_none() {
+                        continue;
+                    }
+                    let hb_r = RectF::new(fn_cursor_r - bh, ty, bh, bh);
+                    if hb_r.x < left_guard {
+                        continue;
+                    }
+                    fn_cursor_r = hb_r.x - 8.0;
+                    let hb_hov = hb_r.contains(self.mouse_pos.0, self.mouse_pos.1);
+                    let hb_hov_t = self.eval_hover_alpha(fnv1a_hover_key("tb_fn", "ne_hb"), hb_hov);
+                    r.draw_liquid_glass_floating_button(
+                        hb_r,
+                        br,
+                        GlassBtnVariant::Regular,
+                        hb_hov,
+                        self.mouse_down,
+                        self.mouse_pos,
+                        self.glass_off(),
+                    );
+                    r.draw_icon(
+                        SfIcon::Heartbeat,
+                        hb_r.inset(8.5, 8.5),
+                        Theme::text_secondary().lerp(Theme::text_primary(), hb_hov_t),
+                    );
+                    let (seed_song, seed_playlist) =
+                        if matches!(self.route, PageRoute::ContainerDetail { .. }) {
+                            if let Some(ref det) = self.detail_data {
+                                if (det.kind == "ne-playlist" || det.kind.contains("playlist"))
+                                    && netease_api::is_liked_music_playlist(&det.title, None)
+                                {
+                                    (
+                                        det.tracks.first().map(|t| t.effective_adam_id()),
+                                        Some(det.id.clone()),
+                                    )
+                                } else {
+                                    (None, None)
+                                }
+                            } else {
+                                (None, None)
+                            }
+                        } else {
+                            (None, None)
+                        };
+                    self.hit_regions.push(HitRegion {
+                        rect: hb_r,
+                        action: UiAction::StartNetEaseHeartbeatMode {
+                            song_id: seed_song,
+                            playlist_id: seed_playlist,
+                        },
+                    });
+                }
+                crate::plugins::ui_layout::ResolvedSlot::Plugin(btn) => {
+                    if !self.is_layout_plugin_button_active(&btn.plugin_id) {
+                        continue;
+                    }
+                    let bw = Self::measure_slot_plugin_btn_w(r, btn, bh, 156.0);
+                    let pr = RectF::new(fn_cursor_r - bw, ty, bw, bh);
+                    if pr.x < left_guard {
+                        continue;
+                    }
+                    fn_cursor_r = pr.x - 8.0;
+                    self.draw_top_nav_plugin_btn(r, pr, btn);
+                }
+                _ => {}
             }
-            self.hit_regions.push(HitRegion {
-                rect: hr,
-                action: if has_err_badge || !self.recent_playback_mismatches.is_empty() {
-                    UiAction::OpenSettingsToDiagnostics
-                } else {
-                    UiAction::Navigate(PageRoute::Settings)
-                },
-            });
         }
     }
 
@@ -4084,199 +4573,349 @@ impl AppUi {
         let pill_hov = pill.contains(self.mouse_pos.0, self.mouse_pos.1);
         r.draw_surface_hover_border_highlight(pill, 31.0, pill_hov, false, self.mouse_pos);
 
+        let layout = std::sync::Arc::clone(self.ui_layout.active(
+            self.plugins_ui.effective_safe_mode().bypass_third_party_plugins,
+        ));
         let cy = pill.center_y();
         let is_playing = self.smtc.status == "Playing";
 
-        // Left Transport Cluster (`Shuffle`, `Prev`, `Play/Pause`, `Next`, `Repeat` — smooth Liquid Glass hover!)
-        let mut cx = pill.x + 26.0;
-        let shuf_r = RectF::new(cx - 14.0, cy - 14.0, 28.0, 28.0);
-        let shuf_hov = shuf_r.contains(self.mouse_pos.0, self.mouse_pos.1);
-        let shuf_hov_t = self.eval_hover_alpha(fnv1a_hover_key("mini_btn", "shuf"), shuf_hov);
-        if shuf_hov_t > 0.005 {
-            r.draw_liquid_glass_button_alpha(
-                shuf_r,
-                14.0,
-                GlassBtnVariant::Subtle,
-                shuf_hov,
-                self.mouse_down && shuf_hov,
-                self.mouse_pos,
-                self.glass_off(),
-                shuf_hov_t,
-            );
-        }
-        let shuf_col = if self.shuffle_on {
-            if Theme::is_light() {
-                Theme::accent()
-            } else {
-                Color::rgb(255, 255, 255)
+        // Left Transport Cluster (slot-ordered, 4 DIP gap preserves exact default 180 DIP span!)
+        let mut left_x = pill.x + 12.0;
+        let mut left_count = 0usize;
+        for slot in &layout.player_bar.left {
+            match slot {
+                crate::plugins::ui_layout::ResolvedSlot::Builtin("shuffle") => {
+                    let shuf_r = RectF::new(left_x, cy - 14.0, 28.0, 28.0);
+                    let shuf_hov = shuf_r.contains(self.mouse_pos.0, self.mouse_pos.1);
+                    let shuf_hov_t =
+                        self.eval_hover_alpha(fnv1a_hover_key("mini_btn", "shuf"), shuf_hov);
+                    if shuf_hov_t > 0.005 {
+                        r.draw_liquid_glass_button_alpha(
+                            shuf_r,
+                            14.0,
+                            GlassBtnVariant::Subtle,
+                            shuf_hov,
+                            self.mouse_down && shuf_hov,
+                            self.mouse_pos,
+                            self.glass_off(),
+                            shuf_hov_t,
+                        );
+                    }
+                    let shuf_col = if self.shuffle_on {
+                        if Theme::is_light() {
+                            Theme::accent()
+                        } else {
+                            Color::rgb(255, 255, 255)
+                        }
+                    } else {
+                        Theme::ink(0.56 + 0.30 * shuf_hov_t)
+                    };
+                    r.draw_icon(SfIcon::Shuffle, shuf_r.inset(5.5, 5.5), shuf_col);
+                    if self.shuffle_on {
+                        r.fill_circle(
+                            shuf_r.center_x(),
+                            shuf_r.bottom() + 2.0,
+                            1.8,
+                            if Theme::is_light() {
+                                Theme::accent()
+                            } else {
+                                Color::rgba(255, 255, 255, 0.94)
+                            },
+                        );
+                    }
+                    self.hit_regions.push(HitRegion {
+                        rect: shuf_r,
+                        action: UiAction::ToggleShuffleMode,
+                    });
+                    left_x = shuf_r.right() + 4.0;
+                    left_count += 1;
+                }
+                crate::plugins::ui_layout::ResolvedSlot::Builtin("prev") => {
+                    let prev_r = RectF::new(left_x, cy - 16.0, 32.0, 32.0);
+                    let prev_hov = prev_r.contains(self.mouse_pos.0, self.mouse_pos.1);
+                    let prev_hov_t =
+                        self.eval_hover_alpha(fnv1a_hover_key("mini_btn", "prev"), prev_hov);
+                    if prev_hov_t > 0.005 {
+                        r.draw_liquid_glass_button_alpha(
+                            prev_r,
+                            16.0,
+                            GlassBtnVariant::Regular,
+                            prev_hov,
+                            self.mouse_down && prev_hov,
+                            self.mouse_pos,
+                            self.glass_off(),
+                            prev_hov_t,
+                        );
+                    }
+                    r.draw_icon(SfIcon::Prev, prev_r.inset(7.0, 7.0), Theme::text_primary());
+                    self.hit_regions.push(HitRegion {
+                        rect: prev_r,
+                        action: UiAction::PrevTrack,
+                    });
+                    left_x = prev_r.right() + 4.0;
+                    left_count += 1;
+                }
+                crate::plugins::ui_layout::ResolvedSlot::Builtin("play_pause") => {
+                    let play_r = RectF::new(left_x, cy - 19.0, 38.0, 38.0);
+                    let play_hov = play_r.contains(self.mouse_pos.0, self.mouse_pos.1);
+                    let play_hov_t =
+                        self.eval_hover_alpha(fnv1a_hover_key("mini_btn", "play"), play_hov);
+                    let play_bg_a = if self.playback_loading { 1.0 } else { play_hov_t };
+                    if play_bg_a > 0.005 {
+                        r.draw_liquid_glass_button_alpha(
+                            play_r,
+                            19.0,
+                            GlassBtnVariant::Regular,
+                            play_hov,
+                            self.mouse_down && play_hov,
+                            self.mouse_pos,
+                            self.glass_off(),
+                            play_bg_a,
+                        );
+                    }
+                    if self.playback_loading {
+                        r.draw_loading_spinner(
+                            play_r.center_x(),
+                            cy,
+                            11.5,
+                            self.spinner_phase,
+                            Theme::text_primary(),
+                        );
+                    } else {
+                        r.draw_icon(
+                            if is_playing {
+                                SfIcon::Pause
+                            } else {
+                                SfIcon::Play
+                            },
+                            play_r.inset(7.0, 7.0),
+                            Theme::text_primary(),
+                        );
+                    }
+                    self.hit_regions.push(HitRegion {
+                        rect: play_r,
+                        action: UiAction::TogglePlayPause,
+                    });
+                    left_x = play_r.right() + 4.0;
+                    left_count += 1;
+                }
+                crate::plugins::ui_layout::ResolvedSlot::Builtin("next") => {
+                    let next_r = RectF::new(left_x, cy - 16.0, 32.0, 32.0);
+                    let next_hov = next_r.contains(self.mouse_pos.0, self.mouse_pos.1);
+                    let next_hov_t =
+                        self.eval_hover_alpha(fnv1a_hover_key("mini_btn", "next"), next_hov);
+                    if next_hov_t > 0.005 {
+                        r.draw_liquid_glass_button_alpha(
+                            next_r,
+                            16.0,
+                            GlassBtnVariant::Regular,
+                            next_hov,
+                            self.mouse_down && next_hov,
+                            self.mouse_pos,
+                            self.glass_off(),
+                            next_hov_t,
+                        );
+                    }
+                    r.draw_icon(SfIcon::Next, next_r.inset(7.0, 7.0), Theme::text_primary());
+                    self.hit_regions.push(HitRegion {
+                        rect: next_r,
+                        action: UiAction::NextTrack,
+                    });
+                    left_x = next_r.right() + 4.0;
+                    left_count += 1;
+                }
+                crate::plugins::ui_layout::ResolvedSlot::Builtin("repeat") => {
+                    let rep_r = RectF::new(left_x, cy - 14.0, 28.0, 28.0);
+                    let rep_hov = rep_r.contains(self.mouse_pos.0, self.mouse_pos.1);
+                    let rep_hov_t =
+                        self.eval_hover_alpha(fnv1a_hover_key("mini_btn", "rep"), rep_hov);
+                    let rep_active = self.repeat_mode.is_active() || self.repeat_on;
+                    if rep_hov_t > 0.005 {
+                        r.draw_liquid_glass_button_alpha(
+                            rep_r,
+                            14.0,
+                            GlassBtnVariant::Subtle,
+                            rep_hov,
+                            self.mouse_down && rep_hov,
+                            self.mouse_pos,
+                            self.glass_off(),
+                            rep_hov_t,
+                        );
+                    }
+                    let rep_col = if rep_active {
+                        if Theme::is_light() {
+                            Theme::accent()
+                        } else {
+                            Color::rgb(255, 255, 255)
+                        }
+                    } else {
+                        Theme::ink(0.56 + 0.30 * rep_hov_t)
+                    };
+                    r.draw_icon(
+                        if self.repeat_mode.is_one() {
+                            SfIcon::RepeatOne
+                        } else {
+                            SfIcon::Repeat
+                        },
+                        rep_r.inset(5.5, 5.5),
+                        rep_col,
+                    );
+                    if rep_active {
+                        r.fill_circle(
+                            rep_r.center_x(),
+                            rep_r.bottom() + 2.0,
+                            1.8,
+                            if Theme::is_light() {
+                                Theme::accent()
+                            } else {
+                                Color::rgba(255, 255, 255, 0.94)
+                            },
+                        );
+                    }
+                    self.hit_regions.push(HitRegion {
+                        rect: rep_r,
+                        action: UiAction::ToggleRepeatMode,
+                    });
+                    left_x = rep_r.right() + 4.0;
+                    left_count += 1;
+                }
+                crate::plugins::ui_layout::ResolvedSlot::Plugin(btn) => {
+                    if self.is_layout_plugin_button_active(&btn.plugin_id) {
+                        let bw = Self::measure_slot_plugin_btn_w(r, btn, 30.0, 120.0);
+                        let pr = RectF::new(left_x, cy - 15.0, bw, 30.0);
+                        self.draw_player_bar_plugin_btn(r, pr, btn);
+                        left_x = pr.right() + 4.0;
+                        left_count += 1;
+                    }
+                }
+                _ => {}
             }
+        }
+
+        // Center-Left: Optional Album Cover Thumbnail (42x42 rounded 8px)
+        let art_x = if left_count > 0 {
+            left_x + 4.0 // 4.0 existing gap + 4.0 = 8.0 DIP past last left button
         } else {
-            Theme::ink(0.56 + 0.30 * shuf_hov_t)
+            pill.x + 16.0
         };
-        r.draw_icon(SfIcon::Shuffle, shuf_r.inset(5.5, 5.5), shuf_col);
-        if self.shuffle_on {
-            r.fill_circle(
-                shuf_r.center_x(),
-                shuf_r.bottom() + 2.0,
-                1.8,
-                if Theme::is_light() {
-                    Theme::accent()
-                } else {
-                    Color::rgba(255, 255, 255, 0.94)
-                },
-            );
-        }
-        self.hit_regions.push(HitRegion {
-            rect: shuf_r,
-            action: UiAction::ToggleShuffleMode,
-        });
-        cx += 34.0;
-
-        let prev_r = RectF::new(cx - 16.0, cy - 16.0, 32.0, 32.0);
-        let prev_hov = prev_r.contains(self.mouse_pos.0, self.mouse_pos.1);
-        let prev_hov_t = self.eval_hover_alpha(fnv1a_hover_key("mini_btn", "prev"), prev_hov);
-        if prev_hov_t > 0.005 {
-            r.draw_liquid_glass_button_alpha(
-                prev_r,
-                16.0,
-                GlassBtnVariant::Regular,
-                prev_hov,
-                self.mouse_down && prev_hov,
-                self.mouse_pos,
-                self.glass_off(),
-                prev_hov_t,
-            );
-        }
-        r.draw_icon(SfIcon::Prev, prev_r.inset(7.0, 7.0), Theme::text_primary());
-        self.hit_regions.push(HitRegion {
-            rect: prev_r,
-            action: UiAction::PrevTrack,
-        });
-        cx += 38.0;
-
-        let play_r = RectF::new(cx - 19.0, cy - 19.0, 38.0, 38.0);
-        let play_hov = play_r.contains(self.mouse_pos.0, self.mouse_pos.1);
-        let play_hov_t = self.eval_hover_alpha(fnv1a_hover_key("mini_btn", "play"), play_hov);
-        let play_bg_a = if self.playback_loading { 1.0 } else { play_hov_t };
-        if play_bg_a > 0.005 {
-            r.draw_liquid_glass_button_alpha(
-                play_r,
-                19.0,
-                GlassBtnVariant::Regular,
-                play_hov,
-                self.mouse_down && play_hov,
-                self.mouse_pos,
-                self.glass_off(),
-                play_bg_a,
-            );
-        }
-        if self.playback_loading {
-            r.draw_loading_spinner(cx, cy, 11.5, self.spinner_phase, Theme::text_primary());
+        let meta_x = if layout.player_bar.hide_cover {
+            art_x
         } else {
-            r.draw_icon(
-                if is_playing {
-                    SfIcon::Pause
-                } else {
-                    SfIcon::Play
-                },
-                play_r.inset(7.0, 7.0),
-                Theme::text_primary(),
-            );
-        }
-        self.hit_regions.push(HitRegion {
-            rect: play_r,
-            action: UiAction::TogglePlayPause,
-        });
-        cx += 38.0;
-
-        let next_r = RectF::new(cx - 16.0, cy - 16.0, 32.0, 32.0);
-        let next_hov = next_r.contains(self.mouse_pos.0, self.mouse_pos.1);
-        let next_hov_t = self.eval_hover_alpha(fnv1a_hover_key("mini_btn", "next"), next_hov);
-        if next_hov_t > 0.005 {
-            r.draw_liquid_glass_button_alpha(
-                next_r,
-                16.0,
-                GlassBtnVariant::Regular,
-                next_hov,
-                self.mouse_down && next_hov,
-                self.mouse_pos,
-                self.glass_off(),
-                next_hov_t,
-            );
-        }
-        r.draw_icon(SfIcon::Next, next_r.inset(7.0, 7.0), Theme::text_primary());
-        self.hit_regions.push(HitRegion {
-            rect: next_r,
-            action: UiAction::NextTrack,
-        });
-        cx += 34.0;
-
-        let rep_r = RectF::new(cx - 14.0, cy - 14.0, 28.0, 28.0);
-        let rep_hov = rep_r.contains(self.mouse_pos.0, self.mouse_pos.1);
-        let rep_hov_t = self.eval_hover_alpha(fnv1a_hover_key("mini_btn", "rep"), rep_hov);
-        let rep_active = self.repeat_mode.is_active() || self.repeat_on;
-        if rep_hov_t > 0.005 {
-            r.draw_liquid_glass_button_alpha(
-                rep_r,
-                14.0,
-                GlassBtnVariant::Subtle,
-                rep_hov,
-                self.mouse_down && rep_hov,
-                self.mouse_pos,
-                self.glass_off(),
-                rep_hov_t,
-            );
-        }
-        let rep_col = if rep_active {
-            if Theme::is_light() {
-                Theme::accent()
-            } else {
-                Color::rgb(255, 255, 255)
+            let art_rect = RectF::new(art_x, cy - 21.0, 42.0, 42.0);
+            if let Some(ref u) = self.smtc.artwork_url.clone() {
+                self.request_artwork_sized(r, u, false, 160);
             }
-        } else {
-            Theme::ink(0.56 + 0.30 * rep_hov_t)
+            let drew_cov = self
+                .smtc
+                .artwork_url
+                .as_deref()
+                .map(|u| r.draw_rounded_artwork(u, false, art_rect, 8.0, 1.0))
+                .unwrap_or(false);
+            if !drew_cov {
+                r.fill_rounded_rect(art_rect, 8.0, Theme::control_fill());
+                r.draw_icon(SfIcon::MusicNote, art_rect.inset(11.0, 11.0), Theme::text_muted());
+            }
+            art_rect.right() + 12.0
         };
-        r.draw_icon(
-            if self.repeat_mode.is_one() {
-                SfIcon::RepeatOne
-            } else {
-                SfIcon::Repeat
-            },
-            rep_r.inset(5.5, 5.5),
-            rep_col,
-        );
-        if rep_active {
-            r.fill_circle(
-                rep_r.center_x(),
-                rep_r.bottom() + 2.0,
-                1.8,
-                if Theme::is_light() {
-                    Theme::accent()
-                } else {
-                    Color::rgba(255, 255, 255, 0.94)
-                },
-            );
-        }
-        self.hit_regions.push(HitRegion {
-            rect: rep_r,
-            action: UiAction::ToggleRepeatMode,
-        });
 
-        // Center-Left: Album Cover Thumbnail (42x42 rounded 8px) + Title & Artist
-        let art_x = cx + 22.0;
-        let art_rect = RectF::new(art_x, cy - 21.0, 42.0, 42.0);
-        if let Some(ref u) = self.smtc.artwork_url.clone() {
-            self.request_artwork_sized(r, u, false, 160);
-        }
-        let drew_cov = self
-            .smtc
-            .artwork_url
-            .as_deref()
-            .map(|u| r.draw_rounded_artwork(u, false, art_rect, 8.0, 1.0))
-            .unwrap_or(false);
-        if !drew_cov {
-            r.fill_rounded_rect(art_rect, 8.0, Theme::control_fill());
-            r.draw_icon(SfIcon::MusicNote, art_rect.inset(11.0, 11.0), Theme::text_muted());
+        // Right Cluster (slot-ordered, right-aligned so `meta_rect` & progress bar flex cleanly)
+        let mut r_cursor = pill.right() - 18.0;
+        let mut right_count = 0usize;
+        let min_meta_right = meta_x + 76.0;
+        for slot in layout.player_bar.right.iter().rev() {
+            match slot {
+                crate::plugins::ui_layout::ResolvedSlot::Builtin(id) => {
+                    let (btn_key, ic_opt, active, act) = match *id {
+                        "more" => (
+                            "more",
+                            Some(SfIcon::MoreDots),
+                            self.show_more_popover,
+                            UiAction::ToggleMorePopover,
+                        ),
+                        "desktop_lyrics" => (
+                            "dl",
+                            None,
+                            self.settings.desktop_lyrics_enabled,
+                            UiAction::ToggleDesktopLyrics,
+                        ),
+                        "lyrics" => (
+                            "lyr",
+                            Some(SfIcon::LyricsBubble),
+                            self.show_lyrics_overlay,
+                            UiAction::ToggleLyricsOverlay,
+                        ),
+                        "queue" => (
+                            "queue",
+                            Some(SfIcon::QueueList),
+                            self.show_queue_popover,
+                            UiAction::ToggleQueuePopover,
+                        ),
+                        _ => continue,
+                    };
+                    let br = RectF::new(r_cursor - 32.0, cy - 16.0, 32.0, 32.0);
+                    r_cursor = br.x - 4.0;
+                    right_count += 1;
+                    if *id == "more" {
+                        self.more_popover_anchor = br;
+                    } else if *id == "queue" {
+                        self.queue_popover_anchor = br;
+                    }
+                    let bhov = br.contains(self.mouse_pos.0, self.mouse_pos.1);
+                    let bhov_t = self.eval_hover_alpha(fnv1a_hover_key("mini_btn", btn_key), bhov);
+                    let bg_op = if active { 1.0 } else { bhov_t };
+                    if bg_op > 0.005 {
+                        r.draw_liquid_glass_button_alpha(
+                            br,
+                            16.0,
+                            if active {
+                                GlassBtnVariant::Tinted(Theme::accent())
+                            } else {
+                                GlassBtnVariant::Regular
+                            },
+                            bhov,
+                            self.mouse_down && bhov,
+                            self.mouse_pos,
+                            self.glass_off(),
+                            bg_op,
+                        );
+                    }
+                    let fg = if active {
+                        Color::rgb(255, 255, 255)
+                    } else {
+                        Theme::text_primary()
+                    };
+                    if let Some(ic) = ic_opt {
+                        r.draw_icon(ic, br.inset(7.0, 7.0), fg);
+                    } else {
+                        r.draw_text("词", br, 13.5, 700, fg, TextAlign::Center, true, false);
+                        if active && self.settings.desktop_lyrics_locked {
+                            r.fill_circle(
+                                br.right() - 5.5,
+                                br.y + 5.5,
+                                3.0,
+                                Color::rgb(255, 159, 10),
+                            );
+                        }
+                    }
+                    self.hit_regions.push(HitRegion {
+                        rect: br,
+                        action: act,
+                    });
+                }
+                crate::plugins::ui_layout::ResolvedSlot::Plugin(btn) => {
+                    if !self.is_layout_plugin_button_active(&btn.plugin_id) {
+                        continue;
+                    }
+                    let bw = Self::measure_slot_plugin_btn_w(r, btn, 32.0, 124.0);
+                    let pr = RectF::new(r_cursor - bw, cy - 16.0, bw, 32.0);
+                    if pr.x < min_meta_right {
+                        continue;
+                    }
+                    r_cursor = pr.x - 4.0;
+                    right_count += 1;
+                    self.draw_player_bar_plugin_btn(r, pr, btn);
+                }
+            }
         }
 
         let show_bili_video_pill = self.is_playing_bilibili_track();
@@ -4287,7 +4926,11 @@ impl AppUi {
         } else {
             0.0
         };
-        let right_cluster_start = pill.right() - 158.0;
+        let right_cluster_start = if right_count > 0 {
+            r_cursor + 4.0
+        } else {
+            pill.right() - 16.0
+        };
         let extra_pills_w = (if sleep_badge_w > 0.0 {
             sleep_badge_w + 10.0
         } else {
@@ -4299,9 +4942,9 @@ impl AppUi {
         });
         let meta_right_limit = right_cluster_start - extra_pills_w;
         let meta_rect = RectF::new(
-            art_rect.right() + 12.0,
+            meta_x,
             pill.y + 8.0,
-            (meta_right_limit - art_rect.right() - 18.0).max(60.0),
+            (meta_right_limit - meta_x - 6.0).max(60.0),
             pill.h - 18.0,
         );
 
@@ -4369,9 +5012,9 @@ impl AppUi {
 
         // Clicking cover or song metadata opens LyricsBlossom Immersive Synced Lyrics View!
         let open_lyrics_zone = RectF::new(
-            art_rect.x,
+            art_x,
             pill.y + 4.0,
-            (meta_rect.right() - art_rect.x).max(44.0),
+            (meta_rect.right() - art_x).max(44.0),
             pill.h - 16.0,
         );
         self.hit_regions.push(HitRegion {
@@ -4381,12 +5024,12 @@ impl AppUi {
 
         // Progress bar hairline along bottom of track info (indeterminate shimmer while buffering!)
         let pb = RectF::new(
-            art_rect.x,
+            art_x,
             pill.bottom() - 6.0,
-            right_cluster_start - art_rect.x - 8.0,
+            right_cluster_start - art_x - 8.0,
             3.0,
         );
-        if pb.w > 40.0 {
+        if !layout.player_bar.hide_progress && pb.w > 40.0 {
             let pb_track_col = if Theme::is_light() {
                 Color::rgba(0, 0, 0, 0.12)
             } else {
@@ -4502,86 +5145,6 @@ impl AppUi {
             });
         }
 
-        // Right Cluster: `•••` (Volume/Output/Sleep Timer), `词` (Desktop Lyrics), `LyricsBubble`, `QueueList` (Up Next)
-        let more_br = RectF::new(right_cluster_start, cy - 16.0, 32.0, 32.0);
-        self.more_popover_anchor = more_br;
-        let dl_br = RectF::new(right_cluster_start + 36.0, cy - 16.0, 32.0, 32.0);
-        let lyr_br = RectF::new(right_cluster_start + 72.0, cy - 16.0, 32.0, 32.0);
-        let queue_br = RectF::new(right_cluster_start + 108.0, cy - 16.0, 32.0, 32.0);
-        self.queue_popover_anchor = queue_br;
-
-        for (btn_key, br, ic_opt, active, act) in [
-            (
-                "more",
-                more_br,
-                Some(SfIcon::MoreDots),
-                self.show_more_popover,
-                UiAction::ToggleMorePopover,
-            ),
-            (
-                "dl",
-                dl_br,
-                None,
-                self.settings.desktop_lyrics_enabled,
-                UiAction::ToggleDesktopLyrics,
-            ),
-            (
-                "lyr",
-                lyr_br,
-                Some(SfIcon::LyricsBubble),
-                self.show_lyrics_overlay,
-                UiAction::ToggleLyricsOverlay,
-            ),
-            (
-                "queue",
-                queue_br,
-                Some(SfIcon::QueueList),
-                self.show_queue_popover,
-                UiAction::ToggleQueuePopover,
-            ),
-        ] {
-            let bhov = br.contains(self.mouse_pos.0, self.mouse_pos.1);
-            let bhov_t = self.eval_hover_alpha(fnv1a_hover_key("mini_btn", btn_key), bhov);
-            let bg_op = if active { 1.0 } else { bhov_t };
-            if bg_op > 0.005 {
-                r.draw_liquid_glass_button_alpha(
-                    br,
-                    16.0,
-                    if active {
-                        GlassBtnVariant::Tinted(Theme::accent())
-                    } else {
-                        GlassBtnVariant::Regular
-                    },
-                    bhov,
-                    self.mouse_down && bhov,
-                    self.mouse_pos,
-                    self.glass_off(),
-                    bg_op,
-                );
-            }
-            let fg = if active {
-                Color::rgb(255, 255, 255)
-            } else {
-                Theme::text_primary()
-            };
-            if let Some(ic) = ic_opt {
-                r.draw_icon(ic, br.inset(7.0, 7.0), fg);
-            } else {
-                r.draw_text("词", br, 13.5, 700, fg, TextAlign::Center, true, false);
-                if active && self.settings.desktop_lyrics_locked {
-                    r.fill_circle(
-                        br.right() - 5.5,
-                        br.y + 5.5,
-                        3.0,
-                        Color::rgb(255, 159, 10),
-                    );
-                }
-            }
-            self.hit_regions.push(HitRegion {
-                rect: br,
-                action: act,
-            });
-        }
     }
 }
 
@@ -4643,5 +5206,275 @@ mod sidebar_zero_copy_tests {
         // Non-Apple Music backend returns no virtual extras.
         ui.settings.playback_backend = PlaybackBackend::Local;
         assert!(ui.sidebar_virtual_playlist_extras(&ui.sidebar_playlists).is_empty());
+    }
+
+    #[test]
+    fn offscreen_d2d_json_slot_layout_reorder_inject_and_safemode_proof() {
+        use crate::plugins::{
+            PluginCapability, PluginKind, PluginRuntimeStatus, PluginSummary, SafeModePolicy,
+            SafeModeReason,
+        };
+
+        let mk_plugin = |id: &str, enabled: bool, trusted: bool| PluginSummary {
+            id: id.to_string(),
+            name: id.to_string(),
+            version: "1.0.0".to_string(),
+            author: "Tester".to_string(),
+            description: String::new(),
+            kind: PluginKind::ScriptJs,
+            capabilities: vec![PluginCapability::ExtensionHooks],
+            dir: std::path::PathBuf::from("plugins").join(id),
+            manifest: None,
+            enabled,
+            trusted,
+            status: if !trusted {
+                PluginRuntimeStatus::AwaitingTrust
+            } else if enabled {
+                PluginRuntimeStatus::Active
+            } else {
+                PluginRuntimeStatus::Disabled
+            },
+            requires_trust: !trusted,
+        };
+
+        let mut ui = AppUi::new(0);
+        ui.settings.language = AppLanguage::ZhCn;
+        i18n::set_active_language(AppLanguage::ZhCn);
+        ui.settings.reduce_motion = true;
+        ui.settings.sidebar_collapsed = false;
+        ui.settings.reduce_transparency = false;
+        ui.settings.playback_backend = PlaybackBackend::AppleMusicNative;
+        ui.sidebar_open_spring.snap(1.0);
+        ui.route = PageRoute::Home;
+        ui.route_trans = 1.0;
+        ui.smtc.active = true;
+        ui.smtc.title = "Midnight City".to_string();
+        ui.smtc.artist = "M83".to_string();
+        ui.smtc.album = "Hurry Up, We're Dreaming".to_string();
+        ui.smtc.status = "Playing".to_string();
+        ui.smtc.duration_sec = 243.0;
+        ui.smtc.position_sec = 92.0;
+        ui.plugins_ui.test_only = true;
+        ui.plugins_ui.apply_snapshot(
+            vec![
+                mk_plugin("com.example.active", true, true),
+                mk_plugin("com.example.disabled", false, true),
+                mk_plugin("com.example.untrusted", true, false),
+            ],
+            HashMap::new(),
+            HashMap::new(),
+        );
+
+        let (hwnd, com_init) = unsafe {
+            use windows::core::w;
+            use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+            use windows::Win32::UI::WindowsAndMessaging::{
+                CreateWindowExW, WS_EX_TOOLWINDOW, WS_POPUP,
+            };
+            let com_init = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
+            let hwnd = CreateWindowExW(
+                WS_EX_TOOLWINDOW,
+                w!("STATIC"),
+                w!("AMLightLayoutSlotsProof"),
+                WS_POPUP,
+                -32000,
+                -32000,
+                1280,
+                820,
+                None,
+                None,
+                None,
+                None,
+            )
+            .expect("CreateWindowExW");
+            (hwnd, com_init)
+        };
+        let mut renderer = D2DRenderer::new(hwnd, 1280, 820, 1.0).expect("D2DRenderer::new");
+        renderer.resize(1280, 820, 1.0);
+        ui.settings.set_surface_style(UiSurfaceStyle::LiquidGlass);
+        ui.settings.theme_mode = AppThemeMode::Dark;
+        Theme::set_light_mode(false);
+        renderer.set_light_mode(false);
+
+        let proof_dir = std::env::var("AM_LIGHT_PROOF_DIR")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(std::path::PathBuf::from);
+        if let Some(ref dir) = proof_dir {
+            let _ = std::fs::create_dir_all(dir);
+        }
+
+        let find_x = |hits: &[HitRegion], pred: &dyn Fn(&HitRegion) -> bool| -> Option<f32> {
+            hits.iter().find(|h| pred(h)).map(|h| h.rect.x)
+        };
+        let find_y = |hits: &[HitRegion], pred: &dyn Fn(&HitRegion) -> bool| -> Option<f32> {
+            hits.iter().find(|h| pred(h)).map(|h| h.rect.y)
+        };
+        let is_plugin_act = |h: &HitRegion, pid: &str, aid: &str| {
+            matches!(
+                &h.action,
+                UiAction::PluginInvokeMenuAction { plugin_id, action_id, .. }
+                if plugin_id == pid && action_id == aid
+            )
+        };
+
+        // 1. Default layout
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+        assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+        let d_min = find_x(&ui.hit_regions, &|h| matches!(h.action, UiAction::WindowMinimize)).unwrap();
+        let d_max = find_x(&ui.hit_regions, &|h| matches!(h.action, UiAction::WindowToggleMaximize)).unwrap();
+        let d_cls = find_x(&ui.hit_regions, &|h| matches!(h.action, UiAction::WindowClose)).unwrap();
+        assert!(d_min < d_max && d_max < d_cls, "default win controls order: {d_min}, {d_max}, {d_cls}");
+        let d_shuf = find_x(&ui.hit_regions, &|h| matches!(h.action, UiAction::ToggleShuffleMode)).unwrap();
+        let d_prev = find_x(&ui.hit_regions, &|h| matches!(h.action, UiAction::PrevTrack)).unwrap();
+        let d_play = find_x(&ui.hit_regions, &|h| matches!(h.action, UiAction::TogglePlayPause)).unwrap();
+        let d_next = find_x(&ui.hit_regions, &|h| matches!(h.action, UiAction::NextTrack)).unwrap();
+        assert!(d_shuf < d_prev && d_prev < d_play && d_play < d_next);
+        let d_home_y = find_y(&ui.hit_regions, &|h| matches!(h.action, UiAction::Navigate(PageRoute::Home))).unwrap();
+        let d_viz_y = find_y(&ui.hit_regions, &|h| matches!(h.action, UiAction::Navigate(PageRoute::Visualizer))).unwrap();
+        let d_lib_y = find_y(&ui.hit_regions, &|h| matches!(h.action, UiAction::ToggleSectionLibrary)).unwrap();
+        assert!(d_home_y < d_viz_y && d_viz_y < d_lib_y);
+        assert!(!ui.hit_regions.iter().any(|h| matches!(h.action, UiAction::PluginInvokeMenuAction { .. })));
+
+        // 2. Custom layout: reorder, hide, inject enabled+trusted plugin, reject disabled/untrusted
+        let custom_json = serde_json::json!({
+            "schema_version": 1,
+            "sidebar": {
+                "sections": ["library", "primary", "playlists"],
+                "primary": [
+                    "viz",
+                    "home",
+                    { "type": "plugin", "id": "sb_ok", "plugin_id": "com.example.active", "action_id": "sb_row", "label": "听歌统计", "icon": "sparkles" },
+                    { "type": "plugin", "id": "sb_off", "plugin_id": "com.example.disabled", "action_id": "nope", "label": "禁用项", "icon": "star" }
+                ],
+                "hidden": ["radio"]
+            },
+            "top_floating_nav": {
+                "left": [
+                    "sidebar_toggle",
+                    { "type": "plugin", "id": "tl_ok", "plugin_id": "com.example.active", "action_id": "top_l", "label": "快捷", "icon": "sparkles", "show_label": true }
+                ],
+                "right": [
+                    { "type": "plugin", "id": "tr_ok", "plugin_id": "com.example.active", "action_id": "top_r", "label": "笔记", "icon": "star", "show_label": false },
+                    "settings",
+                    "minimal_mode"
+                ],
+                "window_controls": ["close", "minimize", "maximize"],
+                "hidden": ["back"]
+            },
+            "player_bar": {
+                "left": [
+                    "next",
+                    "play_pause",
+                    "prev",
+                    { "type": "plugin", "id": "pl_ok", "plugin_id": "com.example.active", "action_id": "pb_l", "label": "打卡", "icon": "heart" }
+                ],
+                "right": [
+                    "queue",
+                    "lyrics",
+                    { "type": "plugin", "id": "pr_bad", "plugin_id": "com.example.untrusted", "action_id": "nope", "label": "未信任", "icon": "star" }
+                ],
+                "hidden": ["shuffle", "more"]
+            },
+            "mini_capsule": {
+                "order": [
+                    "play_pause",
+                    { "type": "plugin", "id": "mc_ok", "plugin_id": "com.example.active", "action_id": "mini_btn", "label": "收藏", "icon": "star" },
+                    "meta",
+                    "cover",
+                    { "type": "plugin", "id": "mc_off", "plugin_id": "com.example.disabled", "action_id": "nope", "label": "禁用", "icon": "star" }
+                ]
+            }
+        })
+        .to_string();
+        ui.ui_layout.apply_json_str(&custom_json).expect("apply custom layout");
+
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+        assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+        let c_cls = find_x(&ui.hit_regions, &|h| matches!(h.action, UiAction::WindowClose)).unwrap();
+        let c_min = find_x(&ui.hit_regions, &|h| matches!(h.action, UiAction::WindowMinimize)).unwrap();
+        let c_max = find_x(&ui.hit_regions, &|h| matches!(h.action, UiAction::WindowToggleMaximize)).unwrap();
+        assert!(c_cls < c_min && c_min < c_max, "custom win controls order: {c_cls}, {c_min}, {c_max}");
+        let c_set = find_x(&ui.hit_regions, &|h| {
+            matches!(h.action, UiAction::Navigate(PageRoute::Settings)) && h.rect.y < 80.0
+        })
+        .unwrap();
+        let c_mini = find_x(&ui.hit_regions, &|h| {
+            matches!(h.action, UiAction::ToggleMinimalMode) && h.rect.y < 80.0
+        })
+        .unwrap();
+        let c_tr = find_x(&ui.hit_regions, &|h| {
+            is_plugin_act(h, "com.example.active", "top_r") && h.rect.y < 80.0
+        })
+        .unwrap();
+        assert!(
+            c_tr < c_set && c_set < c_mini,
+            "top_floating_nav.right order: tr={c_tr}, set={c_set}, mini={c_mini}"
+        );
+        let c_next = find_x(&ui.hit_regions, &|h| matches!(h.action, UiAction::NextTrack)).unwrap();
+        let c_play = find_x(&ui.hit_regions, &|h| matches!(h.action, UiAction::TogglePlayPause)).unwrap();
+        let c_prev = find_x(&ui.hit_regions, &|h| matches!(h.action, UiAction::PrevTrack)).unwrap();
+        let c_pbl = find_x(&ui.hit_regions, &|h| is_plugin_act(h, "com.example.active", "pb_l")).unwrap();
+        assert!(c_next < c_play && c_play < c_prev && c_prev < c_pbl);
+        let c_q = find_x(&ui.hit_regions, &|h| matches!(h.action, UiAction::ToggleQueuePopover)).unwrap();
+        let c_lyr = find_x(&ui.hit_regions, &|h| matches!(h.action, UiAction::ToggleLyricsOverlay) && h.rect.w <= 40.0).unwrap();
+        assert!(c_q < c_lyr, "queue should be left of lyrics: {c_q} vs {c_lyr}");
+        assert!(find_x(&ui.hit_regions, &|h| matches!(h.action, UiAction::ToggleShuffleMode)).is_none());
+        assert!(find_x(&ui.hit_regions, &|h| matches!(h.action, UiAction::ToggleMorePopover)).is_none());
+        assert!(find_y(&ui.hit_regions, &|h| matches!(h.action, UiAction::Navigate(PageRoute::Radio))).is_none());
+        let c_lib_y = find_y(&ui.hit_regions, &|h| matches!(h.action, UiAction::ToggleSectionLibrary)).unwrap();
+        let c_viz_y = find_y(&ui.hit_regions, &|h| matches!(h.action, UiAction::Navigate(PageRoute::Visualizer))).unwrap();
+        let c_home_y = find_y(&ui.hit_regions, &|h| matches!(h.action, UiAction::Navigate(PageRoute::Home))).unwrap();
+        assert!(c_lib_y < c_viz_y && c_viz_y < c_home_y, "sidebar reorder: lib={c_lib_y}, viz={c_viz_y}, home={c_home_y}");
+        assert!(ui.hit_regions.iter().any(|h| is_plugin_act(h, "com.example.active", "sb_row")));
+        assert!(ui.hit_regions.iter().any(|h| is_plugin_act(h, "com.example.active", "top_l")));
+        assert!(!ui.hit_regions.iter().any(|h| matches!(&h.action, UiAction::PluginInvokeMenuAction { plugin_id, .. } if plugin_id != "com.example.active")));
+        if let Some(ref dir) = proof_dir {
+            renderer
+                .save_backbuffer_to_png(&dir.join("layout_slots_custom_main_1280x820.png"))
+                .expect("save layout_slots_custom_main_1280x820.png");
+        }
+
+        // 3. Minimal Mode capsule at 300x300
+        ui.set_minimal_mode(true);
+        renderer.resize(300, 300, 1.0);
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+        assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+        let m_play = find_x(&ui.hit_regions, &|h| matches!(h.action, UiAction::TogglePlayPause)).unwrap();
+        let m_btn = find_x(&ui.hit_regions, &|h| is_plugin_act(h, "com.example.active", "mini_btn")).unwrap();
+        assert!(m_play < m_btn, "mini capsule order: play={m_play}, plugin={m_btn}");
+        assert!(!ui.hit_regions.iter().any(|h| matches!(&h.action, UiAction::PluginInvokeMenuAction { plugin_id, .. } if plugin_id == "com.example.disabled")));
+        if let Some(ref dir) = proof_dir {
+            renderer
+                .save_backbuffer_to_png(&dir.join("layout_slots_custom_mini_300x300.png"))
+                .expect("save layout_slots_custom_mini_300x300.png");
+        }
+
+        // 4. Safe Mode immediately falls back to default and drops all plugin buttons
+        ui.set_minimal_mode(false);
+        renderer.resize(1280, 820, 1.0);
+        ui.plugins_ui.safe_mode_override = Some(SafeModePolicy::active_with(SafeModeReason::CliFlag));
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+        assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+        let s_min = find_x(&ui.hit_regions, &|h| matches!(h.action, UiAction::WindowMinimize)).unwrap();
+        let s_max = find_x(&ui.hit_regions, &|h| matches!(h.action, UiAction::WindowToggleMaximize)).unwrap();
+        let s_cls = find_x(&ui.hit_regions, &|h| matches!(h.action, UiAction::WindowClose)).unwrap();
+        assert!(s_min < s_max && s_max < s_cls);
+        let s_home_y = find_y(&ui.hit_regions, &|h| matches!(h.action, UiAction::Navigate(PageRoute::Home))).unwrap();
+        let s_viz_y = find_y(&ui.hit_regions, &|h| matches!(h.action, UiAction::Navigate(PageRoute::Visualizer))).unwrap();
+        assert!(s_home_y < s_viz_y);
+        assert!(find_y(&ui.hit_regions, &|h| matches!(h.action, UiAction::Navigate(PageRoute::Radio))).is_some());
+        assert!(find_x(&ui.hit_regions, &|h| matches!(h.action, UiAction::ToggleShuffleMode)).is_some());
+        assert!(!ui.hit_regions.iter().any(|h| matches!(h.action, UiAction::PluginInvokeMenuAction { .. })));
+
+        drop(renderer);
+        unsafe {
+            use windows::Win32::System::Com::CoUninitialize;
+            use windows::Win32::UI::WindowsAndMessaging::DestroyWindow;
+            let _ = DestroyWindow(hwnd);
+            if com_init {
+                CoUninitialize();
+            }
+        }
     }
 }

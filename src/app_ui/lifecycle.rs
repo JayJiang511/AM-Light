@@ -708,6 +708,7 @@ impl AppUi {
                 ..Default::default()
             },
             plugins_ui: page_plugins::PluginsUiState::new(),
+            ui_layout: crate::plugins::ui_layout::UiLayoutManager::new_in_memory(),
             lyrics_canvas_host: crate::plugins::lyrics_canvas::LyricsCanvasHost::new(),
             lyrics_webview_host: crate::plugins::lyrics_webview::LyricsWebViewHost::new(),
             webview_last_plugin_id: String::new(),
@@ -723,6 +724,9 @@ impl AppUi {
         if wake_hwnd != 0 {
             if !crate::paths::is_test_sandbox() {
                 ui.ensure_plugins_loaded();
+                let safe_mode = crate::plugins::safe_mode_policy().bypass_third_party_plugins;
+                ui.ui_layout
+                    .attach_file(crate::paths::ui_layout_path(), safe_mode, true, wake_hwnd);
             }
             ui.motion_art.set_wake_hwnd(wake_hwnd);
             ui.bili_video_engine.set_wake_hwnd(wake_hwnd);
@@ -1130,6 +1134,7 @@ impl AppUi {
             mon.stop();
         }
         local_media::stop_watcher();
+        self.ui_layout.stop_watching();
         self.unmount_lyrics_webview();
         crate::plugins::bridge::shutdown_rpc_plugins();
         crate::plugins::companion_gateway::stop();

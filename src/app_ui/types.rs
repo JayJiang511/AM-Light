@@ -1309,6 +1309,9 @@ pub enum UiAction {
     PluginImportFolder,
     PluginRescan,
     PluginOpenDir,
+    PluginOpenItemDir(String),
+    PluginOpenConfigFile(String),
+    PluginOpenEntryFile(String),
     PluginSetEnabled {
         id: String,
         enabled: bool,
@@ -1374,6 +1377,10 @@ pub enum UiAction {
         key: String,
     },
     SelectPluginBackend(backends::BackendId),
+    // Declarative JSON UI slot layout actions
+    LayoutOpenFile,
+    LayoutReload,
+    LayoutResetDefault,
     // --- Phase 5 Companion Gateway ---
     ToggleCompanionGateway,
     CopyCompanionToken,

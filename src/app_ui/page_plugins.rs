@@ -17,6 +17,7 @@ use crate::plugins::{
 };
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
+use std::path::Path;
 use std::sync::Arc;
 
 const MAX_URL_INPUT_BYTES: usize = 2048;
@@ -513,6 +514,151 @@ fn capability_label(cap: PluginCapability) -> &'static str {
     }
 }
 
+fn plugin_kind_label(kind: PluginKind) -> &'static str {
+    match kind {
+        PluginKind::ScriptJs => "JS 脚本",
+        PluginKind::Subprocess => "子进程扩展",
+        PluginKind::Theme => "主题包 (.amtheme.json)",
+        PluginKind::LyricsPreset => "歌词预设 (.amlyrics.json)",
+        PluginKind::Visualizer => "HLSL 着色器 (.amviz)",
+        PluginKind::LyricsCanvas => "原生画布歌词",
+        PluginKind::LyricsWebView => "WebView2 网页歌词",
+        PluginKind::AudioDsp => "原生音频 DSP (.clap)",
+        PluginKind::Bundle => "扩展包",
+    }
+}
+
+/// Returns the primary contextual settings/feature destination for a plugin card, if applicable.
+pub(in crate::app_ui) fn plugin_jump_target(
+    summary: &PluginSummary,
+) -> Option<(&'static str, UiAction)> {
+    let has = |cap: PluginCapability| summary.capabilities.contains(&cap);
+    if summary.kind == PluginKind::Theme || has(PluginCapability::Theme) {
+        Some((
+            "前往外观",
+            UiAction::OpenSettingsSubpage(SettingsSectionId::Appearance),
+        ))
+    } else if matches!(
+        summary.kind,
+        PluginKind::LyricsPreset | PluginKind::LyricsCanvas | PluginKind::LyricsWebView
+    ) || has(PluginCapability::LyricsPreset)
+        || has(PluginCapability::LyricsCanvas)
+        || has(PluginCapability::LyricsWebView)
+    {
+        Some((
+            "前往歌词",
+            UiAction::OpenSettingsSubpage(SettingsSectionId::Lyrics),
+        ))
+    } else if summary.kind == PluginKind::Visualizer || has(PluginCapability::Visualizer) {
+        Some(("打开可视化", UiAction::Navigate(PageRoute::Visualizer)))
+    } else if has(PluginCapability::MusicSource) {
+        Some((
+            "前往音源",
+            UiAction::OpenSettingsSubpage(SettingsSectionId::Sources),
+        ))
+    } else if has(PluginCapability::CommentSource)
+        || has(PluginCapability::LyricsTransform)
+        || has(PluginCapability::LyricsSource)
+    {
+        Some((
+            "前往歌词",
+            UiAction::OpenSettingsSubpage(SettingsSectionId::Lyrics),
+        ))
+    } else {
+        None
+    }
+}
+
+struct PluginDetailInfo {
+    rows: Vec<(&'static str, String)>,
+    hint: &'static str,
+    has_entry: bool,
+}
+
+fn build_plugin_detail_info(summary: &PluginSummary) -> PluginDetailInfo {
+    let mut rows = Vec::with_capacity(4);
+    let kind_txt = i18n::translate_ui_text(plugin_kind_label(summary.kind)).into_owned();
+    let entry_opt = summary
+        .manifest
+        .as_ref()
+        .and_then(|m| m.entry.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let has_entry = entry_opt.is_some();
+    let entry_txt = match entry_opt {
+        Some(e) => format!("{kind_txt} · {e}"),
+        None => summary
+            .manifest
+            .as_ref()
+            .and_then(|m| m.command.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|c| format!("{kind_txt} · {c}"))
+            .unwrap_or(kind_txt),
+    };
+    rows.push(("类型与入口", entry_txt));
+
+    let hosts = summary
+        .manifest
+        .as_ref()
+        .map(|m| m.allow_hosts.as_slice())
+        .unwrap_or(&[]);
+    let perm_txt = if hosts.is_empty() {
+        i18n::translate_ui_text("仅离线 · 无外网权限").into_owned()
+    } else {
+        hosts.join(", ")
+    };
+    rows.push(("网络权限", perm_txt));
+
+    if summary.kind == PluginKind::Visualizer {
+        if let Some(params) = summary
+            .manifest
+            .as_ref()
+            .and_then(|m| m.extra.get("visualizer"))
+            .and_then(|v| v.get("user_params"))
+            .and_then(|v| v.as_array())
+        {
+            if !params.is_empty() {
+                let names: Vec<&str> = params
+                    .iter()
+                    .filter_map(|p| {
+                        p.get("label")
+                            .or_else(|| p.get("id"))
+                            .and_then(|s| s.as_str())
+                    })
+                    .take(8)
+                    .collect();
+                if !names.is_empty() {
+                    let suffix = if params.len() > 8 { "…" } else { "" };
+                    rows.push((
+                        "可调参数",
+                        format!("({}) {}{suffix}", params.len(), names.join("、")),
+                    ));
+                }
+            }
+        }
+    }
+
+    let hint = match summary.kind {
+        PluginKind::Theme => "此主题包无独立表单，点击「前往外观」即可在主题包列表中点选应用。",
+        PluginKind::LyricsPreset => "此预设无独立表单，点击「前往歌词」即可在歌词预设列表中点选应用。",
+        PluginKind::LyricsCanvas | PluginKind::LyricsWebView => {
+            "启用后点击「前往歌词」或在歌词页「•••」菜单的「歌词视图引擎」中切换。"
+        }
+        PluginKind::Visualizer => {
+            "点击「打开可视化」并在 AudioLink 模式的「着色器」行点选，参数滑块在右侧抽屉实时调节。"
+        }
+        PluginKind::AudioDsp => "原生 DSP 插件需先信任后才会加载；可点击下方按钮查看目录或配置文件。",
+        _ => "此插件未声明自定义设置项，可直接打开目录或入口文件查看与编辑。",
+    };
+
+    PluginDetailInfo {
+        rows,
+        hint,
+        has_entry,
+    }
+}
+
 fn status_pill_style(
     status: &PluginRuntimeStatus,
     is_light: bool,
@@ -745,6 +891,8 @@ fn measure_schema_field_height(r: &mut D2DRenderer, field: &SettingField, cw: f3
     }
 }
 
+const SCHEMA_FOOTER_H: f32 = 44.0;
+
 fn measure_schema_height(r: &mut D2DRenderer, schema: &SettingsSchema, cw: f32) -> f32 {
     let mut h = 28.0f32; // schema title strip
     for f in &schema.fields {
@@ -763,7 +911,17 @@ fn measure_schema_height(r: &mut D2DRenderer, schema: &SettingsSchema, cw: f32) 
             h += measure_schema_field_height(r, f, cw);
         }
     }
-    h + 4.0
+    h + SCHEMA_FOOTER_H
+}
+
+fn measure_plugin_detail_height(r: &mut D2DRenderer, info: &PluginDetailInfo, cw: f32) -> f32 {
+    let inner_w = (cw - 36.0).max(160.0);
+    let hint_lines = estimate_wrapped_lines(r, info.hint, 11.8, 400, inner_w, 3);
+    let mut h = 10.0 + (info.rows.len() as f32) * 24.0;
+    if hint_lines > 0 {
+        h += 4.0 + (hint_lines as f32) * 16.5;
+    }
+    h + 10.0 + 28.0 + 12.0 // gap + utility button row + bottom pad
 }
 
 fn pill_btn_width(r: &mut D2DRenderer, label: &str, min_w: f32, max_w: f32) -> f32 {
@@ -843,6 +1001,13 @@ impl RegistryRef<'_> {
             Self::Override(r) => r,
         }
     }
+}
+
+#[derive(Clone, Copy)]
+enum PluginLocalOpenKind {
+    Dir,
+    Config,
+    Entry,
 }
 
 impl AppUi {
@@ -1269,6 +1434,110 @@ impl AppUi {
         }
     }
 
+    fn open_plugin_local_target(&mut self, id: &str, kind: PluginLocalOpenKind) {
+        if !self.is_plugins_live_io_allowed() {
+            self.set_plugin_feedback(
+                "测试沙箱模式已禁用打开本地插件文件".to_string(),
+                false,
+                false,
+            );
+            return;
+        }
+        let plugins_root = self
+            .plugins_ui
+            .registry_override
+            .as_ref()
+            .map(|r| r.plugins_dir().to_path_buf())
+            .unwrap_or_else(|| crate::plugins::global_registry().plugins_dir().to_path_buf());
+        let summary_opt = self.plugins_ui.plugins.iter().find(|p| p.id == id).cloned();
+        let Some(summary) = summary_opt else {
+            self.set_plugin_feedback("未找到对应插件".to_string(), true, false);
+            return;
+        };
+        let target_path = match kind {
+            PluginLocalOpenKind::Dir => summary.dir.clone(),
+            PluginLocalOpenKind::Config => {
+                if crate::plugins::PluginId::parse(id).is_err() {
+                    self.set_plugin_feedback("插件 ID 无效，无法打开配置".to_string(), true, false);
+                    return;
+                }
+                let cfg_dir = crate::paths::plugin_configs_dir();
+                let cfg_path = cfg_dir.join(format!("{id}.json"));
+                if !cfg_path.exists() {
+                    let _ = std::fs::create_dir_all(&cfg_dir);
+                    if let Ok(map) = self
+                        .plugins_ui
+                        .configs
+                        .get(id)
+                        .cloned()
+                        .map(serde_json::Value::Object)
+                        .map(|v| serde_json::to_vec_pretty(&v))
+                        .unwrap_or_else(|| Ok(b"{}\n".to_vec()))
+                    {
+                        let _ = std::fs::write(&cfg_path, map);
+                    }
+                }
+                cfg_path
+            }
+            PluginLocalOpenKind::Entry => {
+                let rel = summary
+                    .manifest
+                    .as_ref()
+                    .and_then(|m| m.entry.as_deref())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("plugin.json");
+                let rel_path = Path::new(rel);
+                if rel_path.is_absolute()
+                    || rel_path.components().any(|c| {
+                        matches!(
+                            c,
+                            std::path::Component::ParentDir
+                                | std::path::Component::RootDir
+                                | std::path::Component::Prefix(_)
+                        )
+                    })
+                {
+                    self.set_plugin_feedback("插件入口路径不安全，已拒绝打开".to_string(), true, false);
+                    return;
+                }
+                let candidate = summary.dir.join(rel_path);
+                if candidate.is_file() {
+                    candidate
+                } else {
+                    summary.dir.join("plugin.json")
+                }
+            }
+        };
+        if !matches!(kind, PluginLocalOpenKind::Config) {
+            if let Ok(meta) = std::fs::symlink_metadata(&target_path) {
+                if crate::plugins::discovery::is_reparse_point(&meta) {
+                    self.set_plugin_feedback("拒绝打开符号链接或目录联接".to_string(), true, false);
+                    return;
+                }
+            }
+            let Ok(canon_root) = std::fs::canonicalize(&plugins_root) else {
+                self.set_plugin_feedback("插件根目录不可访问".to_string(), true, false);
+                return;
+            };
+            let Ok(canon_target) = std::fs::canonicalize(&target_path) else {
+                self.set_plugin_feedback("目标文件不存在".to_string(), true, false);
+                return;
+            };
+            if !canon_target.starts_with(&canon_root) {
+                self.set_plugin_feedback("目标路径超出插件目录边界，已拒绝打开".to_string(), true, false);
+                return;
+            }
+        }
+        self.rt.spawn(async move {
+            let _ = tokio::task::spawn_blocking(move || {
+                let s = target_path.to_string_lossy().to_string();
+                open_external_browser(&s);
+            })
+            .await;
+        });
+    }
+
     pub(in crate::app_ui) fn execute_plugin_action(&mut self, action: UiAction) {
         match action {
             UiAction::PluginFocusInput(target) => {
@@ -1445,6 +1714,15 @@ impl AppUi {
                     })
                     .await;
                 });
+            }
+            UiAction::PluginOpenItemDir(id) => {
+                self.open_plugin_local_target(&id, PluginLocalOpenKind::Dir);
+            }
+            UiAction::PluginOpenConfigFile(id) => {
+                self.open_plugin_local_target(&id, PluginLocalOpenKind::Config);
+            }
+            UiAction::PluginOpenEntryFile(id) => {
+                self.open_plugin_local_target(&id, PluginLocalOpenKind::Entry);
             }
             UiAction::PluginSetEnabled { id, enabled } => {
                 if let Some(reg) = self.active_plugin_registry() {
@@ -1764,6 +2042,103 @@ impl AppUi {
             }
             UiAction::SelectPluginBackend(backend_id) => {
                 self.switch_plugin_backend(backend_id);
+            }
+            UiAction::LayoutOpenFile => {
+                if !self.is_plugins_live_io_allowed() {
+                    self.set_plugin_feedback(
+                        "测试沙箱模式已禁用打开 layout.json".to_string(),
+                        false,
+                        false,
+                    );
+                    return;
+                }
+                let path = self
+                    .ui_layout
+                    .path()
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(crate::paths::ui_layout_path);
+                if let Err(err) =
+                    crate::plugins::ui_layout::write_default_layout_template(&path, false)
+                {
+                    self.set_plugin_feedback(err, true, true);
+                    return;
+                }
+                if self.ui_layout.path().is_none() {
+                    let sm = self.plugins_ui.effective_safe_mode().bypass_third_party_plugins;
+                    self.ui_layout.attach_file(path.clone(), sm, true, self.wake_hwnd);
+                }
+                self.rt.spawn(async move {
+                    let _ = tokio::task::spawn_blocking(move || {
+                        let s = path.to_string_lossy().to_string();
+                        open_external_browser(&s);
+                    })
+                    .await;
+                });
+                self.set_plugin_feedback("已打开 layout.json，保存后自动热重载".to_string(), false, false);
+            }
+            UiAction::LayoutReload => {
+                let sm = self.plugins_ui.effective_safe_mode().bypass_third_party_plugins;
+                if self.ui_layout.path().is_none() && self.is_plugins_live_io_allowed() {
+                    self.ui_layout.attach_file(
+                        crate::paths::ui_layout_path(),
+                        sm,
+                        true,
+                        self.wake_hwnd,
+                    );
+                } else {
+                    let _ = self.ui_layout.reload_now(sm);
+                }
+                self.plugins_ui.bump_rev();
+                self.backdrop_fp.valid = false;
+                let (msg, is_err) = match &self.ui_layout.active(sm).source {
+                    crate::plugins::ui_layout::LayoutSource::Default => {
+                        ("当前使用内置默认布局（未找到 layout.json）".to_string(), false)
+                    }
+                    crate::plugins::ui_layout::LayoutSource::Custom => {
+                        let wc = self.ui_layout.active(sm).warnings.len();
+                        if wc > 0 {
+                            (format!("已重载 layout.json（含 {wc} 条警告）"), false)
+                        } else {
+                            ("已重载 layout.json".to_string(), false)
+                        }
+                    }
+                    crate::plugins::ui_layout::LayoutSource::SafeModeFallback => {
+                        ("安全模式已激活，已临时回退至默认布局".to_string(), false)
+                    }
+                    crate::plugins::ui_layout::LayoutSource::ErrorFallback(err) => {
+                        (err.clone(), true)
+                    }
+                };
+                self.set_plugin_feedback(msg, is_err, is_err);
+            }
+            UiAction::LayoutResetDefault => {
+                let sm = self.plugins_ui.effective_safe_mode().bypass_third_party_plugins;
+                if let Some(path) = self.ui_layout.path().map(Path::to_path_buf) {
+                    if self.is_plugins_live_io_allowed()
+                        || crate::plugins::secret_store::ensure_not_prod_appdata_in_sandbox(&path)
+                            .is_ok()
+                    {
+                        if path.exists() {
+                            if let Err(err) = std::fs::remove_file(&path) {
+                                self.set_plugin_feedback(
+                                    format!("移除 layout.json 失败: {err}"),
+                                    true,
+                                    true,
+                                );
+                                return;
+                            }
+                        }
+                        self.ui_layout.reset_in_memory();
+                        let _ = self.ui_layout.reload_now(sm);
+                    } else {
+                        self.ui_layout.reset_in_memory();
+                    }
+                } else {
+                    self.ui_layout.reset_in_memory();
+                }
+                self.plugins_ui.bump_rev();
+                self.backdrop_fp.valid = false;
+                self.set_plugin_feedback("已恢复界面槽位默认布局".to_string(), false, false);
             }
             _ => {}
         }
@@ -2822,7 +3197,126 @@ impl AppUi {
                 py += fh;
             }
         }
-        py + 4.0
+        // Compact footer utility strip: open config JSON or this plugin's folder.
+        Self::draw_ipad_divider(r, cx, cw, py);
+        if py + SCHEMA_FOOTER_H >= -60.0 && py <= view_h + 60.0 {
+            let bh = 26.0f32;
+            let by = py + (SCHEMA_FOOTER_H - bh) * 0.5;
+            let gap = 7.0f32;
+            let mut bx = cx + 18.0;
+            let cfg_w = pill_btn_width(r, "打开配置", 72.0, 120.0);
+            self.draw_ipad_pill_btn(
+                r,
+                RectF::new(bx, by, cfg_w, bh),
+                "打开配置",
+                None,
+                false,
+                Some(UiAction::PluginOpenConfigFile(plugin_id.to_string())),
+            );
+            bx += cfg_w + gap;
+            let dir_w = pill_btn_width(r, "打开目录", 72.0, 120.0);
+            self.draw_ipad_pill_btn(
+                r,
+                RectF::new(bx, by, dir_w, bh),
+                "打开目录",
+                None,
+                false,
+                Some(UiAction::PluginOpenItemDir(plugin_id.to_string())),
+            );
+        }
+        py + SCHEMA_FOOTER_H
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_plugin_detail_drawer(
+        &mut self,
+        r: &mut D2DRenderer,
+        summary: &PluginSummary,
+        info: &PluginDetailInfo,
+        cx: f32,
+        mut py: f32,
+        cw: f32,
+        view_h: f32,
+    ) -> f32 {
+        Self::draw_ipad_divider(r, cx, cw, py);
+        py += 10.0;
+        let inner_x = cx + 18.0;
+        let inner_w = (cw - 36.0).max(160.0);
+        let lbl_w = 78.0f32;
+        let val_w = (inner_w - lbl_w - 8.0).max(80.0);
+        for (lbl, val) in &info.rows {
+            if py + 24.0 >= -60.0 && py <= view_h + 60.0 {
+                r.draw_text(
+                    lbl,
+                    RectF::new(inner_x, py, lbl_w, 22.0),
+                    11.8,
+                    500,
+                    Theme::text_muted(),
+                    TextAlign::Left,
+                    true,
+                    false,
+                );
+                r.draw_mono_text(
+                    val,
+                    RectF::new(inner_x + lbl_w + 8.0, py, val_w, 22.0),
+                    11.6,
+                    400,
+                    Theme::text_secondary(),
+                    TextAlign::Left,
+                    true,
+                );
+            }
+            py += 24.0;
+        }
+        let hint_lines = estimate_wrapped_lines(r, info.hint, 11.8, 400, inner_w, 3);
+        if hint_lines > 0 {
+            py += 4.0;
+            let hh = (hint_lines as f32) * 16.5;
+            if py + hh >= -60.0 && py <= view_h + 60.0 {
+                r.draw_text(
+                    info.hint,
+                    RectF::new(inner_x, py, inner_w, hh + 2.0),
+                    11.8,
+                    400,
+                    Theme::text_muted(),
+                    TextAlign::Left,
+                    false,
+                    true,
+                );
+            }
+            py += hh;
+        }
+        py += 10.0;
+        if py + 28.0 >= -60.0 && py <= view_h + 60.0 {
+            let bh = 28.0f32;
+            let gap = 7.0f32;
+            let mut bx = inner_x;
+            let dir_w = pill_btn_width(r, "打开目录", 74.0, 120.0);
+            self.draw_ipad_pill_btn(
+                r,
+                RectF::new(bx, py, dir_w, bh),
+                "打开目录",
+                None,
+                false,
+                Some(UiAction::PluginOpenItemDir(summary.id.clone())),
+            );
+            bx += dir_w + gap;
+            let entry_lbl = if info.has_entry {
+                "打开入口文件"
+            } else {
+                "打开清单"
+            };
+            let entry_w = pill_btn_width(r, entry_lbl, 76.0, 132.0);
+            self.draw_ipad_pill_btn(
+                r,
+                RectF::new(bx, py, entry_w, bh),
+                entry_lbl,
+                None,
+                false,
+                Some(UiAction::PluginOpenEntryFile(summary.id.clone())),
+            );
+        }
+        py + 28.0 + 12.0
     }
 
     /// Renders the Settings -> Plugins & Extensions (`插件与扩展`) sub-page and returns the exact bottom `y`.
@@ -3191,7 +3685,8 @@ impl AppUi {
                 .map(|m| &m.settings_schema)
                 .filter(|s| !s.all_fields().is_empty());
             let has_settings = schema_opt.is_some();
-            let expanded = has_settings && self.plugins_ui.expanded_ids.contains(&summary.id);
+            let expanded = self.plugins_ui.expanded_ids.contains(&summary.id);
+            let detail_info = (!has_settings && expanded).then(|| build_plugin_detail_info(summary));
 
             let (subtitle_text, subtitle_col) = match &summary.status {
                 PluginRuntimeStatus::InvalidManifest { error } => {
@@ -3215,6 +3710,85 @@ impl AppUi {
             };
             let (chips, chips_h) = layout_chips(r, &summary.capabilities, inner_w);
 
+            // Prepare left action pills + wrapped row count so pills never collide with "移除".
+            #[derive(Clone, Copy)]
+            enum PillTint {
+                Neutral,
+                Accent,
+                Warn,
+            }
+            let bh = 28.0f32;
+            let gap = 7.0f32;
+            let row_gap = 6.0f32;
+            let rm_w = pill_btn_width(r, "移除", 56.0, 88.0);
+            let mut left_pills: Vec<(&'static str, f32, PillTint, UiAction)> = Vec::with_capacity(5);
+            let exp_lbl = match (has_settings, expanded) {
+                (true, true) => "收起设置",
+                (true, false) => "设置",
+                (false, true) => "收起详情",
+                (false, false) => "详情",
+            };
+            left_pills.push((
+                exp_lbl,
+                pill_btn_width(r, exp_lbl, if expanded { 78.0 } else { 58.0 }, 128.0),
+                if expanded {
+                    PillTint::Accent
+                } else {
+                    PillTint::Neutral
+                },
+                UiAction::PluginToggleExpand(summary.id.clone()),
+            ));
+            if !is_invalid {
+                if let Some((jump_lbl, jump_act)) = plugin_jump_target(summary) {
+                    left_pills.push((
+                        jump_lbl,
+                        pill_btn_width(r, jump_lbl, 72.0, 124.0),
+                        PillTint::Neutral,
+                        jump_act,
+                    ));
+                }
+            }
+            if summary.requires_trust && !summary.trusted && !is_invalid {
+                left_pills.push((
+                    "信任此插件",
+                    pill_btn_width(r, "信任此插件", 86.0, 136.0),
+                    PillTint::Warn,
+                    UiAction::PluginTrust(summary.id.clone()),
+                ));
+            }
+            if is_tripped {
+                left_pills.push((
+                    "重置熔断",
+                    pill_btn_width(r, "重置熔断", 78.0, 128.0),
+                    PillTint::Warn,
+                    UiAction::PluginResetBreaker(summary.id.clone()),
+                ));
+            }
+            left_pills.push((
+                "重载",
+                pill_btn_width(r, "重载", 56.0, 88.0),
+                PillTint::Neutral,
+                UiAction::PluginReloadOne(summary.id.clone()),
+            ));
+            let mut pill_pos: Vec<(f32, f32)> = Vec::with_capacity(left_pills.len());
+            let mut px = 0.0f32;
+            let mut p_row = 0usize;
+            for &(_, bw, _, _) in &left_pills {
+                if px > 0.0 && px + bw > inner_w {
+                    px = 0.0;
+                    p_row += 1;
+                }
+                pill_pos.push((px, p_row as f32 * (bh + row_gap)));
+                px += bw + gap;
+            }
+            let rm_row = if px + rm_w <= inner_w {
+                p_row
+            } else {
+                p_row + 1
+            };
+            let rm_dy = rm_row as f32 * (bh + row_gap);
+            let actions_h = (rm_row + 1) as f32 * bh + (rm_row as f32) * row_gap;
+
             // Compute header block height precisely so card_box wraps content cleanly
             let mut header_h = 13.0 + 24.0 + 2.0 + 16.0; // top pad + title row + gap + author/id
             if sub_h > 0.0 {
@@ -3223,12 +3797,16 @@ impl AppUi {
             if chips_h > 0.0 {
                 header_h += 6.0 + chips_h;
             }
-            header_h += 8.0 + 28.0 + 12.0; // gap + actions row + bottom pad
+            header_h += 8.0 + actions_h + 12.0; // gap + actions row(s) + bottom pad
 
             let schema_h = if expanded {
-                schema_opt
-                    .map(|s| measure_schema_height(r, s, cw))
-                    .unwrap_or(0.0)
+                if let Some(schema) = schema_opt {
+                    measure_schema_height(r, schema, cw)
+                } else if let Some(ref info) = detail_info {
+                    measure_plugin_detail_height(r, info, cw)
+                } else {
+                    0.0
+                }
             } else {
                 0.0
             };
@@ -3395,81 +3973,46 @@ impl AppUi {
                     py += chips_h;
                 }
 
-                // Row 5: Action pills (left controls, right-aligned destructive "移除")
+                // Row 5: Action pills (wrapped left controls + right-aligned destructive "移除")
                 py += 8.0;
-                let bh = 28.0f32;
-                let gap = 7.0f32;
-                let mut ax = inner_x;
-                if has_settings {
-                    let lbl = if expanded { "收起设置" } else { "展开设置" };
-                    let bw = pill_btn_width(r, lbl, 78.0, 128.0);
-                    let br = RectF::new(ax, py, bw, bh);
-                    if expanded {
-                        self.draw_soft_tinted_pill_btn(
-                            r,
-                            br,
-                            lbl,
-                            accent,
-                            if is_light {
-                                Color::rgb(107, 33, 168)
-                            } else {
-                                Color::rgb(216, 180, 254)
-                            },
-                            UiAction::PluginToggleExpand(summary.id.clone()),
-                        );
-                    } else {
-                        self.draw_ipad_pill_btn(
-                            r,
-                            br,
-                            lbl,
-                            None,
-                            false,
-                            Some(UiAction::PluginToggleExpand(summary.id.clone())),
-                        );
+                for ((lbl, bw, tint, act), (dx, dy)) in
+                    left_pills.into_iter().zip(pill_pos.into_iter())
+                {
+                    let br = RectF::new(inner_x + dx, py + dy, bw, bh);
+                    match tint {
+                        PillTint::Neutral => {
+                            self.draw_ipad_pill_btn(r, br, lbl, None, false, Some(act));
+                        }
+                        PillTint::Accent => {
+                            self.draw_soft_tinted_pill_btn(
+                                r,
+                                br,
+                                lbl,
+                                accent,
+                                if is_light {
+                                    Color::rgb(107, 33, 168)
+                                } else {
+                                    Color::rgb(216, 180, 254)
+                                },
+                                act,
+                            );
+                        }
+                        PillTint::Warn => {
+                            self.draw_soft_tinted_pill_btn(
+                                r,
+                                br,
+                                lbl,
+                                Theme::signal_amber(),
+                                warn_fg,
+                                act,
+                            );
+                        }
                     }
-                    ax += bw + gap;
                 }
-                if summary.requires_trust && !summary.trusted && !is_invalid {
-                    let lbl = "信任此插件";
-                    let bw = pill_btn_width(r, lbl, 86.0, 136.0);
-                    self.draw_soft_tinted_pill_btn(
-                        r,
-                        RectF::new(ax, py, bw, bh),
-                        lbl,
-                        Theme::signal_amber(),
-                        warn_fg,
-                        UiAction::PluginTrust(summary.id.clone()),
-                    );
-                    ax += bw + gap;
-                }
-                if is_tripped {
-                    let lbl = "重置熔断";
-                    let bw = pill_btn_width(r, lbl, 78.0, 128.0);
-                    self.draw_soft_tinted_pill_btn(
-                        r,
-                        RectF::new(ax, py, bw, bh),
-                        lbl,
-                        Theme::signal_amber(),
-                        warn_fg,
-                        UiAction::PluginResetBreaker(summary.id.clone()),
-                    );
-                    ax += bw + gap;
-                }
-                let reload_w = pill_btn_width(r, "重载", 56.0, 88.0);
+                let rm_x = (cx + cw - 18.0 - rm_w).max(inner_x);
                 self.draw_ipad_pill_btn(
                     r,
-                    RectF::new(ax, py, reload_w, bh),
-                    "重载",
-                    None,
-                    false,
-                    Some(UiAction::PluginReloadOne(summary.id.clone())),
-                );
-
-                let rm_w = pill_btn_width(r, "移除", 56.0, 88.0);
-                let rm_x = (cx + cw - 18.0 - rm_w).max(ax + reload_w + gap);
-                self.draw_ipad_pill_btn(
-                    r,
-                    RectF::new(rm_x, py, rm_w, bh),
+                    RectF::new(rm_x, py + rm_dy, rm_w, bh),
                     "移除",
                     None,
                     true,
@@ -3487,6 +4030,16 @@ impl AppUi {
                             cw,
                             view_h,
                         );
+                    } else if let Some(ref info) = detail_info {
+                        let _ = self.draw_plugin_detail_drawer(
+                            r,
+                            summary,
+                            info,
+                            cx,
+                            y + header_h,
+                            cw,
+                            view_h,
+                        );
                     }
                 }
             }
@@ -3496,7 +4049,133 @@ impl AppUi {
         y += 8.0;
         }
 
+        let y = self.draw_ui_layout_card(r, cx, y, cw, view_h);
         self.draw_companion_gateway_card(r, cx, y, cw, view_h)
+    }
+
+    /// Renders the compact `"界面槽位布局"` inset-grouped card controlling `layout.json`.
+    fn draw_ui_layout_card(
+        &mut self,
+        r: &mut D2DRenderer,
+        cx: f32,
+        y: f32,
+        cw: f32,
+        view_h: f32,
+    ) -> f32 {
+        use crate::plugins::ui_layout::LayoutSource;
+        let is_light = Theme::is_light();
+        let safe_mode = self.plugins_ui.effective_safe_mode().bypass_third_party_plugins;
+        let snap = Arc::clone(self.ui_layout.active(safe_mode));
+        let (dot_col, status_txt, is_err) = match &snap.source {
+            LayoutSource::Default => (Theme::text_muted(), "内置默认布局".to_string(), false),
+            LayoutSource::Custom => {
+                let wc = snap.warnings.len();
+                let s = if wc > 0 {
+                    format!("已加载自定义布局 · {wc} 条警告")
+                } else {
+                    "已加载自定义布局 · 热重载已启用".to_string()
+                };
+                (Theme::signal_green(), s, false)
+            }
+            LayoutSource::SafeModeFallback => (
+                Theme::signal_amber(),
+                "安全模式已旁路（已回退默认布局）".to_string(),
+                false,
+            ),
+            LayoutSource::ErrorFallback(_) => (
+                if is_light {
+                    Color::rgb(220, 38, 38)
+                } else {
+                    Color::rgb(248, 113, 113)
+                },
+                "解析失败（已回退默认布局）".to_string(),
+                true,
+            ),
+        };
+        let footer_text = match &snap.source {
+            LayoutSource::ErrorFallback(err) => err.clone(),
+            _ => "编辑 layout.json 可重排/隐藏侧栏、顶栏浮动导航、底部播放栏与迷你胶囊，并注入插件按钮；安全模式下自动回退且不改写原文件。".to_string(),
+        };
+        let row1_h = 44.0f32;
+        let row2_h = 48.0f32;
+        let card_h = row1_h + row2_h;
+        let foot_lines =
+            estimate_wrapped_lines(r, &footer_text, 11.8, 400, (cw - 36.0).max(160.0), 3);
+        let foot_h = (foot_lines as f32) * 16.5;
+        let sec_h = 27.0 + card_h + 6.0 + foot_h + 14.0;
+
+        if y + sec_h >= -60.0 && y <= view_h + 60.0 {
+            let cy = Self::draw_ipad_section_header(r, cx, y, cw, "界面槽位布局");
+            let card = RectF::new(cx, cy, cw, card_h);
+            Self::draw_ipad_card_box(r, card, false);
+
+            // Row 1: File & live status
+            r.fill_circle(cx + 23.0, cy + row1_h * 0.5, 3.5, dot_col);
+            let file_w = (r.measure_single_line_text_width("layout.json", 12.2, 500) + 10.0)
+                .clamp(78.0, 120.0);
+            r.draw_mono_text(
+                "layout.json",
+                RectF::new(cx + 34.0, cy, file_w, row1_h),
+                12.2,
+                500,
+                Theme::text_primary(),
+                TextAlign::Left,
+                true,
+            );
+            let st_x = cx + 34.0 + file_w + 8.0;
+            let st_w = (cx + cw - 18.0 - st_x).max(80.0);
+            r.draw_text(
+                &status_txt,
+                RectF::new(st_x, cy, st_w, row1_h),
+                11.8,
+                500,
+                if is_err { dot_col } else { Theme::text_muted() },
+                TextAlign::Right,
+                true,
+                false,
+            );
+
+            // Row 2: Action buttons
+            let r2_y = cy + row1_h;
+            Self::draw_ipad_divider(r, cx, cw, r2_y);
+            let bh = 28.0f32;
+            let by = r2_y + (row2_h - bh) * 0.5;
+            let gap = 7.0f32;
+            let mut bx = cx + 18.0;
+            let open_w = pill_btn_width(r, "打开 layout.json", 108.0, 168.0);
+            self.draw_ipad_pill_btn(
+                r,
+                RectF::new(bx, by, open_w, bh),
+                "打开 layout.json",
+                None,
+                false,
+                Some(UiAction::LayoutOpenFile),
+            );
+            bx += open_w + gap;
+            let reload_w = pill_btn_width(r, "重载布局", 72.0, 116.0);
+            self.draw_ipad_pill_btn(
+                r,
+                RectF::new(bx, by, reload_w, bh),
+                "重载布局",
+                None,
+                false,
+                Some(UiAction::LayoutReload),
+            );
+            let reset_w = pill_btn_width(r, "恢复默认", 72.0, 116.0);
+            let reset_x = (cx + cw - 18.0 - reset_w).max(bx + reload_w + gap);
+            self.draw_ipad_pill_btn(
+                r,
+                RectF::new(reset_x, by, reset_w, bh),
+                "恢复默认",
+                None,
+                true,
+                Some(UiAction::LayoutResetDefault),
+            );
+
+            Self::draw_ipad_section_footer(r, cx, cy + card_h, cw, &footer_text, foot_h);
+        }
+
+        y + sec_h
     }
 
     /// Renders the compact `"外部挂件与直播接口"` inset-grouped card at the bottom of the
@@ -4242,6 +4921,281 @@ mod tests {
                 .save_backbuffer_to_png(&dir.join("p1_plugins_safemode_frosted_1280x820.png"))
                 .expect("save p1_plugins_safemode_frosted_1280x820.png");
         }
+
+        drop(renderer);
+        unsafe {
+            use windows::Win32::System::Com::CoUninitialize;
+            use windows::Win32::UI::WindowsAndMessaging::DestroyWindow;
+            let _ = DestroyWindow(hwnd);
+            if com_init {
+                CoUninitialize();
+            }
+        }
+    }
+
+    #[test]
+    fn plugin_jump_target_maps_all_plugin_kinds() {
+        let mk = |kind: PluginKind, caps: Vec<PluginCapability>| PluginSummary {
+            id: "com.example.j".to_string(),
+            name: "J".to_string(),
+            version: "1.0.0".to_string(),
+            author: String::new(),
+            description: String::new(),
+            kind,
+            capabilities: caps,
+            dir: PathBuf::from("plugins/com.example.j"),
+            manifest: None,
+            enabled: true,
+            trusted: true,
+            status: PluginRuntimeStatus::Active,
+            requires_trust: false,
+        };
+        assert!(matches!(
+            plugin_jump_target(&mk(PluginKind::Theme, vec![])),
+            Some((
+                "前往外观",
+                UiAction::OpenSettingsSubpage(SettingsSectionId::Appearance)
+            ))
+        ));
+        for k in [
+            PluginKind::LyricsPreset,
+            PluginKind::LyricsCanvas,
+            PluginKind::LyricsWebView,
+        ] {
+            assert!(matches!(
+                plugin_jump_target(&mk(k, vec![])),
+                Some((
+                    "前往歌词",
+                    UiAction::OpenSettingsSubpage(SettingsSectionId::Lyrics)
+                ))
+            ));
+        }
+        assert!(matches!(
+            plugin_jump_target(&mk(PluginKind::Visualizer, vec![])),
+            Some(("打开可视化", UiAction::Navigate(PageRoute::Visualizer)))
+        ));
+        assert!(matches!(
+            plugin_jump_target(&mk(PluginKind::ScriptJs, vec![PluginCapability::MusicSource])),
+            Some((
+                "前往音源",
+                UiAction::OpenSettingsSubpage(SettingsSectionId::Sources)
+            ))
+        ));
+        for cap in [
+            PluginCapability::CommentSource,
+            PluginCapability::LyricsTransform,
+            PluginCapability::LyricsSource,
+        ] {
+            assert!(matches!(
+                plugin_jump_target(&mk(PluginKind::ScriptJs, vec![cap])),
+                Some((
+                    "前往歌词",
+                    UiAction::OpenSettingsSubpage(SettingsSectionId::Lyrics)
+                ))
+            ));
+        }
+        assert!(plugin_jump_target(&mk(
+            PluginKind::ScriptJs,
+            vec![PluginCapability::ExtensionHooks]
+        ))
+        .is_none());
+    }
+
+    #[test]
+    fn offscreen_d2d_plugin_detail_drawer_and_layout_card_proof() {
+        let mut ui = AppUi::new(0);
+        ui.settings.language = AppLanguage::ZhCn;
+        i18n::set_active_language(AppLanguage::ZhCn);
+        ui.settings.reduce_motion = true;
+        ui.settings.sidebar_collapsed = false;
+        ui.settings.reduce_transparency = false;
+        ui.settings.playback_backend = PlaybackBackend::AppleMusicNative;
+        ui.sidebar_open_spring.snap(1.0);
+        ui.route = PageRoute::Settings;
+        ui.route_trans = 1.0;
+        ui.settings_nav
+            .open_subpage_instant(SettingsSectionId::Plugins);
+        ui.plugins_ui.test_only = true;
+
+        let viz_manifest: PluginManifest = serde_json::from_value(serde_json::json!({
+            "id": "com.example.silk",
+            "name": "Silk Wave",
+            "version": "1.2.0",
+            "author": "AM-Light Lab",
+            "description": "响应 AudioLink 频谱的柔和丝带着色器。",
+            "kind": "visualizer",
+            "entry": "shader.hlsl",
+            "capabilities": ["visualizer"],
+            "visualizer": {
+                "user_params": [
+                    { "key": "u_speed", "label": "流速", "min": 0.1, "max": 3.0, "default": 1.0 },
+                    { "key": "u_glow", "label": "辉光", "min": 0.0, "max": 2.0, "default": 0.8 }
+                ]
+            }
+        }))
+        .expect("parse viz manifest");
+        let wv_manifest = PluginManifest {
+            id: "com.example.stage".to_string(),
+            name: "Aurora 歌词舞台".to_string(),
+            version: "1.0.0".to_string(),
+            author: "AM-Light Lab".to_string(),
+            description: "按需 WebView2 网页歌词舞台示例。".to_string(),
+            kind: PluginKind::LyricsWebView,
+            capabilities: vec![PluginCapability::LyricsWebView],
+            entry: Some("index.html".to_string()),
+            ..Default::default()
+        };
+        let mut demo_list = demo_plugins_fixture();
+        let demo_item = demo_list.remove(0);
+        let plugins = vec![
+            PluginSummary {
+                id: viz_manifest.id.clone(),
+                name: viz_manifest.name.clone(),
+                version: viz_manifest.version.clone(),
+                author: viz_manifest.author.clone(),
+                description: viz_manifest.description.clone(),
+                kind: viz_manifest.kind,
+                capabilities: viz_manifest.capabilities.clone(),
+                dir: PathBuf::from(r"plugins\com.example.silk"),
+                manifest: Some(viz_manifest),
+                enabled: true,
+                trusted: true,
+                status: PluginRuntimeStatus::Active,
+                requires_trust: false,
+            },
+            PluginSummary {
+                id: wv_manifest.id.clone(),
+                name: wv_manifest.name.clone(),
+                version: wv_manifest.version.clone(),
+                author: wv_manifest.author.clone(),
+                description: wv_manifest.description.clone(),
+                kind: wv_manifest.kind,
+                capabilities: wv_manifest.capabilities.clone(),
+                dir: PathBuf::from(r"plugins\com.example.stage"),
+                manifest: Some(wv_manifest),
+                enabled: true,
+                trusted: true,
+                status: PluginRuntimeStatus::Active,
+                requires_trust: false,
+            },
+            demo_item,
+        ];
+        ui.plugins_ui
+            .apply_snapshot(plugins, HashMap::new(), HashMap::new());
+        // Toggle expand on schema-less Visualizer plugin via real UiAction
+        ui.execute_action(UiAction::PluginToggleExpand("com.example.silk".to_string()));
+        assert!(ui.plugins_ui.expanded_ids.contains("com.example.silk"));
+        // Also expand schema-backed plugin
+        ui.execute_action(UiAction::PluginToggleExpand("com.example.demo".to_string()));
+        assert!(ui.plugins_ui.expanded_ids.contains("com.example.demo"));
+        // Apply a valid custom layout.json in memory so the card shows green live status
+        ui.ui_layout
+            .apply_json_str(r#"{"schema_version":1,"sidebar":{"hidden":["radio"]}}"#)
+            .expect("apply custom layout");
+
+        let (hwnd, com_init) = unsafe {
+            use windows::core::w;
+            use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+            use windows::Win32::UI::WindowsAndMessaging::{
+                CreateWindowExW, WS_EX_TOOLWINDOW, WS_POPUP,
+            };
+            let com_init = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
+            let hwnd = CreateWindowExW(
+                WS_EX_TOOLWINDOW,
+                w!("STATIC"),
+                w!("AMLightPluginDetailProof"),
+                WS_POPUP,
+                -32000,
+                -32000,
+                1280,
+                820,
+                None,
+                None,
+                None,
+                None,
+            )
+            .expect("CreateWindowExW");
+            (hwnd, com_init)
+        };
+        let mut renderer = D2DRenderer::new(hwnd, 1280, 820, 1.0).expect("D2DRenderer::new");
+        renderer.resize(1280, 820, 1.0);
+        let proof_dir = std::env::var("AM_LIGHT_PROOF_DIR")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from);
+        if let Some(ref dir) = proof_dir {
+            let _ = std::fs::create_dir_all(dir);
+        }
+
+        // Frame 1 (Dark): schema-less detail drawer + jump pills visible
+        ui.settings.set_surface_style(UiSurfaceStyle::LiquidGlass);
+        ui.settings.theme_mode = AppThemeMode::Dark;
+        Theme::set_light_mode(false);
+        renderer.set_light_mode(false);
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+        ui.scroll_y = 210.0;
+        ui.scroll_target_y = 210.0;
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+        assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+        assert!(ui.hit_regions.iter().any(|h| matches!(
+            &h.action,
+            UiAction::PluginOpenEntryFile(id) if id == "com.example.silk"
+        )));
+        assert!(ui.hit_regions.iter().any(|h| matches!(
+            &h.action,
+            UiAction::PluginOpenItemDir(id) if id == "com.example.silk"
+        )));
+        assert!(ui.hit_regions.iter().any(|h| matches!(
+            h.action,
+            UiAction::Navigate(PageRoute::Visualizer)
+        )));
+        assert!(ui.hit_regions.iter().any(|h| matches!(
+            h.action,
+            UiAction::OpenSettingsSubpage(SettingsSectionId::Lyrics)
+        )));
+        if let Some(ref dir) = proof_dir {
+            renderer
+                .save_backbuffer_to_png(&dir.join("plugins_center_detail_dark_1280x820.png"))
+                .expect("save plugins_center_detail_dark_1280x820.png");
+        }
+
+        // Frame 2 (Light): scroll down to show schema footer ("打开配置" / "打开目录") + UI layout card
+        ui.settings.theme_mode = AppThemeMode::Light;
+        Theme::set_light_mode(true);
+        renderer.set_light_mode(true);
+        ui.scroll_y = 1120.0;
+        ui.scroll_target_y = 1120.0;
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+        ui.step_and_render_ex(&mut renderer, 0.016, false);
+        assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+        assert!(ui.hit_regions.iter().any(|h| matches!(
+            &h.action,
+            UiAction::PluginOpenConfigFile(id) if id == "com.example.demo"
+        )));
+        assert!(ui
+            .hit_regions
+            .iter()
+            .any(|h| matches!(h.action, UiAction::LayoutOpenFile)));
+        assert!(ui
+            .hit_regions
+            .iter()
+            .any(|h| matches!(h.action, UiAction::LayoutReload)));
+        assert!(ui
+            .hit_regions
+            .iter()
+            .any(|h| matches!(h.action, UiAction::LayoutResetDefault)));
+        if let Some(ref dir) = proof_dir {
+            renderer
+                .save_backbuffer_to_png(&dir.join("plugins_center_layout_card_light_1280x820.png"))
+                .expect("save plugins_center_layout_card_light_1280x820.png");
+        }
+
+        // Verify LayoutResetDefault clears custom layout back to Default
+        ui.execute_action(UiAction::LayoutResetDefault);
+        assert!(matches!(
+            ui.ui_layout.active(false).source,
+            crate::plugins::ui_layout::LayoutSource::Default
+        ));
 
         drop(renderer);
         unsafe {

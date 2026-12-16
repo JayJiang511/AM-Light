@@ -833,6 +833,9 @@ impl AppUi {
             | UiAction::PluginImportFolder
             | UiAction::PluginRescan
             | UiAction::PluginOpenDir
+            | UiAction::PluginOpenItemDir(_)
+            | UiAction::PluginOpenConfigFile(_)
+            | UiAction::PluginOpenEntryFile(_)
             | UiAction::PluginSetEnabled { .. }
             | UiAction::PluginToggleExpand(_)
             | UiAction::PluginTrust(_)
@@ -850,7 +853,10 @@ impl AppUi {
             | UiAction::PluginInvokeSchemaAction { .. }
             | UiAction::PluginInvokeMenuAction { .. }
             | UiAction::PluginSchemaAction { .. }
-            | UiAction::SelectPluginBackend(_)) => {
+            | UiAction::SelectPluginBackend(_)
+            | UiAction::LayoutOpenFile
+            | UiAction::LayoutReload
+            | UiAction::LayoutResetDefault) => {
                 self.execute_plugin_action(act);
             }
             UiAction::ToggleCompanionGateway => {

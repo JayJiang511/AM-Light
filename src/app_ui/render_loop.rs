@@ -50,6 +50,11 @@ impl AppUi {
         self.hover_card_seen_this_frame = false;
         self.check_sleep_timer_tick();
         self.sync_fullscreen_eligibility();
+        let layout_safe = self.plugins_ui.effective_safe_mode().bypass_third_party_plugins;
+        if self.ui_layout.poll_hot_reload(layout_safe) {
+            self.plugins_ui.bump_rev();
+            self.backdrop_fp.valid = false;
+        }
 
         // Part II: Adaptive Performance Policy runtime integration (1 Hz VRAM poll + lock-free telemetry tick)
         if self.last_vram_poll_at.elapsed() >= std::time::Duration::from_secs(1) {

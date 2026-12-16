@@ -30,6 +30,8 @@ pub mod rpc_adapter;
 pub mod secret_store;
 #[cfg(feature = "full-app")]
 pub mod theme_and_presets;
+#[cfg(feature = "full-app")]
+pub mod ui_layout;
 
 #[cfg(feature = "full-app")]
 pub(crate) use full_app_impl::is_windows_reserved_stem;

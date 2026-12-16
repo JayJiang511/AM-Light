@@ -370,6 +370,12 @@ pub fn boot_guard_path() -> PathBuf {
     am_import_root_dir().join("boot_guard.json")
 }
 
+/// Declarative JSON UI slot layout file (`%APPDATA%\AMLight\layout.json`).
+/// Strictly honors `ScopedTestDataDir` and `is_test_sandbox()`.
+pub fn ui_layout_path() -> PathBuf {
+    am_import_root_dir().join("layout.json")
+}
+
 /// Default directory for downloaded tracks (`%USERPROFILE%\Music\AM-Light Downloads`).
 /// Strictly redirects into a temp sandbox when running under `ScopedTestDataDir` or `is_test_sandbox()`.
 pub fn default_track_downloads_dir() -> PathBuf {
