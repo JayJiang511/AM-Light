@@ -185,6 +185,130 @@ pub fn sort_local_tracks_in_place<F>(
     }
 }
 
+/// Sorts detail-page tracks stably according to `mode`, reusing `sort_local_tracks_in_place`
+/// for Title / Artist / Album / Duration and reversing original order on `Default` + `descending`.
+/// (`DetailSortField::Year` applies only to artist release shelves and leaves tracks untouched.)
+pub fn sort_detail_tracks_in_place(tracks: &mut [AgentTrackInput], mode: DetailSortMode) {
+    if tracks.len() <= 1 {
+        return;
+    }
+    match mode.field {
+        DetailSortField::Default => {
+            if mode.descending {
+                tracks.reverse();
+            }
+        }
+        DetailSortField::Title => {
+            let lm = if mode.descending {
+                LocalMusicSortMode::TitleDesc
+            } else {
+                LocalMusicSortMode::TitleAsc
+            };
+            sort_local_tracks_in_place(tracks, lm, |_| 0);
+        }
+        DetailSortField::Artist => {
+            let lm = if mode.descending {
+                LocalMusicSortMode::ArtistDesc
+            } else {
+                LocalMusicSortMode::ArtistAsc
+            };
+            sort_local_tracks_in_place(tracks, lm, |_| 0);
+        }
+        DetailSortField::Album => {
+            let lm = if mode.descending {
+                LocalMusicSortMode::AlbumDesc
+            } else {
+                LocalMusicSortMode::AlbumAsc
+            };
+            sort_local_tracks_in_place(tracks, lm, |_| 0);
+        }
+        DetailSortField::Duration => {
+            let lm = if mode.descending {
+                LocalMusicSortMode::DurationDesc
+            } else {
+                LocalMusicSortMode::DurationAsc
+            };
+            sort_local_tracks_in_place(tracks, lm, |_| 0);
+        }
+        DetailSortField::Year => {}
+    }
+}
+
+/// Extracts a standalone 4-digit release year (`1900..=2100`) from a `MediaCardItem`'s metadata.
+pub fn extract_media_card_year(card: &MediaCardItem) -> Option<u32> {
+    let find_in = |s: &str| -> Option<u32> {
+        let b = s.as_bytes();
+        let mut i = 0usize;
+        while i + 4 <= b.len() {
+            if b[i..i + 4].iter().all(u8::is_ascii_digit) {
+                let prev_digit = i > 0 && b[i - 1].is_ascii_digit();
+                let next_digit = i + 4 < b.len() && b[i + 4].is_ascii_digit();
+                if !prev_digit && !next_digit {
+                    if let Ok(yr) = s[i..i + 4].parse::<u32>() {
+                        if (1900..=2100).contains(&yr) {
+                            return Some(yr);
+                        }
+                    }
+                }
+                i += 4;
+            } else {
+                i += 1;
+            }
+        }
+        None
+    };
+    find_in(&card.subtitle).or_else(|| card.badge.as_deref().and_then(find_in))
+}
+
+/// Returns a borrowed slice when `mode` leaves `cards` unchanged, or a stably sorted copy for
+/// artist release shelves (`Default` desc, `Title` / `Album`, or `Year` with unknown years last).
+pub fn sort_media_cards(
+    cards: &[MediaCardItem],
+    mode: DetailSortMode,
+) -> std::borrow::Cow<'_, [MediaCardItem]> {
+    use std::borrow::Cow;
+    if cards.len() <= 1 {
+        return Cow::Borrowed(cards);
+    }
+    match mode.field {
+        DetailSortField::Default => {
+            if mode.descending {
+                let mut v = cards.to_vec();
+                v.reverse();
+                Cow::Owned(v)
+            } else {
+                Cow::Borrowed(cards)
+            }
+        }
+        DetailSortField::Title | DetailSortField::Album => {
+            let mut v = cards.to_vec();
+            if mode.descending {
+                v.sort_by(|a, b| natural_cmp_ci(b.title.trim(), a.title.trim()));
+            } else {
+                v.sort_by(|a, b| natural_cmp_ci(a.title.trim(), b.title.trim()));
+            }
+            Cow::Owned(v)
+        }
+        DetailSortField::Year => {
+            let mut keyed: Vec<(Option<u32>, MediaCardItem)> = cards
+                .iter()
+                .map(|c| (extract_media_card_year(c), c.clone()))
+                .collect();
+            keyed.sort_by(|(ya, ca), (yb, cb)| match (ya, yb) {
+                (Some(a), Some(b)) => {
+                    let ord = if mode.descending { b.cmp(a) } else { a.cmp(b) };
+                    ord.then_with(|| natural_cmp_ci(ca.title.trim(), cb.title.trim()))
+                }
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => natural_cmp_ci(ca.title.trim(), cb.title.trim()),
+            });
+            Cow::Owned(keyed.into_iter().map(|(_, c)| c).collect())
+        }
+        DetailSortField::Artist | DetailSortField::Duration => Cow::Borrowed(cards),
+    }
+}
+
 fn normalize_folder_display_path(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() {

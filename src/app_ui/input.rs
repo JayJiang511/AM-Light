@@ -37,10 +37,29 @@ impl AppUi {
             return;
         }
         if let Some(ref mut cm) = self.context_menu {
+            if cm.has_floating_submenu()
+                && cm.submenu_max_scroll_y > 0.0
+                && cm.submenu_rect.contains(self.mouse_pos.0, self.mouse_pos.1)
+            {
+                cm.submenu_scroll_y =
+                    (cm.submenu_scroll_y - px).clamp(0.0, cm.submenu_max_scroll_y);
+                return;
+            }
             if cm.max_scroll_y > 0.0 && cm.menu_rect.contains(self.mouse_pos.0, self.mouse_pos.1) {
                 cm.scroll_y = (cm.scroll_y - px).clamp(0.0, cm.max_scroll_y);
                 return;
             }
+        }
+        if self.show_more_popover
+            && self.more_popover_artist_submenu_open
+            && self.more_popover_submenu_max_scroll_y > 0.0
+            && self
+                .more_popover_submenu_rect
+                .contains(self.mouse_pos.0, self.mouse_pos.1)
+        {
+            self.more_popover_submenu_scroll_y = (self.more_popover_submenu_scroll_y - px)
+                .clamp(0.0, self.more_popover_submenu_max_scroll_y);
+            return;
         }
         if self.listen_together.modal_open {
             if self
@@ -838,6 +857,15 @@ impl AppUi {
             self.apply_drag_at_xy(x, y, false);
             return true;
         }
+        if moved
+            && !self.mouse_down
+            && !self.close_prompt_open
+            && self.artist_picker_modal.is_none()
+            && !self.comments_modal.open
+            && !self.bili_video_stage.open
+        {
+            self.update_cascading_submenu_hover(x, y);
+        }
         if self.comments_modal.open {
             let over = x >= 0.0 && y >= 0.0 && self.is_interactive_at(x, y);
             let changed = over != self.last_hovered_interactive;
@@ -1455,6 +1483,7 @@ impl AppUi {
         {
             self.show_queue_popover = false;
             self.show_more_popover = false;
+            self.more_popover_artist_submenu_open = false;
             self.show_output_device_popover = false;
             self.context_menu = None;
             self.local_more_menu_open = false;
@@ -1487,16 +1516,12 @@ impl AppUi {
             ) {
                 self.context_menu = None;
             } else {
-                self.context_menu = Some(ContextMenuState {
-                    anchor: RectF::new(x, y, 1.0, 1.0),
-                    target: ContextMenuTarget::MinimalNowPlaying,
-                    show_playlist_submenu: false,
-                    show_artist_submenu: false,
-                    from_lyrics: false,
-                    scroll_y: 0.0,
-                    max_scroll_y: 0.0,
-                    menu_rect: RectF::default(),
-                });
+                self.context_menu = Some(ContextMenuState::new(
+                    RectF::new(x, y, 1.0, 1.0),
+                    ContextMenuTarget::MinimalNowPlaying,
+                    false,
+                ));
+                self.context_submenu_open_spring.snap(0.0);
                 Self::trigger_open_spring(
                     &mut self.context_menu_open_spring,
                     self.settings.reduce_motion,
@@ -1898,7 +1923,12 @@ impl AppUi {
             self.execute_action(UiAction::CloseArtistPicker);
             return true;
         }
-        if self.context_menu.is_some() {
+        if let Some(ref mut cm) = self.context_menu {
+            if cm.has_floating_submenu() {
+                cm.show_sort_submenu = false;
+                cm.show_artist_submenu = false;
+                return true;
+            }
             self.execute_action(UiAction::CloseContextMenu);
             return true;
         }
@@ -1931,8 +1961,13 @@ impl AppUi {
             return true;
         }
         if self.show_queue_popover || self.show_more_popover {
+            if self.show_more_popover && self.more_popover_artist_submenu_open {
+                self.more_popover_artist_submenu_open = false;
+                return true;
+            }
             self.show_queue_popover = false;
             self.show_more_popover = false;
+            self.more_popover_artist_submenu_open = false;
             return true;
         }
         if self.search_focused {
@@ -2098,16 +2133,12 @@ impl AppUi {
                 if self.context_menu.is_some() {
                     self.context_menu = None;
                 } else {
-                    self.context_menu = Some(ContextMenuState {
+                    self.context_menu = Some(ContextMenuState::new(
                         anchor,
-                        target: ContextMenuTarget::NowPlaying,
-                        show_playlist_submenu: false,
-                        show_artist_submenu: false,
-                        from_lyrics: true,
-                        scroll_y: 0.0,
-                        max_scroll_y: 0.0,
-                        menu_rect: RectF::default(),
-                    });
+                        ContextMenuTarget::NowPlaying,
+                        true,
+                    ));
+                    self.context_submenu_open_spring.snap(0.0);
                     Self::trigger_open_spring(
                         &mut self.context_menu_open_spring,
                         self.settings.reduce_motion,

@@ -3740,16 +3740,11 @@ mod tests {
         // Open the Lyrics `•••` menu anchored to the custom bottom bar's dots button.
         let anchor = ui.lyrics_view.last_draw_dots_btn_rect;
         assert!(anchor.w > 8.0 && anchor.h > 8.0, "custom bottom bar must expose dots button");
-        ui.context_menu = Some(ContextMenuState {
+        ui.context_menu = Some(ContextMenuState::new(
             anchor,
-            target: ContextMenuTarget::NowPlaying,
-            show_playlist_submenu: false,
-            show_artist_submenu: false,
-            from_lyrics: true,
-            scroll_y: 0.0,
-            max_scroll_y: 0.0,
-            menu_rect: RectF::default(),
-        });
+            ContextMenuTarget::NowPlaying,
+            true,
+        ));
         ui.context_menu_open_spring.snap(1.0);
         ui.settings.reduce_motion = true;
         for _ in 0..3 {

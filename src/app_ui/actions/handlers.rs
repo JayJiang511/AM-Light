@@ -215,6 +215,14 @@ impl AppUi {
                 self.album_bg_expand_spring.snap(1.0);
             }
             self.artist_release_tab = 0;
+            match &entry.route {
+                PageRoute::ContainerDetail { kind, id, .. } => {
+                    self.sync_detail_sort_for_container(kind, id);
+                }
+                _ => {
+                    self.detail_sort_mode = DetailSortMode::default();
+                }
+            }
             if entry.route != PageRoute::LibAlbums {
                 self.albums_cover_flow = false;
             }

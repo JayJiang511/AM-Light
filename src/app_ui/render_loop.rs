@@ -477,6 +477,25 @@ impl AppUi {
         ) {
             self.closing_context_menu = None;
         }
+        let want_ctx_sub = self
+            .context_menu
+            .as_ref()
+            .is_some_and(ContextMenuState::has_floating_submenu);
+        if !Self::step_overlay_spring(
+            &mut self.context_submenu_open_spring,
+            want_ctx_sub,
+            380.0,
+            29.0,
+            460.0,
+            42.0,
+            dt,
+            rm,
+        ) {
+            if let Some(ref mut cm) = self.context_menu {
+                cm.last_floating_submenu = 0;
+                cm.submenu_rect = RectF::default();
+            }
+        }
         let _ = Self::step_overlay_spring(
             &mut self.queue_popover_open_spring,
             self.show_queue_popover,
@@ -487,6 +506,9 @@ impl AppUi {
             dt,
             rm,
         );
+        if !self.show_more_popover {
+            self.more_popover_artist_submenu_open = false;
+        }
         let _ = Self::step_overlay_spring(
             &mut self.more_popover_open_spring,
             self.show_more_popover,
@@ -497,6 +519,18 @@ impl AppUi {
             dt,
             rm,
         );
+        if !Self::step_overlay_spring(
+            &mut self.more_popover_submenu_open_spring,
+            self.show_more_popover && self.more_popover_artist_submenu_open,
+            380.0,
+            29.0,
+            460.0,
+            42.0,
+            dt,
+            rm,
+        ) {
+            self.more_popover_submenu_rect = RectF::default();
+        }
         let _ = Self::step_overlay_spring(
             &mut self.output_device_popover_open_spring,
             self.show_output_device_popover && self.route == PageRoute::Settings,

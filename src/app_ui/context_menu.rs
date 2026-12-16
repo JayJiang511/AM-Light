@@ -1,5 +1,97 @@
 use super::*;
 
+/// Computes the screen-clamped rectangle and horizontal opening side (`true` = right of parent)
+/// for a cascading floating submenu anchored to `anchor_row` inside `parent_rect`.
+pub fn compute_cascading_submenu_rect(
+    parent_rect: RectF,
+    anchor_row: RectF,
+    sub_w: f32,
+    sub_h: f32,
+    win_rect: RectF,
+) -> (RectF, bool) {
+    const GAP: f32 = 4.0;
+    const MARGIN: f32 = 12.0;
+    let w = sub_w.min((win_rect.w - MARGIN * 2.0).max(120.0));
+    let h = sub_h.min((win_rect.h - MARGIN * 2.0).max(60.0));
+    let right_x = parent_rect.right() + GAP;
+    let left_x = parent_rect.x - GAP - w;
+    let fits_right = right_x + w <= win_rect.right() - MARGIN;
+    let fits_left = left_x >= win_rect.x + MARGIN;
+    let opened_right = if fits_right {
+        true
+    } else if fits_left {
+        false
+    } else {
+        (win_rect.right() - parent_rect.right()) >= (parent_rect.x - win_rect.x)
+    };
+    let min_x = win_rect.x + MARGIN;
+    let max_x = (win_rect.right() - w - MARGIN).max(min_x);
+    let x = (if opened_right { right_x } else { left_x }).clamp(min_x, max_x);
+    let min_y = win_rect.y + MARGIN;
+    let max_y = (win_rect.bottom() - h - MARGIN).max(min_y);
+    let y = (anchor_row.y - 6.0).clamp(min_y, max_y);
+    (RectF::new(x, y, w, h), opened_right)
+}
+
+/// Returns `true` when `pt` is inside `anchor_row`, inside `sub_rect`, crossing the horizontal
+/// gap between them, or inside the diagonal aim-triangle gliding from `anchor_row` toward
+/// `sub_rect`'s top/bottom edges so users can reach any child row without prematurely closing it.
+pub fn is_in_submenu_hover_corridor(pt: (f32, f32), anchor_row: RectF, sub_rect: RectF) -> bool {
+    if sub_rect.w <= 1.0 || sub_rect.h <= 1.0 || anchor_row.w <= 1.0 {
+        return false;
+    }
+    if sub_rect.contains(pt.0, pt.1) || anchor_row.contains(pt.0, pt.1) {
+        return true;
+    }
+    let opened_right = sub_rect.center_x() >= anchor_row.center_x();
+    let pad = 6.0f32;
+    let (gap_x0, gap_x1) = if opened_right {
+        (anchor_row.right() - 2.0, sub_rect.x + 2.0)
+    } else {
+        (sub_rect.right() - 2.0, anchor_row.x + 2.0)
+    };
+    if pt.0 >= gap_x0
+        && pt.0 <= gap_x1
+        && pt.1 >= anchor_row.y.min(sub_rect.y) - pad
+        && pt.1 <= anchor_row.bottom().max(sub_rect.bottom()) + pad
+    {
+        return true;
+    }
+    let apex = (
+        if opened_right {
+            anchor_row.x + anchor_row.w * 0.35
+        } else {
+            anchor_row.right() - anchor_row.w * 0.35
+        },
+        anchor_row.center_y(),
+    );
+    let near_x = if opened_right {
+        sub_rect.x
+    } else {
+        sub_rect.right()
+    };
+    let b = (near_x, sub_rect.y - pad);
+    let c = (near_x, sub_rect.bottom() + pad);
+    let sign = |p1: (f32, f32), p2: (f32, f32), p3: (f32, f32)| -> f32 {
+        (p1.0 - p3.0) * (p2.1 - p3.1) - (p2.0 - p3.0) * (p1.1 - p3.1)
+    };
+    let d1 = sign(pt, apex, b);
+    let d2 = sign(pt, b, c);
+    let d3 = sign(pt, c, apex);
+    let has_neg = d1 < 0.0 || d2 < 0.0 || d3 < 0.0;
+    let has_pos = d1 > 0.0 || d2 > 0.0 || d3 > 0.0;
+    !(has_neg && has_pos)
+}
+
+enum CascadingSubmenuItem {
+    Option {
+        label: String,
+        action: UiAction,
+        selected: bool,
+    },
+    Divider,
+}
+
 impl AppUi {
     // ========================================================================
     // Floating Popovers (Up Next Queue & Volume/Output Quick Popover) + Banner
@@ -224,6 +316,15 @@ impl AppUi {
         let has_track = !self.smtc.title.trim().is_empty();
         let parsed_artists =
             backends::split_artist_names(&self.smtc.artist, Some(&self.smtc.title));
+        let more_artist_submenu_items = if parsed_artists.len() >= 2 {
+            parsed_artists.clone()
+        } else {
+            Vec::new()
+        };
+        if more_artist_submenu_items.len() < 2 {
+            self.more_popover_artist_submenu_open = false;
+        }
+        self.more_popover_artist_row_rect = RectF::default();
         let has_artist = !parsed_artists.is_empty();
         let has_album = !self.smtc.album.trim().is_empty();
         let mut extra_rows = 0usize;
@@ -578,21 +679,20 @@ impl AppUi {
         iy += sleep_sec_h;
         if extra_rows > 0 {
             r.draw_line(pop.x + 14.0, iy - 4.0, pop.right() - 14.0, iy - 4.0, Theme::separator(), 1.0);
-            let mut items: Vec<(String, UiAction)> = Vec::new();
+            let mut items: Vec<(String, UiAction, bool)> = Vec::new();
             if parsed_artists.len() == 1 {
                 let a = parsed_artists[0].clone();
                 items.push((
                     format!("前往艺人 · {a}"),
                     UiAction::GoToArtistExact(a),
+                    false,
                 ));
             } else if parsed_artists.len() >= 2 {
                 let count = parsed_artists.len();
                 items.push((
-                    format!("前往艺人 ({count} 位) ›"),
-                    UiAction::OpenArtistPicker {
-                        artists: parsed_artists,
-                        source_title: self.smtc.title.clone(),
-                    },
+                    format!("前往艺人 ({count} 位)"),
+                    UiAction::ToggleMorePopoverArtistSubmenu,
+                    true,
                 ));
             }
             if has_album {
@@ -602,24 +702,42 @@ impl AppUi {
                         album_name: self.smtc.album.clone(),
                         artist_name: self.smtc.artist.clone(),
                     },
+                    false,
                 ));
             }
             if has_track {
                 if let Some(aid) = self.smtc.adam_id.clone().filter(|s| !s.is_empty()) {
-                    items.push(("添加到资料库".to_string(), UiAction::AddSongToLibrary(aid)));
+                    items.push(("添加到资料库".to_string(), UiAction::AddSongToLibrary(aid), false));
                 }
             }
-            for (lbl, act) in items {
+            for (lbl, act, has_sub) in items {
                 let row = RectF::new(pop.x + 10.0, iy, pop.w - 20.0, 30.0);
+                if has_sub {
+                    self.more_popover_artist_row_rect = row;
+                }
+                let sub_open = has_sub && self.more_popover_artist_submenu_open;
                 let hov = row.contains(self.mouse_pos.0, self.mouse_pos.1);
-                let hov_t = self.eval_hover_alpha(fnv1a_hover_key("more_row", &lbl), hov);
+                let hov_t = self.eval_hover_alpha(fnv1a_hover_key("more_row", &lbl), hov || sub_open);
                 if hov_t > 0.005 {
                     let cf = Theme::control_fill();
                     r.fill_rounded_rect(row, 8.0, cf.with_alpha(cf.a * hov_t));
                 }
+                if sub_open {
+                    r.stroke_rounded_rect(
+                        row.inset(0.5, 0.5),
+                        7.5,
+                        Theme::ink(if Theme::is_light() { 0.08 } else { 0.12 }),
+                        1.0,
+                    );
+                }
+                let text_r = if has_sub {
+                    RectF::new(row.x + 10.0, row.y, (row.w - 34.0).max(40.0), row.h)
+                } else {
+                    row.inset(10.0, 0.0)
+                };
                 r.draw_text(
                     &lbl,
-                    row.inset(10.0, 0.0),
+                    text_r,
                     12.6,
                     if hov_t > 0.5 { 600 } else { 500 },
                     Theme::text_primary(),
@@ -627,6 +745,17 @@ impl AppUi {
                     true,
                     false,
                 );
+                if has_sub {
+                    r.draw_icon(
+                        SfIcon::ChevronRight,
+                        RectF::new(row.right() - 19.0, row.center_y() - 5.5, 11.0, 11.0),
+                        if sub_open || hov_t > 0.5 {
+                            Theme::text_primary().with_alpha(0.88)
+                        } else {
+                            Theme::text_secondary().with_alpha(0.72)
+                        },
+                    );
+                }
                 self.hit_regions.push(HitRegion { rect: row, action: act });
                 iy += 34.0;
             }
@@ -658,6 +787,54 @@ impl AppUi {
             action: UiAction::Navigate(PageRoute::Settings),
         });
         Self::end_popover_morph_content(r, morph_guard);
+        let sub_want = !is_closing
+            && self.more_popover_artist_submenu_open
+            && more_artist_submenu_items.len() >= 2;
+        let sub_spring = if self.settings.reduce_motion {
+            if sub_want { 1.0 } else { 0.0 }
+        } else {
+            self.more_popover_submenu_open_spring.value
+        };
+        let sub_t = if is_closing {
+            sub_spring * open_t.clamp(0.0, 1.0)
+        } else {
+            sub_spring
+        };
+        if sub_t > 0.012
+            && more_artist_submenu_items.len() >= 2
+            && self.more_popover_artist_row_rect.w > 1.0
+        {
+            let sub_items: Vec<CascadingSubmenuItem> = more_artist_submenu_items
+                .into_iter()
+                .map(|name| CascadingSubmenuItem::Option {
+                    label: name.clone(),
+                    action: UiAction::GoToArtistExact(name),
+                    selected: false,
+                })
+                .collect();
+            let full_win = RectF::new(0.0, 0.0, r.logical_width(), r.logical_height());
+            let anchor_row = self.more_popover_artist_row_rect;
+            let mut sy = self.more_popover_submenu_scroll_y;
+            let (sr, max_sy) = self.draw_cascading_submenu_panel(
+                r,
+                pop,
+                anchor_row,
+                full_win,
+                &sub_items,
+                false,
+                "more_art_sub",
+                sub_t,
+                !sub_want,
+                !is_closing && sub_want,
+                &mut sy,
+            );
+            self.more_popover_submenu_scroll_y = sy;
+            self.more_popover_submenu_max_scroll_y = max_sy;
+            self.more_popover_submenu_rect = if sub_want { sr } else { RectF::default() };
+        } else {
+            self.more_popover_submenu_rect = RectF::default();
+            self.more_popover_submenu_max_scroll_y = 0.0;
+        }
         if is_closing {
             self.hit_regions.truncate(hit_mark);
         }
@@ -1066,6 +1243,7 @@ impl AppUi {
         let mut items: Vec<CtxMenuItem> = Vec::new();
         let mut playlist_track_opt: Option<AgentTrackInput> = None;
         let mut artist_submenu_items: Vec<String> = Vec::new();
+        let mut sort_submenu_items: Vec<CascadingSubmenuItem> = Vec::new();
         let is_now_playing = matches!(cm.target, ContextMenuTarget::NowPlaying);
         let mut wide_menu = is_now_playing;
 
@@ -1331,11 +1509,7 @@ impl AppUi {
                     let count = parsed_artists.len();
                     artist_submenu_items = parsed_artists;
                     items.push(CtxMenuItem::Action {
-                        label: if cm.show_artist_submenu {
-                            format!("前往艺人 ({count} 位) ▾")
-                        } else {
-                            format!("前往艺人 ({count} 位) ›")
-                        },
+                        label: format!("前往艺人 ({count} 位)"),
                         action: UiAction::ToggleContextArtistSubmenu,
                         accent: false,
                         toggle_state: None,
@@ -1360,12 +1534,71 @@ impl AppUi {
                 tracks,
                 ..
             } => {
-                let is_artist = matches!(
-                    kind.as_str(),
-                    "artists" | "library-artists" | "ne-artist" | "qq-artist" | "kg-artist" | "sp-artist"
-                );
+                let is_artist = is_artist_media_kind(kind);
+                let is_album = kind.contains("album");
                 let is_virtual_pl = kind == "am-virtual-playlist"
                     || am_import::is_virtual_playlist_id(id);
+                let (has_releases, has_release_years) = self
+                    .detail_data
+                    .as_ref()
+                    .filter(|d| d.id == *id && d.kind == *kind)
+                    .map(|d| {
+                        let any_rel =
+                            !d.release_sections.is_empty() || !d.related_albums.is_empty();
+                        let any_yr = d
+                            .release_sections
+                            .iter()
+                            .flat_map(|s| s.items.iter())
+                            .chain(d.related_albums.iter())
+                            .any(|c| extract_media_card_year(c).is_some());
+                        (any_rel, any_yr)
+                    })
+                    .unwrap_or((false, false));
+                let can_sort = !tracks.is_empty() || (is_artist && has_releases);
+                if can_sort {
+                    let sm = self.detail_sort_mode;
+                    let default_lbl = if is_album {
+                        "专辑顺序"
+                    } else if is_artist {
+                        "默认排序"
+                    } else {
+                        "播放列表顺序"
+                    };
+                    let mut fields: Vec<(DetailSortField, &str)> = vec![
+                        (DetailSortField::Default, default_lbl),
+                        (DetailSortField::Title, "标题"),
+                    ];
+                    if is_artist && has_release_years {
+                        fields.push((DetailSortField::Year, "年份"));
+                    }
+                    if !is_artist {
+                        fields.push((DetailSortField::Artist, "艺人"));
+                    }
+                    if !is_album {
+                        fields.push((DetailSortField::Album, "专辑"));
+                    }
+                    if !tracks.is_empty() {
+                        fields.push((DetailSortField::Duration, "时长"));
+                    }
+                    for (field, lbl) in fields {
+                        sort_submenu_items.push(CascadingSubmenuItem::Option {
+                            label: lbl.to_string(),
+                            action: UiAction::SetDetailSortField(field),
+                            selected: sm.field == field,
+                        });
+                    }
+                    sort_submenu_items.push(CascadingSubmenuItem::Divider);
+                    sort_submenu_items.push(CascadingSubmenuItem::Option {
+                        label: "升序".to_string(),
+                        action: UiAction::SetDetailSortDescending(false),
+                        selected: !sm.descending,
+                    });
+                    sort_submenu_items.push(CascadingSubmenuItem::Option {
+                        label: "降序".to_string(),
+                        action: UiAction::SetDetailSortDescending(true),
+                        selected: sm.descending,
+                    });
+                }
                 if !tracks.is_empty() {
                     items.push(CtxMenuItem::Action {
                         label: "立即播放全部".to_string(),
@@ -1385,21 +1618,32 @@ impl AppUi {
                         accent: false,
                         toggle_state: None,
                     });
-                    if !is_artist {
+                }
+                if can_sort {
+                    if !tracks.is_empty() {
                         items.push(CtxMenuItem::Divider);
-                        items.push(CtxMenuItem::Action {
-                            label: "跨平台复制歌单...".to_string(),
-                            action: UiAction::OpenPlaylistTransferModal,
-                            accent: true,
-                            toggle_state: None,
-                        });
-                        items.push(CtxMenuItem::Action {
-                            label: "导出歌单为 JSON".to_string(),
-                            action: UiAction::ExportCurrentDetailJson,
-                            accent: false,
-                            toggle_state: None,
-                        });
                     }
+                    items.push(CtxMenuItem::Action {
+                        label: "排序方式".to_string(),
+                        action: UiAction::ToggleContextSortSubmenu,
+                        accent: false,
+                        toggle_state: None,
+                    });
+                }
+                if !tracks.is_empty() && !is_artist {
+                    items.push(CtxMenuItem::Divider);
+                    items.push(CtxMenuItem::Action {
+                        label: "跨平台复制歌单...".to_string(),
+                        action: UiAction::OpenPlaylistTransferModal,
+                        accent: true,
+                        toggle_state: None,
+                    });
+                    items.push(CtxMenuItem::Action {
+                        label: "导出歌单为 JSON".to_string(),
+                        action: UiAction::ExportCurrentDetailJson,
+                        accent: false,
+                        toggle_state: None,
+                    });
                 }
                 if is_virtual_pl {
                     items.push(CtxMenuItem::Action {
@@ -1444,11 +1688,7 @@ impl AppUi {
                         let count = parsed_artists.len();
                         artist_submenu_items = parsed_artists;
                         items.push(CtxMenuItem::Action {
-                            label: if cm.show_artist_submenu {
-                                format!("前往艺人 ({count} 位) ▾")
-                            } else {
-                                format!("前往艺人 ({count} 位) ›")
-                            },
+                            label: format!("前往艺人 ({count} 位)"),
                             action: UiAction::ToggleContextArtistSubmenu,
                             accent: false,
                             toggle_state: None,
@@ -1539,11 +1779,7 @@ impl AppUi {
                     let count = parsed_artists.len();
                     artist_submenu_items = parsed_artists;
                     items.push(CtxMenuItem::Action {
-                        label: if cm.show_artist_submenu {
-                            format!("前往艺人 ({count} 位) ▾")
-                        } else {
-                            format!("前往艺人 ({count} 位) ›")
-                        },
+                        label: format!("前往艺人 ({count} 位)"),
                         action: UiAction::ToggleContextArtistSubmenu,
                         accent: false,
                         toggle_state: None,
@@ -1895,11 +2131,17 @@ impl AppUi {
             0.0
         };
 
-        let artist_sub_h = if cm.show_artist_submenu && artist_submenu_items.len() >= 2 {
-            (artist_submenu_items.len() as f32) * 30.0 + 10.0
-        } else {
-            0.0
-        };
+        if sort_submenu_items.is_empty() {
+            cm.show_sort_submenu = false;
+        }
+        if artist_submenu_items.len() < 2 {
+            cm.show_artist_submenu = false;
+        }
+        if cm.show_sort_submenu {
+            cm.last_floating_submenu = 1;
+        } else if cm.show_artist_submenu {
+            cm.last_floating_submenu = 2;
+        }
 
         let base_menu_w = if matches!(cm.target, ContextMenuTarget::MinimalNowPlaying) {
             196.0f32
@@ -1924,7 +2166,7 @@ impl AppUi {
                 CtxMenuItem::LyricsOffsetStepper => step_h,
             })
             .sum();
-        let raw_menu_h = 16.0 + items_h + sub_h + artist_sub_h;
+        let raw_menu_h = 16.0 + items_h + sub_h;
         let max_menu_h = (win_rect.h - 24.0).max(120.0);
         let menu_h = raw_menu_h.min(max_menu_h);
         cm.max_scroll_y = (raw_menu_h - menu_h).max(0.0);
@@ -1976,11 +2218,15 @@ impl AppUi {
         }
 
         let morph = compute_popover_morph(menu_r, live_anchor, 16.0, open_t, is_closing, false);
+        let sub_fill = Theme::glass_regular_fill().lerp(
+            Theme::popover_surface(),
+            if Theme::is_light() { 0.15 } else { 0.45 },
+        );
         r.draw_liquid_glass_ex(
             morph.rect,
             morph.radius,
-            18.0,
-            Theme::glass_regular_fill(),
+            20.0,
+            sub_fill,
             Theme::glass_rim_light(),
             morph.glass_alpha,
             morph.shadow_scale,
@@ -2020,6 +2266,8 @@ impl AppUi {
             }
         };
 
+        cm.sort_row_rect = RectF::default();
+        cm.artist_row_rect = RectF::default();
         let mut cy = menu_r.y + 8.0 - cm.scroll_y;
         for item in items {
             match item {
@@ -2180,6 +2428,10 @@ impl AppUi {
                 } => {
                     let is_pl_toggle = matches!(act, UiAction::ToggleContextPlaylistSubmenu);
                     let is_artist_toggle = matches!(act, UiAction::ToggleContextArtistSubmenu);
+                    let is_sort_toggle = matches!(act, UiAction::ToggleContextSortSubmenu);
+                    let has_chevron = is_artist_toggle || is_sort_toggle;
+                    let submenu_open = (is_sort_toggle && cm.show_sort_submenu)
+                        || (is_artist_toggle && cm.show_artist_submenu);
                     let rr = RectF::new(
                         menu_r.x + 8.0,
                         cy,
@@ -2187,14 +2439,34 @@ impl AppUi {
                         row_h - 2.0,
                     );
                     let rr_hit = clip_hit(rr);
+                    if let Some(hr) = rr_hit {
+                        if is_sort_toggle {
+                            cm.sort_row_rect = hr;
+                        } else if is_artist_toggle {
+                            cm.artist_row_rect = hr;
+                        }
+                    }
                     let hov = rr_hit.is_some_and(|hr| hr.contains(self.mouse_pos.0, self.mouse_pos.1));
-                    let hov_t = self.eval_hover_alpha(fnv1a_hover_key("ctx_row", &lbl), hov);
+                    let hov_t = self.eval_hover_alpha(
+                        fnv1a_hover_key("ctx_row", &lbl),
+                        hov || submenu_open,
+                    );
                     if hov_t > 0.005 {
                         let cf = Theme::control_fill();
                         r.fill_rounded_rect(rr, 9.0, cf.with_alpha(cf.a * hov_t));
                     }
+                    if submenu_open {
+                        r.stroke_rounded_rect(
+                            rr.inset(0.5, 0.5),
+                            8.5,
+                            Theme::ink(if Theme::is_light() { 0.08 } else { 0.12 }),
+                            1.0,
+                        );
+                    }
                     let text_r = if toggle_state.is_some() {
                         RectF::new(rr.x + 12.0, rr.y, (rr.w - 58.0).max(60.0), rr.h)
+                    } else if has_chevron {
+                        RectF::new(rr.x + 12.0, rr.y, (rr.w - 36.0).max(60.0), rr.h)
                     } else {
                         rr.inset(12.0, 0.0)
                     };
@@ -2216,6 +2488,17 @@ impl AppUi {
                         true,
                         false,
                     );
+                    if has_chevron {
+                        r.draw_icon(
+                            SfIcon::ChevronRight,
+                            RectF::new(rr.right() - 20.0, rr.center_y() - 5.75, 11.5, 11.5),
+                            if submenu_open || hov_t > 0.5 {
+                                Theme::text_primary().with_alpha(0.88)
+                            } else {
+                                Theme::text_secondary().with_alpha(0.72)
+                            },
+                        );
+                    }
                     if let Some(is_on) = toggle_state {
                         let sw = RectF::new(rr.right() - 40.0, rr.center_y() - 9.0, 32.0, 18.0);
                         r.fill_rounded_rect(
@@ -2321,54 +2604,6 @@ impl AppUi {
                             }
                         }
                     }
-
-                    if is_artist_toggle && cm.show_artist_submenu && !artist_submenu_items.is_empty() {
-                        for (idx, name) in artist_submenu_items.iter().enumerate() {
-                            let pr = RectF::new(
-                                menu_r.x + 18.0,
-                                cy,
-                                (menu_r.w - 20.0 - right_pad).max(60.0),
-                                28.0,
-                            );
-                            let pr_hit = clip_hit(pr);
-                            let phov = pr_hit
-                                .is_some_and(|hr| hr.contains(self.mouse_pos.0, self.mouse_pos.1));
-                            let phov_t = self.eval_hover_alpha(
-                                fnv1a_hover_key("ctx_art", name) ^ (idx as u64),
-                                phov,
-                            );
-                            if phov_t > 0.005 {
-                                r.fill_rounded_rect(
-                                    pr,
-                                    7.0,
-                                    Theme::accent().with_alpha(
-                                        (if Theme::is_light() { 0.14 } else { 0.26 }) * phov_t,
-                                    ),
-                                );
-                            }
-                            r.draw_text(
-                                &format!("{}. {}", idx + 1, name),
-                                pr.inset(8.0, 0.0),
-                                12.0,
-                                if phov_t > 0.5 { 600 } else { 400 },
-                                Theme::text_secondary().lerp(
-                                    Theme::text_primary(),
-                                    0.45 + 0.55 * phov_t,
-                                ),
-                                TextAlign::Left,
-                                true,
-                                false,
-                            );
-                            if let Some(hr) = pr_hit {
-                                self.hit_regions.push(HitRegion {
-                                    rect: hr,
-                                    action: UiAction::GoToArtistExact(name.clone()),
-                                });
-                            }
-                            cy += 30.0;
-                        }
-                        cy += 10.0;
-                    }
                 }
             }
         }
@@ -2391,6 +2626,86 @@ impl AppUi {
             );
         }
         Self::end_popover_morph_content(r, morph_guard);
+        let sub_want = !is_closing && cm.has_floating_submenu();
+        let sub_spring = if self.settings.reduce_motion {
+            if sub_want { 1.0 } else { 0.0 }
+        } else {
+            self.context_submenu_open_spring.value
+        };
+        let sub_t = if is_closing {
+            sub_spring * open_t.clamp(0.0, 1.0)
+        } else {
+            sub_spring
+        };
+        let active_sub_kind = if cm.show_sort_submenu {
+            1u8
+        } else if cm.show_artist_submenu {
+            2u8
+        } else if sub_t > 0.012 {
+            cm.last_floating_submenu
+        } else {
+            0u8
+        };
+        let mut rendered_sub = false;
+        if sub_t > 0.012 && active_sub_kind != 0 {
+            let (live_anchor_row, has_gutter, key_prefix, sub_items_vec): (
+                RectF,
+                bool,
+                &'static str,
+                Vec<CascadingSubmenuItem>,
+            ) = match active_sub_kind {
+                1 if !sort_submenu_items.is_empty() => (
+                    cm.sort_row_rect,
+                    true,
+                    "ctx_sort_sub",
+                    sort_submenu_items,
+                ),
+                2 if artist_submenu_items.len() >= 2 => (
+                    cm.artist_row_rect,
+                    false,
+                    "ctx_art_sub",
+                    artist_submenu_items
+                        .into_iter()
+                        .map(|name| CascadingSubmenuItem::Option {
+                            label: name.clone(),
+                            action: UiAction::GoToArtistExact(name),
+                            selected: false,
+                        })
+                        .collect(),
+                ),
+                _ => (RectF::default(), false, "ctx_sub", Vec::new()),
+            };
+            let eff_anchor_row = if live_anchor_row.w > 1.0 {
+                cm.submenu_anchor_row = live_anchor_row;
+                live_anchor_row
+            } else if !sub_want && cm.submenu_anchor_row.w > 1.0 {
+                cm.submenu_anchor_row
+            } else {
+                RectF::default()
+            };
+            if !sub_items_vec.is_empty() && eff_anchor_row.w > 1.0 {
+                let (sr, max_sy) = self.draw_cascading_submenu_panel(
+                    r,
+                    menu_r,
+                    eff_anchor_row,
+                    win_rect,
+                    &sub_items_vec,
+                    has_gutter,
+                    key_prefix,
+                    sub_t,
+                    !sub_want,
+                    !is_closing && sub_want,
+                    &mut cm.submenu_scroll_y,
+                );
+                cm.submenu_max_scroll_y = max_sy;
+                cm.submenu_rect = if sub_want { sr } else { RectF::default() };
+                rendered_sub = true;
+            }
+        }
+        if !rendered_sub {
+            cm.submenu_rect = RectF::default();
+            cm.submenu_max_scroll_y = 0.0;
+        }
         if cm.from_lyrics {
             r.set_light_mode(prev_r_light);
         }
@@ -2399,6 +2714,260 @@ impl AppUi {
             self.closing_context_menu = Some(cm);
         } else {
             self.context_menu = Some(cm);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_cascading_submenu_panel(
+        &mut self,
+        r: &mut D2DRenderer,
+        parent_rect: RectF,
+        anchor_row: RectF,
+        win_rect: RectF,
+        items: &[CascadingSubmenuItem],
+        has_selection_gutter: bool,
+        key_prefix: &'static str,
+        open_t: f32,
+        is_closing: bool,
+        emit_hits: bool,
+        scroll_y: &mut f32,
+    ) -> (RectF, f32) {
+        let left_gutter = if has_selection_gutter { 28.0f32 } else { 12.0f32 };
+        let mut max_tw = if has_selection_gutter { 96.0f32 } else { 108.0f32 };
+        for it in items {
+            if let CascadingSubmenuItem::Option { label, .. } = it {
+                let tr = i18n::translate_ui_text(label);
+                let tw = r.measure_single_line_text_width(tr.as_ref(), 13.0, 500).ceil();
+                if tw > max_tw {
+                    max_tw = tw;
+                }
+            }
+        }
+        let row_h = 33.0f32;
+        let div_h = 9.0f32;
+        let pad_v = 6.0f32;
+        let raw_h: f32 = pad_v * 2.0
+            + items
+                .iter()
+                .map(|it| match it {
+                    CascadingSubmenuItem::Option { .. } => row_h,
+                    CascadingSubmenuItem::Divider => div_h,
+                })
+                .sum::<f32>();
+        let max_h = (win_rect.h - 24.0).max(80.0);
+        let sub_h = raw_h.min(max_h);
+        let max_scroll_y = (raw_h - sub_h).max(0.0);
+        *scroll_y = (*scroll_y).clamp(0.0, max_scroll_y);
+        let clipped = max_scroll_y > 0.5;
+        let right_pad = if clipped { 14.0f32 } else { 6.0f32 };
+        let sub_w = (left_gutter + max_tw + 20.0 + right_pad + 6.0).clamp(168.0, 260.0);
+
+        let (sub_r, opened_right) =
+            compute_cascading_submenu_rect(parent_rect, anchor_row, sub_w, sub_h, win_rect);
+        if emit_hits {
+            self.hit_regions.push(HitRegion {
+                rect: sub_r,
+                action: UiAction::SwallowClick,
+            });
+        }
+        let edge_x = if opened_right {
+            parent_rect.right() - 10.0
+        } else {
+            parent_rect.x - 10.0
+        };
+        let morph_anchor = RectF::new(edge_x, anchor_row.y, 20.0, anchor_row.h.max(24.0));
+        let morph = compute_popover_morph(sub_r, morph_anchor, 14.0, open_t, is_closing, false);
+        let sub_fill = Theme::glass_regular_fill().lerp(
+            Theme::popover_surface(),
+            if Theme::is_light() { 0.15 } else { 0.45 },
+        );
+        r.draw_liquid_glass_ex(
+            morph.rect,
+            morph.radius,
+            20.0,
+            sub_fill,
+            Theme::glass_rim_light(),
+            morph.glass_alpha,
+            morph.shadow_scale,
+            morph.blur_boost,
+            self.glass_off(),
+        );
+        if morph.content_alpha <= 0.015 {
+            return (sub_r, max_scroll_y);
+        }
+        let morph_guard = self.begin_popover_morph_content(r, sub_r, &morph);
+        let clip_r = sub_r.inset(0.0, 4.0);
+        if clipped {
+            r.push_clip(clip_r);
+        }
+        let mut cy = sub_r.y + pad_v - *scroll_y;
+        for (idx, it) in items.iter().enumerate() {
+            match it {
+                CascadingSubmenuItem::Divider => {
+                    r.draw_line(
+                        sub_r.x + 12.0,
+                        cy + div_h * 0.5,
+                        sub_r.right() - 12.0,
+                        cy + div_h * 0.5,
+                        Theme::separator(),
+                        1.0,
+                    );
+                    cy += div_h;
+                }
+                CascadingSubmenuItem::Option {
+                    label,
+                    action,
+                    selected,
+                } => {
+                    let rr = RectF::new(
+                        sub_r.x + 6.0,
+                        cy,
+                        (sub_r.w - 6.0 - right_pad).max(48.0),
+                        row_h - 2.0,
+                    );
+                    let rr_hit = if !clipped {
+                        Some(rr)
+                    } else {
+                        let y0 = rr.y.max(clip_r.y);
+                        let y1 = rr.bottom().min(clip_r.bottom());
+                        (y1 - y0 > 2.0).then(|| RectF::new(rr.x, y0, rr.w, y1 - y0))
+                    };
+                    let hov = emit_hits
+                        && rr_hit.is_some_and(|hr| hr.contains(self.mouse_pos.0, self.mouse_pos.1));
+                    let hov_t = self.eval_hover_alpha(
+                        fnv1a_hover_key(key_prefix, label) ^ (idx as u64),
+                        hov,
+                    );
+                    if hov_t > 0.005 {
+                        let cf = Theme::control_fill();
+                        r.fill_rounded_rect(rr, 8.0, cf.with_alpha(cf.a * hov_t));
+                    }
+                    if *selected && has_selection_gutter {
+                        r.fill_circle(
+                            rr.x + 14.0,
+                            rr.center_y(),
+                            2.8,
+                            Theme::text_primary().with_alpha(if Theme::is_light() {
+                                0.78
+                            } else {
+                                0.84
+                            }),
+                        );
+                    }
+                    let text_r = RectF::new(
+                        rr.x + left_gutter,
+                        rr.y,
+                        (rr.w - left_gutter - 10.0).max(32.0),
+                        rr.h,
+                    );
+                    r.draw_text(
+                        label,
+                        text_r,
+                        13.0,
+                        if hov_t > 0.5 || *selected { 600 } else { 500 },
+                        Theme::text_primary(),
+                        TextAlign::Left,
+                        true,
+                        false,
+                    );
+                    if emit_hits {
+                        if let Some(hr) = rr_hit {
+                            self.hit_regions.push(HitRegion {
+                                rect: hr,
+                                action: action.clone(),
+                            });
+                        }
+                    }
+                    cy += row_h;
+                }
+            }
+        }
+        if clipped {
+            r.pop_clip();
+            let track_h = (clip_r.h - 8.0).max(20.0);
+            let thumb_h =
+                ((sub_h / raw_h.max(1.0)) * track_h).clamp(20.0f32.min(track_h), track_h);
+            let frac = (*scroll_y / max_scroll_y.max(1.0)).clamp(0.0, 1.0);
+            let thumb_y = clip_r.y + 4.0 + frac * (track_h - thumb_h);
+            r.fill_rounded_rect(
+                RectF::new(sub_r.right() - 7.5, clip_r.y + 4.0, 3.0, track_h),
+                1.5,
+                Theme::ink(0.08),
+            );
+            r.fill_rounded_rect(
+                RectF::new(sub_r.right() - 7.5, thumb_y, 3.0, thumb_h),
+                1.5,
+                Theme::ink(0.32),
+            );
+        }
+        Self::end_popover_morph_content(r, morph_guard);
+        (sub_r, max_scroll_y)
+    }
+
+    pub(in crate::app_ui) fn update_cascading_submenu_hover(&mut self, x: f32, y: f32) {
+        let mut trigger_ctx_sub: Option<bool> = None; // Some(switched)
+        if let Some(ref mut cm) = self.context_menu {
+            if cm.sort_row_rect.w > 1.0 && cm.sort_row_rect.contains(x, y) {
+                if !cm.show_sort_submenu {
+                    let switched = cm.show_artist_submenu;
+                    cm.show_sort_submenu = true;
+                    cm.show_artist_submenu = false;
+                    cm.show_playlist_submenu = false;
+                    cm.last_floating_submenu = 1;
+                    cm.submenu_scroll_y = 0.0;
+                    trigger_ctx_sub = Some(switched);
+                }
+            } else if cm.artist_row_rect.w > 1.0 && cm.artist_row_rect.contains(x, y) {
+                if !cm.show_artist_submenu {
+                    let switched = cm.show_sort_submenu;
+                    cm.show_artist_submenu = true;
+                    cm.show_sort_submenu = false;
+                    cm.show_playlist_submenu = false;
+                    cm.last_floating_submenu = 2;
+                    cm.submenu_scroll_y = 0.0;
+                    trigger_ctx_sub = Some(switched);
+                }
+            } else if cm.has_floating_submenu() {
+                if !is_in_submenu_hover_corridor((x, y), cm.submenu_anchor_row, cm.submenu_rect)
+                    && cm.menu_rect.contains(x, y)
+                {
+                    cm.show_sort_submenu = false;
+                    cm.show_artist_submenu = false;
+                }
+            }
+            if let Some(switched) = trigger_ctx_sub {
+                if switched && !self.settings.reduce_motion {
+                    self.context_submenu_open_spring.snap(0.35);
+                }
+                Self::trigger_open_spring(
+                    &mut self.context_submenu_open_spring,
+                    self.settings.reduce_motion,
+                );
+            }
+            return;
+        }
+        if self.show_more_popover {
+            if self.more_popover_artist_row_rect.w > 1.0
+                && self.more_popover_artist_row_rect.contains(x, y)
+            {
+                if !self.more_popover_artist_submenu_open {
+                    self.more_popover_artist_submenu_open = true;
+                    self.more_popover_submenu_scroll_y = 0.0;
+                    Self::trigger_open_spring(
+                        &mut self.more_popover_submenu_open_spring,
+                        self.settings.reduce_motion,
+                    );
+                }
+            } else if self.more_popover_artist_submenu_open
+                && !is_in_submenu_hover_corridor(
+                    (x, y),
+                    self.more_popover_artist_row_rect,
+                    self.more_popover_submenu_rect,
+                )
+                && self.more_popover_rect.contains(x, y)
+            {
+                self.more_popover_artist_submenu_open = false;
+            }
         }
     }
 

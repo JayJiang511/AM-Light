@@ -1387,6 +1387,7 @@ impl AppUi {
             .map_or(true, |prev| prev.id != data.id || prev.kind != data.kind)
         {
             self.artist_release_tab = 0;
+            self.sync_detail_sort_for_container(&data.kind, &data.id);
             self.detail_desc_scroll_y = 0.0;
             self.detail_desc_scroll_target_y = 0.0;
             self.detail_desc_scroll_vel_y = 0.0;
@@ -1634,6 +1635,7 @@ impl AppUi {
         {
             self.detail_load_fx.reset();
             self.artist_release_tab = 0;
+            self.sync_detail_sort_for_container(&kind, &id);
             self.detail_desc_scroll_y = 0.0;
             self.detail_desc_scroll_target_y = 0.0;
             self.detail_desc_scroll_vel_y = 0.0;
@@ -2518,6 +2520,7 @@ impl AppUi {
             self.cover_launch_anim = None;
             self.cover_return_anim = None;
             self.artist_release_tab = 0;
+            self.detail_sort_mode = DetailSortMode::default();
             self.detail_desc_scroll_y = 0.0;
             self.detail_desc_scroll_target_y = 0.0;
             self.detail_desc_scroll_vel_y = 0.0;
@@ -2536,8 +2539,9 @@ impl AppUi {
                     self.album_bg_expand_spring.snap(0.0);
                 }
             }
-        } else if let PageRoute::ContainerDetail { ref id, .. } = next {
+        } else if let PageRoute::ContainerDetail { ref kind, ref id, .. } = next {
             self.artist_release_tab = 0;
+            self.sync_detail_sort_for_container(kind, id);
             self.cover_return_anim = None;
             if self
                 .cover_launch_anim

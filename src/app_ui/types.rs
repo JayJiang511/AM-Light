@@ -96,10 +96,47 @@ pub struct ContextMenuState {
     pub target: ContextMenuTarget,
     pub show_playlist_submenu: bool,
     pub show_artist_submenu: bool,
+    pub show_sort_submenu: bool,
+    /// `0` = none, `1` = sort, `2` = artist (tracks the last floating submenu for smooth close morphs).
+    pub last_floating_submenu: u8,
     pub from_lyrics: bool,
     pub scroll_y: f32,
     pub max_scroll_y: f32,
     pub menu_rect: RectF,
+    pub sort_row_rect: RectF,
+    pub artist_row_rect: RectF,
+    pub submenu_anchor_row: RectF,
+    pub submenu_rect: RectF,
+    pub submenu_scroll_y: f32,
+    pub submenu_max_scroll_y: f32,
+}
+
+impl ContextMenuState {
+    pub fn new(anchor: RectF, target: ContextMenuTarget, from_lyrics: bool) -> Self {
+        Self {
+            anchor,
+            target,
+            show_playlist_submenu: false,
+            show_artist_submenu: false,
+            show_sort_submenu: false,
+            last_floating_submenu: 0,
+            from_lyrics,
+            scroll_y: 0.0,
+            max_scroll_y: 0.0,
+            menu_rect: RectF::default(),
+            sort_row_rect: RectF::default(),
+            artist_row_rect: RectF::default(),
+            submenu_anchor_row: RectF::default(),
+            submenu_rect: RectF::default(),
+            submenu_scroll_y: 0.0,
+            submenu_max_scroll_y: 0.0,
+        }
+    }
+
+    #[inline]
+    pub fn has_floating_submenu(&self) -> bool {
+        self.show_sort_submenu || self.show_artist_submenu
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -1716,6 +1753,10 @@ pub enum UiAction {
     PlayNextTrack(AgentTrackInput),
     ToggleContextPlaylistSubmenu,
     ToggleContextArtistSubmenu,
+    ToggleContextSortSubmenu,
+    ToggleMorePopoverArtistSubmenu,
+    SetDetailSortField(DetailSortField),
+    SetDetailSortDescending(bool),
     AddTrackToPlaylist {
         playlist_id: String,
         playlist_name: String,
@@ -1874,6 +1915,23 @@ impl LocalMusicTab {
             Self::Folders => LocalMusicSubTab::Folders,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Hash, Serialize, Deserialize)]
+pub enum DetailSortField {
+    #[default]
+    Default,
+    Title,
+    Artist,
+    Album,
+    Duration,
+    Year,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Hash, Serialize, Deserialize)]
+pub struct DetailSortMode {
+    pub field: DetailSortField,
+    pub descending: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Hash)]
@@ -2145,6 +2203,13 @@ impl Default for CachedLibSongsHybrid {
 
 pub(in crate::app_ui) struct CachedDetailTracksHybrid {
     pub(in crate::app_ui) sig: Option<(String, TrackSliceO1Sig, PendingSyncO1Sig, u8)>,
+    pub(in crate::app_ui) tracks: std::sync::Arc<[AgentTrackInput]>,
+}
+
+#[derive(Default)]
+pub(in crate::app_ui) struct CachedDetailTracksSorted {
+    pub(in crate::app_ui) sig:
+        Option<(String, TrackSliceO1Sig, PendingSyncO1Sig, u8, DetailSortMode)>,
     pub(in crate::app_ui) tracks: std::sync::Arc<[AgentTrackInput]>,
 }
 

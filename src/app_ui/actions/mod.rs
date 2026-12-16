@@ -369,7 +369,7 @@ impl AppUi {
                     return;
                 };
                 let det_id = detail.id.clone();
-                let list = self.detail_tracks_with_hybrid();
+                let list = self.detail_tracks_sorted();
                 if list.is_empty() {
                     return;
                 }
@@ -391,7 +391,7 @@ impl AppUi {
                     TrackListSource::SearchLocalSongs => self.search_local_songs.clone(),
                     TrackListSource::LibrarySongs => self.lib_songs_with_hybrid(),
                     TrackListSource::LocalMusicSongs => self.filtered_local_songs(),
-                    TrackListSource::DetailTracks => self.detail_tracks_with_hybrid(),
+                    TrackListSource::DetailTracks => self.detail_tracks_sorted(),
                 };
                 if !list.is_empty() {
                     let idx = index.min(list.len() - 1);
@@ -610,10 +610,15 @@ impl AppUi {
                 self.show_more_popover = !self.show_more_popover;
                 self.show_queue_popover = false;
                 if self.show_more_popover {
+                    self.more_popover_artist_submenu_open = false;
+                    self.more_popover_submenu_scroll_y = 0.0;
+                    self.more_popover_submenu_open_spring.snap(0.0);
                     Self::trigger_open_spring(
                         &mut self.more_popover_open_spring,
                         self.settings.reduce_motion,
                     );
+                } else {
+                    self.more_popover_artist_submenu_open = false;
                 }
             }
             UiAction::JumpQueueIndex(idx) => {
@@ -3974,16 +3979,12 @@ impl AppUi {
                         self.wake_hwnd,
                     );
                 }
-                self.context_menu = Some(ContextMenuState {
+                self.context_menu = Some(ContextMenuState::new(
                     anchor,
-                    target: ContextMenuTarget::Track(track),
-                    show_playlist_submenu: false,
-                    show_artist_submenu: false,
-                    from_lyrics: false,
-                    scroll_y: 0.0,
-                    max_scroll_y: 0.0,
-                    menu_rect: RectF::default(),
-                });
+                    ContextMenuTarget::Track(track),
+                    false,
+                ));
+                self.context_submenu_open_spring.snap(0.0);
                 Self::trigger_open_spring(
                     &mut self.context_menu_open_spring,
                     self.settings.reduce_motion,
@@ -3991,12 +3992,13 @@ impl AppUi {
             }
             UiAction::OpenDetailContextMenu { anchor } => {
                 self.show_more_popover = false;
+                self.more_popover_artist_submenu_open = false;
                 self.show_queue_popover = false;
                 let hybrid_tracks = self.detail_tracks_with_hybrid();
                 if let Some(ref det) = self.detail_data {
-                    self.context_menu = Some(ContextMenuState {
+                    self.context_menu = Some(ContextMenuState::new(
                         anchor,
-                        target: ContextMenuTarget::Container {
+                        ContextMenuTarget::Container {
                             kind: det.kind.clone(),
                             id: det.id.clone(),
                             title: det.title.clone(),
@@ -4004,13 +4006,9 @@ impl AppUi {
                             artwork_url: det.artwork_url.clone(),
                             tracks: std::sync::Arc::from(hybrid_tracks.as_slice()),
                         },
-                        show_playlist_submenu: false,
-                        show_artist_submenu: false,
-                        from_lyrics: false,
-                        scroll_y: 0.0,
-                        max_scroll_y: 0.0,
-                        menu_rect: RectF::default(),
-                    });
+                        false,
+                    ));
+                    self.context_submenu_open_spring.snap(0.0);
                     Self::trigger_open_spring(
                         &mut self.context_menu_open_spring,
                         self.settings.reduce_motion,
@@ -4019,21 +4017,18 @@ impl AppUi {
             }
             UiAction::OpenPlaylistCardContextMenu { card, anchor } => {
                 self.show_more_popover = false;
+                self.more_popover_artist_submenu_open = false;
                 self.show_queue_popover = false;
                 let backend = Self::infer_backend_for_container_kind(
                     &card.kind,
                     self.settings.playback_backend,
                 );
-                self.context_menu = Some(ContextMenuState {
+                self.context_menu = Some(ContextMenuState::new(
                     anchor,
-                    target: ContextMenuTarget::PlaylistCard { backend, card },
-                    show_playlist_submenu: false,
-                    show_artist_submenu: false,
-                    from_lyrics: false,
-                    scroll_y: 0.0,
-                    max_scroll_y: 0.0,
-                    menu_rect: RectF::default(),
-                });
+                    ContextMenuTarget::PlaylistCard { backend, card },
+                    false,
+                ));
+                self.context_submenu_open_spring.snap(0.0);
                 Self::trigger_open_spring(
                     &mut self.context_menu_open_spring,
                     self.settings.reduce_motion,
@@ -4055,17 +4050,81 @@ impl AppUi {
                     cm.show_playlist_submenu = !cm.show_playlist_submenu;
                     if cm.show_playlist_submenu {
                         cm.show_artist_submenu = false;
+                        cm.show_sort_submenu = false;
                         cm.scroll_y = 0.0;
                     }
                 }
             }
             UiAction::ToggleContextArtistSubmenu => {
+                let mut opened = false;
+                let mut switched = false;
                 if let Some(ref mut cm) = self.context_menu {
+                    switched = cm.show_sort_submenu;
                     cm.show_artist_submenu = !cm.show_artist_submenu;
                     if cm.show_artist_submenu {
                         cm.show_playlist_submenu = false;
-                        cm.scroll_y = 0.0;
+                        cm.show_sort_submenu = false;
+                        cm.last_floating_submenu = 2;
+                        cm.submenu_scroll_y = 0.0;
+                        opened = true;
                     }
+                }
+                if opened {
+                    if switched && !self.settings.reduce_motion {
+                        self.context_submenu_open_spring.snap(0.35);
+                    }
+                    Self::trigger_open_spring(
+                        &mut self.context_submenu_open_spring,
+                        self.settings.reduce_motion,
+                    );
+                }
+            }
+            UiAction::ToggleContextSortSubmenu => {
+                let mut opened = false;
+                let mut switched = false;
+                if let Some(ref mut cm) = self.context_menu {
+                    switched = cm.show_artist_submenu;
+                    cm.show_sort_submenu = !cm.show_sort_submenu;
+                    if cm.show_sort_submenu {
+                        cm.show_playlist_submenu = false;
+                        cm.show_artist_submenu = false;
+                        cm.last_floating_submenu = 1;
+                        cm.submenu_scroll_y = 0.0;
+                        opened = true;
+                    }
+                }
+                if opened {
+                    if switched && !self.settings.reduce_motion {
+                        self.context_submenu_open_spring.snap(0.35);
+                    }
+                    Self::trigger_open_spring(
+                        &mut self.context_submenu_open_spring,
+                        self.settings.reduce_motion,
+                    );
+                }
+            }
+            UiAction::ToggleMorePopoverArtistSubmenu => {
+                self.more_popover_artist_submenu_open = !self.more_popover_artist_submenu_open;
+                if self.more_popover_artist_submenu_open {
+                    self.more_popover_submenu_scroll_y = 0.0;
+                    Self::trigger_open_spring(
+                        &mut self.more_popover_submenu_open_spring,
+                        self.settings.reduce_motion,
+                    );
+                }
+            }
+            UiAction::SetDetailSortField(field) => {
+                if self.detail_sort_mode.field != field {
+                    self.detail_sort_mode.field = field;
+                    self.persist_current_detail_sort();
+                    self.detail_data_rev = self.detail_data_rev.wrapping_add(1);
+                }
+            }
+            UiAction::SetDetailSortDescending(desc) => {
+                if self.detail_sort_mode.descending != desc {
+                    self.detail_sort_mode.descending = desc;
+                    self.persist_current_detail_sort();
+                    self.detail_data_rev = self.detail_data_rev.wrapping_add(1);
                 }
             }
             UiAction::PlayNextTrack(track) => {
@@ -4129,6 +4188,7 @@ impl AppUi {
             UiAction::GoToArtistByName(artist_name) => {
                 self.context_menu = None;
                 self.show_more_popover = false;
+                self.more_popover_artist_submenu_open = false;
                 let parsed = backends::split_artist_names(&artist_name, None);
                 if parsed.len() >= 2 {
                     self.artist_picker_modal = Some(ArtistPickerModal {
@@ -4152,6 +4212,7 @@ impl AppUi {
             } => {
                 self.context_menu = None;
                 self.show_more_popover = false;
+                self.more_popover_artist_submenu_open = false;
                 self.show_queue_popover = false;
                 self.show_output_device_popover = false;
                 if artists.len() == 1 {

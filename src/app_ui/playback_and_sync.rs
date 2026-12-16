@@ -94,6 +94,7 @@ impl AppUi {
         let is_local_ctx = self.is_current_nav_context_local();
         self.context_menu = None;
         self.show_more_popover = false;
+        self.more_popover_artist_submenu_open = false;
         if let Some(ap) = self.artist_picker_modal.take() {
             self.closing_artist_picker_modal = Some(ap);
         }
@@ -1856,6 +1857,83 @@ impl AppUi {
             return std::sync::Arc::from(Vec::<AgentTrackInput>::new());
         };
         self.detail_tracks_with_hybrid_arc_for(det)
+    }
+
+    /// Zero-clone cached detail tracks (`Arc<[AgentTrackInput]>`) sorted according to the active
+    /// `self.detail_sort_mode`. Keeps `detail_tracks_with_hybrid*` in canonical order for export
+    /// and cross-platform playlist transfer while keeping display and playback indices in lockstep.
+    pub fn detail_tracks_sorted_arc_for(
+        &self,
+        det: &ContainerDetailData,
+    ) -> std::sync::Arc<[AgentTrackInput]> {
+        let base = self.detail_tracks_with_hybrid_arc_for(det);
+        let mode = self.detail_sort_mode;
+        if (mode.field == DetailSortField::Default && !mode.descending)
+            || mode.field == DetailSortField::Year
+            || base.len() <= 1
+        {
+            return base;
+        }
+        let t_sig = track_slice_o1_sig(&det.tracks, self.detail_data_rev);
+        let p_sig = pending_sync_o1_sig(&self.am_pending_sync);
+        let be_u8 = backend_to_u8(self.settings.playback_backend);
+        let mut cache = self.cached_detail_tracks_sorted.borrow_mut();
+        if let Some((ref cid, c_tsig, c_psig, c_be, c_mode)) = cache.sig {
+            if cid == &det.id
+                && c_tsig == t_sig
+                && c_psig == p_sig
+                && c_be == be_u8
+                && c_mode == mode
+            {
+                return std::sync::Arc::clone(&cache.tracks);
+            }
+        }
+        let mut sorted = base.to_vec();
+        sort_detail_tracks_in_place(&mut sorted, mode);
+        let arc: std::sync::Arc<[AgentTrackInput]> = std::sync::Arc::from(sorted);
+        cache.sig = Some((det.id.clone(), t_sig, p_sig, be_u8, mode));
+        cache.tracks = std::sync::Arc::clone(&arc);
+        arc
+    }
+
+    pub fn detail_tracks_sorted(&self) -> Vec<AgentTrackInput> {
+        let Some(ref det) = self.detail_data else {
+            return Vec::new();
+        };
+        self.detail_tracks_sorted_arc_for(det).to_vec()
+    }
+
+    pub(in crate::app_ui) fn sync_detail_sort_for_container(&mut self, kind: &str, id: &str) {
+        let key = format!("{kind}:{id}");
+        self.detail_sort_mode = self
+            .detail_sort_overrides
+            .get(&key)
+            .copied()
+            .unwrap_or_default();
+    }
+
+    pub(in crate::app_ui) fn persist_current_detail_sort(&mut self) {
+        let key = match self.detail_data.as_ref() {
+            Some(d) => Some(format!("{}:{}", d.kind, d.id)),
+            None => match &self.route {
+                PageRoute::ContainerDetail { kind, id, .. } => Some(format!("{kind}:{id}")),
+                _ => None,
+            },
+        };
+        if let Some(k) = key {
+            if self.detail_sort_mode == DetailSortMode::default() {
+                self.detail_sort_overrides.remove(&k);
+            } else {
+                if self.detail_sort_overrides.len() >= 64
+                    && !self.detail_sort_overrides.contains_key(&k)
+                {
+                    if let Some(first_k) = self.detail_sort_overrides.keys().next().cloned() {
+                        self.detail_sort_overrides.remove(&first_k);
+                    }
+                }
+                self.detail_sort_overrides.insert(k, self.detail_sort_mode);
+            }
+        }
     }
 
     /// Zero-clone cached Library -> Songs slice (`Arc<[AgentTrackInput]>`), eliminating O(N)

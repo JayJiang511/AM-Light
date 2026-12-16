@@ -98,10 +98,11 @@ pub use runtime_ctx::{
 use runtime_ctx::sync_backend_runtime_globals;
 pub use page_local::{
     apply_local_folder_modal_entries, build_local_folder_modal_entries,
-    detect_windows_standard_music_dirs, format_local_file_size, group_local_tracks_by_album,
-    group_local_tracks_by_artist, group_local_tracks_by_folder, natural_cmp_ci,
-    sort_local_tracks_in_place,
+    detect_windows_standard_music_dirs, extract_media_card_year, format_local_file_size,
+    group_local_tracks_by_album, group_local_tracks_by_artist, group_local_tracks_by_folder,
+    natural_cmp_ci, sort_detail_tracks_in_place, sort_local_tracks_in_place, sort_media_cards,
 };
+pub use context_menu::{compute_cascading_submenu_rect, is_in_submenu_hover_corridor};
 pub use sidebar::{concentric_top_bar_metrics, sidebar_footer_corner_radii};
 pub(in crate::app_ui) use sidebar::SidebarBackdropMode;
 
@@ -375,6 +376,8 @@ pub struct AppUi {
     pub detail_data: Option<ContainerDetailData>,
     pub detail_loading: bool,
     pub artist_release_tab: usize, // 0 = 全部, 1..=N = specific ArtistReleaseSection
+    pub detail_sort_mode: DetailSortMode,
+    detail_sort_overrides: HashMap<String, DetailSortMode>,
     home_shelves_rev: u64,
     browse_shelves_rev: u64,
     radio_shelves_rev: u64,
@@ -544,6 +547,7 @@ pub struct AppUi {
     // Zero-clone tracklist & precomputed lowercase local-search caches (O(1) Arc clone per frame!)
     cached_lib_songs_hybrid: std::cell::RefCell<CachedLibSongsHybrid>,
     cached_detail_tracks_hybrid: std::cell::RefCell<CachedDetailTracksHybrid>,
+    cached_detail_tracks_sorted: std::cell::RefCell<CachedDetailTracksSorted>,
     cached_local_search: std::cell::RefCell<LocalSearchCache>,
     // Safe >=180ms hover album/playlist detail prefetch (aborted immediately on route change!)
     hover_prefetch_candidate: Option<(String, String, String, Instant)>,
@@ -750,10 +754,17 @@ pub struct AppUi {
     pub queue_popover_anchor: RectF,
     pub more_popover_anchor: RectF,
     pub more_popover_rect: RectF,
+    pub more_popover_artist_submenu_open: bool,
+    pub more_popover_artist_row_rect: RectF,
+    pub more_popover_submenu_rect: RectF,
+    pub more_popover_submenu_scroll_y: f32,
+    pub more_popover_submenu_max_scroll_y: f32,
     pub lt_btn_anchor: RectF,
     pub context_menu_open_spring: lyrics::Spring1D,
+    pub context_submenu_open_spring: lyrics::Spring1D,
     pub queue_popover_open_spring: lyrics::Spring1D,
     pub more_popover_open_spring: lyrics::Spring1D,
+    pub more_popover_submenu_open_spring: lyrics::Spring1D,
     pub lt_modal_open_spring: lyrics::Spring1D,
     pub transfer_modal_open_spring: lyrics::Spring1D,
     pub update_modal_open_spring: lyrics::Spring1D,

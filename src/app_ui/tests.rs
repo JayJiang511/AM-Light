@@ -4223,16 +4223,8 @@ fn context_menu_close_uses_live_absolute_anchor_when_trigger_moves() {
     let old_dots = RectF::new(810.0, 590.0, 32.0, 32.0);
     let moved_dots = RectF::new(460.0, 620.0, 32.0, 32.0);
     let open_menu_rect = RectF::new(580.0, 300.0, 260.0, 280.0);
-    let cm_lyrics = ContextMenuState {
-        anchor: old_dots,
-        target: ContextMenuTarget::NowPlaying,
-        show_playlist_submenu: false,
-        show_artist_submenu: false,
-        from_lyrics: true,
-        scroll_y: 0.0,
-        max_scroll_y: 0.0,
-        menu_rect: open_menu_rect,
-    };
+    let mut cm_lyrics = ContextMenuState::new(old_dots, ContextMenuTarget::NowPlaying, true);
+    cm_lyrics.menu_rect = open_menu_rect;
     ui.lyrics_view.last_draw_dots_btn_rect = moved_dots;
     let resolved = ui.resolve_live_context_menu_anchor(&cm_lyrics);
     assert_eq!(resolved, moved_dots, "closing Lyrics `···` menu must resolve moved absolute button rect");
@@ -4256,9 +4248,9 @@ fn context_menu_close_uses_live_absolute_anchor_when_trigger_moves() {
     // 2. Detail page `···` live anchor tracking
     let moved_detail_dots = RectF::new(690.0, 250.0, 42.0, 42.0);
     ui.last_detail_dots_btn_rect = Some(("alb-42".to_string(), moved_detail_dots));
-    let cm_det = ContextMenuState {
-        anchor: RectF::new(500.0, 250.0, 42.0, 42.0),
-        target: ContextMenuTarget::Container {
+    let mut cm_det = ContextMenuState::new(
+        RectF::new(500.0, 250.0, 42.0, 42.0),
+        ContextMenuTarget::Container {
             kind: "albums".to_string(),
             id: "alb-42".to_string(),
             title: "Album".to_string(),
@@ -4266,13 +4258,9 @@ fn context_menu_close_uses_live_absolute_anchor_when_trigger_moves() {
             artwork_url: None,
             tracks: std::sync::Arc::from([]),
         },
-        show_playlist_submenu: false,
-        show_artist_submenu: false,
-        from_lyrics: false,
-        scroll_y: 0.0,
-        max_scroll_y: 0.0,
-        menu_rect: open_menu_rect,
-    };
+        false,
+    );
+    cm_det.menu_rect = open_menu_rect;
     assert_eq!(ui.resolve_live_context_menu_anchor(&cm_det), moved_detail_dots);
 
     // 3. Track row & Playlist card `···` live anchor tracking (e.g. after scrolling!)
@@ -4287,16 +4275,12 @@ fn context_menu_close_uses_live_absolute_anchor_when_trigger_moves() {
         artwork_url: None,
         audio_traits: Vec::new(),
     };
-    let cm_track = ContextMenuState {
-        anchor: RectF::new(1100.0, 400.0, 28.0, 28.0),
-        target: ContextMenuTarget::Track(tr.clone()),
-        show_playlist_submenu: false,
-        show_artist_submenu: false,
-        from_lyrics: false,
-        scroll_y: 0.0,
-        max_scroll_y: 0.0,
-        menu_rect: open_menu_rect,
-    };
+    let mut cm_track = ContextMenuState::new(
+        RectF::new(1100.0, 400.0, 28.0, 28.0),
+        ContextMenuTarget::Track(tr.clone()),
+        false,
+    );
+    cm_track.menu_rect = open_menu_rect;
     ui.closing_context_menu = Some(cm_track.clone());
     let scrolled_track_dots = RectF::new(1100.0, 260.0, 28.0, 28.0);
     ui.maybe_record_live_track_ctx_anchor(&tr, scrolled_track_dots);
@@ -5666,16 +5650,11 @@ fn fullscreen_escape_layered_priority_and_shortcut_toggle() {
 
     // Stack modal -> context menu -> popover -> inline search over fullscreen Lyrics
     ui.close_prompt_open = true;
-    ui.context_menu = Some(ContextMenuState {
-        anchor: RectF::new(100.0, 100.0, 32.0, 32.0),
-        target: ContextMenuTarget::NowPlaying,
-        show_playlist_submenu: false,
-        show_artist_submenu: false,
-        from_lyrics: true,
-        scroll_y: 0.0,
-        max_scroll_y: 0.0,
-        menu_rect: RectF::default(),
-    });
+    ui.context_menu = Some(ContextMenuState::new(
+        RectF::new(100.0, 100.0, 32.0, 32.0),
+        ContextMenuTarget::NowPlaying,
+        true,
+    ));
     ui.show_queue_popover = true;
     ui.search_focused = true;
 
@@ -8846,16 +8825,11 @@ fn am_exclusive_ui_controls_about_credits_and_real_d2d_proof() {
     ui.show_more_popover = false;
     ui.show_lyrics_overlay = true;
     ui.lyrics_open_spring.snap(1.0);
-    ui.context_menu = Some(ContextMenuState {
-        anchor: RectF::new(500.0, 560.0, 32.0, 32.0),
-        target: ContextMenuTarget::NowPlaying,
-        show_playlist_submenu: false,
-        show_artist_submenu: false,
-        from_lyrics: true,
-        scroll_y: 0.0,
-        max_scroll_y: 0.0,
-        menu_rect: RectF::default(),
-    });
+    ui.context_menu = Some(ContextMenuState::new(
+        RectF::new(500.0, 560.0, 32.0, 32.0),
+        ContextMenuTarget::NowPlaying,
+        true,
+    ));
     ui.context_menu_open_spring.snap(1.0);
     for _ in 0..3 {
         ui.step_and_render_ex(&mut renderer, 0.016, false);
@@ -19002,6 +18976,370 @@ fn kugou_settings_home_and_sources_qr_offscreen_proof() {
             .save_backbuffer_to_png(&d.join("kugou_sources_qr_dark_1280x820.png"))
             .expect("save kugou_sources_qr_dark_1280x820");
     }
+
+    assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+    Theme::set_light_mode(prev_light);
+    drop(renderer);
+    destroy_offscreen_test_window(hwnd, com_init);
+}
+
+#[test]
+fn detail_sort_and_cascading_floating_submenus_offscreen_proof() {
+    let prev_light = Theme::is_light();
+    Theme::reset_custom_palettes();
+    Theme::set_light_mode(false);
+    let proof_dir = std::env::var("AM_LIGHT_SUBMENU_PROOF_DIR")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(std::path::PathBuf::from);
+    if let Some(ref d) = proof_dir {
+        let _ = std::fs::create_dir_all(d);
+    }
+
+    // 1. Pure sorting & year-extraction checks
+    let mk_track = |id: &str, name: &str, artist: &str, album: &str, dur: f64| AgentTrackInput {
+        id: id.to_string(),
+        catalog_id: None,
+        kind: Some("songs".to_string()),
+        name: name.to_string(),
+        artist_name: artist.to_string(),
+        album_name: album.to_string(),
+        duration_sec: dur,
+        artwork_url: None,
+        audio_traits: Vec::new(),
+    };
+    let tracks = vec![
+        mk_track("1", "晴天", "周杰伦", "叶惠美", 269.0),
+        mk_track("2", "夜曲", "周杰伦", "十一月的萧邦", 226.0),
+        mk_track("3", "Track 10", "Aimer", "DAWN", 310.0),
+        mk_track("4", "Track 2", "BUMP OF CHICKEN", "aurora arc", 240.0),
+        mk_track("5", "千里之外", "周杰伦 & 费玉清", "依然范特西", 256.0),
+    ];
+
+    let mut t_rev = tracks.clone();
+    sort_detail_tracks_in_place(
+        &mut t_rev,
+        DetailSortMode {
+            field: DetailSortField::Default,
+            descending: true,
+        },
+    );
+    assert_eq!(t_rev[0].id, "5");
+    assert_eq!(t_rev[4].id, "1");
+
+    let mut t_title = tracks.clone();
+    sort_detail_tracks_in_place(
+        &mut t_title,
+        DetailSortMode {
+            field: DetailSortField::Title,
+            descending: false,
+        },
+    );
+    assert_eq!(t_title[0].name, "Track 2");
+    assert_eq!(t_title[1].name, "Track 10");
+
+    let mut t_artist = tracks.clone();
+    sort_detail_tracks_in_place(
+        &mut t_artist,
+        DetailSortMode {
+            field: DetailSortField::Artist,
+            descending: false,
+        },
+    );
+    assert_eq!(t_artist[0].artist_name, "Aimer");
+    assert_eq!(t_artist[1].artist_name, "BUMP OF CHICKEN");
+
+    let mut t_dur = tracks.clone();
+    sort_detail_tracks_in_place(
+        &mut t_dur,
+        DetailSortMode {
+            field: DetailSortField::Duration,
+            descending: true,
+        },
+    );
+    assert_eq!(t_dur[0].id, "3");
+    assert_eq!(t_dur[4].id, "2");
+
+    let mk_card = |id: &str, title: &str, sub: &str| MediaCardItem {
+        id: id.to_string(),
+        kind: "albums".to_string(),
+        title: title.to_string(),
+        subtitle: sub.to_string(),
+        description: String::new(),
+        artwork_url: None,
+        badge: None,
+        track_input: None,
+    };
+    let albums = vec![
+        mk_card("a1", "叶惠美", "专辑 · 2003"),
+        mk_card("a2", "未标年份专辑", "专辑"),
+        mk_card("a3", "最伟大的作品", "2022-07-15"),
+        mk_card("a4", "范特西", "2001年"),
+    ];
+    let sorted_yr = sort_media_cards(
+        &albums,
+        DetailSortMode {
+            field: DetailSortField::Year,
+            descending: true,
+        },
+    );
+    assert_eq!(
+        sorted_yr.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(),
+        vec!["a3", "a1", "a4", "a2"]
+    );
+
+    // 2. Geometry: right opening, left flip near right edge, narrow clamp, and hover corridor
+    let win = RectF::new(0.0, 0.0, 1280.0, 820.0);
+    let parent_mid = RectF::new(500.0, 200.0, 246.0, 220.0);
+    let anchor_mid = RectF::new(508.0, 280.0, 230.0, 32.0);
+    let (r_right, opened_right) =
+        compute_cascading_submenu_rect(parent_mid, anchor_mid, 180.0, 260.0, win);
+    assert!(opened_right);
+    assert!(r_right.x >= parent_mid.right());
+    assert!(r_right.right() <= win.right() - 12.0 + 0.01);
+
+    let parent_edge = RectF::new(1020.0, 200.0, 246.0, 220.0);
+    let anchor_edge = RectF::new(1028.0, 280.0, 230.0, 32.0);
+    let (r_left, opened_right_edge) =
+        compute_cascading_submenu_rect(parent_edge, anchor_edge, 180.0, 260.0, win);
+    assert!(!opened_right_edge);
+    assert!(r_left.right() <= parent_edge.x);
+    assert!(r_left.x >= 12.0 - 0.01);
+
+    assert!(is_in_submenu_hover_corridor(
+        (parent_mid.right() + 2.0, anchor_mid.center_y()),
+        anchor_mid,
+        r_right
+    ));
+    assert!(is_in_submenu_hover_corridor(
+        (r_right.x - 18.0, r_right.bottom() - 28.0),
+        anchor_mid,
+        r_right
+    ));
+    assert!(!is_in_submenu_hover_corridor(
+        (parent_mid.x + 24.0, anchor_mid.y - 40.0),
+        anchor_mid,
+        r_right
+    ));
+
+    // 3. Offscreen Direct2D rendering of Playlist sort submenu (Dark + Light),
+    //    Album & Artist sort option adaptation, Multi-Artist track cascading submenu (left flip),
+    //    and Mini-Player More popover cascading artist submenu.
+    let (hwnd, com_init, mut renderer) =
+        create_offscreen_test_renderer(windows::core::w!("AMLightSubmenuProof"));
+    renderer.resize(1280, 820, 1.0);
+    renderer.set_light_mode(false);
+    let mut ui = AppUi::new(0);
+    ui.settings.theme_mode = AppThemeMode::Dark;
+    ui.settings.reduce_motion = true;
+    ui.settings.playback_backend = PlaybackBackend::Local;
+    ui.route = PageRoute::ContainerDetail {
+        kind: "playlists".to_string(),
+        id: "pl-sort-1".to_string(),
+        title_hint: "深夜精选歌单".to_string(),
+    };
+    ui.detail_data = Some(ContainerDetailData {
+        id: "pl-sort-1".to_string(),
+        kind: "playlists".to_string(),
+        title: "深夜精选歌单".to_string(),
+        subtitle: "AM-Light 精选 · 5 首歌曲".to_string(),
+        description: "用于验证歌单、专辑、艺人页的悬浮级联排序子菜单。".to_string(),
+        artwork_url: None,
+        motion_video_url: None,
+        tracks: tracks.clone(),
+        related_albums: Vec::new(),
+        release_sections: Vec::new(),
+    });
+    ui.route_trans = 1.0;
+    ui.step_and_render_ex(&mut renderer, 0.016, false);
+
+    let more_rect = ui
+        .hit_regions
+        .iter()
+        .find(|h| matches!(h.action, UiAction::OpenDetailContextMenu { .. }))
+        .expect("detail more button")
+        .rect;
+    ui.execute_action(UiAction::OpenDetailContextMenu { anchor: more_rect });
+    ui.execute_action(UiAction::ToggleContextSortSubmenu);
+    ui.execute_action(UiAction::SetDetailSortField(DetailSortField::Artist));
+    assert_eq!(ui.detail_tracks_sorted()[0].artist_name, "Aimer");
+    assert_eq!(
+        ui.detail_tracks_with_hybrid()[0].id,
+        "1",
+        "canonical detail_tracks_with_hybrid order must stay intact for export/transfer"
+    );
+    ui.step_and_render_ex(&mut renderer, 0.016, false);
+
+    {
+        let cm = ui.context_menu.as_ref().expect("cm open");
+        assert!(cm.show_sort_submenu);
+        assert!(cm.submenu_rect.w > 120.0 && cm.submenu_rect.h > 120.0);
+        assert!(
+            cm.submenu_rect.x >= cm.menu_rect.right() || cm.submenu_rect.right() <= cm.menu_rect.x,
+            "cascading sort submenu must float beside parent menu, not overlap it"
+        );
+    }
+    assert!(ui
+        .hit_regions
+        .iter()
+        .any(|h| matches!(h.action, UiAction::SetDetailSortField(DetailSortField::Album))));
+    assert!(ui
+        .hit_regions
+        .iter()
+        .any(|h| matches!(h.action, UiAction::SetDetailSortDescending(true))));
+    if let Some(ref d) = proof_dir {
+        renderer
+            .save_backbuffer_to_png(&d.join("cascading_sort_playlist_dark_1280x820.png"))
+            .expect("save cascading_sort_playlist_dark_1280x820");
+    }
+
+    // Light mode variant
+    Theme::set_light_mode(true);
+    renderer.set_light_mode(true);
+    ui.settings.theme_mode = AppThemeMode::Light;
+    ui.step_and_render_ex(&mut renderer, 0.016, false);
+    if let Some(ref d) = proof_dir {
+        renderer
+            .save_backbuffer_to_png(&d.join("cascading_sort_playlist_light_1280x820.png"))
+            .expect("save cascading_sort_playlist_light_1280x820");
+    }
+
+    // First Esc closes the floating submenu only; second Esc closes parent context menu
+    assert!(ui.handle_escape_key());
+    assert!(ui.context_menu.as_ref().is_some_and(|c| !c.show_sort_submenu));
+    assert!(ui.handle_escape_key());
+    assert!(ui.context_menu.is_none());
+
+    // Switching to an album container resets active sort & omits Album field; returning restores override
+    Theme::set_light_mode(false);
+    renderer.set_light_mode(false);
+    ui.settings.theme_mode = AppThemeMode::Dark;
+    ui.sync_detail_sort_for_container("albums", "alb-1");
+    assert_eq!(ui.detail_sort_mode, DetailSortMode::default());
+    ui.detail_data = Some(ContainerDetailData {
+        id: "alb-1".to_string(),
+        kind: "albums".to_string(),
+        title: "依然范特西".to_string(),
+        subtitle: "周杰伦 & 费玉清".to_string(),
+        description: String::new(),
+        artwork_url: None,
+        motion_video_url: None,
+        tracks: tracks.clone(),
+        related_albums: Vec::new(),
+        release_sections: Vec::new(),
+    });
+    ui.execute_action(UiAction::OpenDetailContextMenu {
+        anchor: RectF::new(620.0, 240.0, 42.0, 42.0),
+    });
+    ui.execute_action(UiAction::ToggleContextSortSubmenu);
+    ui.step_and_render_ex(&mut renderer, 0.016, false);
+    assert!(!ui
+        .hit_regions
+        .iter()
+        .any(|h| matches!(h.action, UiAction::SetDetailSortField(DetailSortField::Album))));
+    // Mutual exclusivity with artist submenu on multi-artist album
+    ui.execute_action(UiAction::ToggleContextArtistSubmenu);
+    assert!(ui
+        .context_menu
+        .as_ref()
+        .is_some_and(|c| c.show_artist_submenu && !c.show_sort_submenu));
+
+    // Artist container exposes Year field when releases carry parseable years
+    ui.detail_data = Some(ContainerDetailData {
+        id: "art-1".to_string(),
+        kind: "artists".to_string(),
+        title: "周杰伦".to_string(),
+        subtitle: "艺人".to_string(),
+        description: String::new(),
+        artwork_url: None,
+        motion_video_url: None,
+        tracks: tracks.clone(),
+        related_albums: albums,
+        release_sections: Vec::new(),
+    });
+    ui.execute_action(UiAction::OpenDetailContextMenu {
+        anchor: RectF::new(620.0, 240.0, 42.0, 42.0),
+    });
+    ui.execute_action(UiAction::ToggleContextSortSubmenu);
+    ui.step_and_render_ex(&mut renderer, 0.016, false);
+    assert!(ui
+        .hit_regions
+        .iter()
+        .any(|h| matches!(h.action, UiAction::SetDetailSortField(DetailSortField::Year))));
+    assert!(!ui
+        .hit_regions
+        .iter()
+        .any(|h| matches!(h.action, UiAction::SetDetailSortField(DetailSortField::Artist))));
+
+    // Returning to pl-sort-1 restores Artist sort override
+    ui.sync_detail_sort_for_container("playlists", "pl-sort-1");
+    assert_eq!(ui.detail_sort_mode.field, DetailSortField::Artist);
+
+    // Track context menu near right edge: multi-artist cascading submenu flips cleanly LEFT
+    let collab = mk_track(
+        "9",
+        "Collaboration (feat. Aimer & Sawano)",
+        "Kendrick Lamar",
+        "Single",
+        210.0,
+    );
+    ui.execute_action(UiAction::OpenTrackContextMenu {
+        track: collab,
+        anchor: RectF::new(1210.0, 320.0, 28.0, 28.0),
+    });
+    ui.step_and_render_ex(&mut renderer, 0.016, false);
+    let art_row = ui.context_menu.as_ref().unwrap().artist_row_rect;
+    assert!(art_row.w > 40.0);
+    // Hover trigger row opens cascading artist submenu automatically
+    ui.on_mouse_move(art_row.center_x(), art_row.center_y());
+    assert!(ui.context_menu.as_ref().is_some_and(|c| c.show_artist_submenu));
+    ui.step_and_render_ex(&mut renderer, 0.016, false);
+    {
+        let cm = ui.context_menu.as_ref().unwrap();
+        assert!(
+            cm.submenu_rect.right() <= cm.menu_rect.x,
+            "near right edge, multi-artist submenu must flip left of parent menu"
+        );
+    }
+    assert!(ui
+        .hit_regions
+        .iter()
+        .any(|h| matches!(&h.action, UiAction::GoToArtistExact(a) if a == "Aimer")));
+    if let Some(ref d) = proof_dir {
+        renderer
+            .save_backbuffer_to_png(&d.join("cascading_multi_artist_dark_1280x820.png"))
+            .expect("save cascading_multi_artist_dark_1280x820");
+    }
+
+    // Bottom mini-player `•••` popover: multi-artist row opens cascading submenu instead of blocking modal
+    ui.execute_action(UiAction::CloseContextMenu);
+    ui.smtc.title = "千里之外".to_string();
+    ui.smtc.artist = "周杰伦、费玉清、林俊杰".to_string();
+    ui.smtc.album = "依然范特西".to_string();
+    ui.show_more_popover = true;
+    ui.more_popover_open_spring.snap(1.0);
+    ui.step_and_render_ex(&mut renderer, 0.016, false);
+    ui.execute_action(UiAction::ToggleMorePopoverArtistSubmenu);
+    assert!(ui.more_popover_artist_submenu_open);
+    assert!(ui.artist_picker_modal.is_none());
+    ui.step_and_render_ex(&mut renderer, 0.016, false);
+    assert!(ui.more_popover_submenu_rect.w > 120.0);
+    assert!(ui
+        .hit_regions
+        .iter()
+        .any(|h| matches!(&h.action, UiAction::GoToArtistExact(a) if a == "费玉清")));
+    if let Some(ref d) = proof_dir {
+        renderer
+            .save_backbuffer_to_png(&d.join("cascading_more_popover_artist_dark_1280x820.png"))
+            .expect("save cascading_more_popover_artist_dark_1280x820");
+    }
+
+    // First Esc closes more-popover artist submenu; second Esc closes more-popover itself
+    assert!(ui.handle_escape_key());
+    assert!(!ui.more_popover_artist_submenu_open);
+    assert!(ui.show_more_popover);
+    assert!(ui.handle_escape_key());
+    assert!(!ui.show_more_popover);
 
     assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
     Theme::set_light_mode(prev_light);

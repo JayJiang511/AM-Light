@@ -1923,10 +1923,11 @@ impl AppUi {
             });
         }
 
-        let hybrid_arc_opt = if self.settings.playback_backend.is_apple_music()
-            && (is_virtual_pl || self.pending_sync_count_for_playlist(&detail.id) > 0)
+        let hybrid_arc_opt = if self.detail_sort_mode != DetailSortMode::default()
+            || (self.settings.playback_backend.is_apple_music()
+                && (is_virtual_pl || self.pending_sync_count_for_playlist(&detail.id) > 0))
         {
-            Some(self.detail_tracks_with_hybrid_arc_for(&detail))
+            Some(self.detail_tracks_sorted_arc_for(&detail))
         } else {
             None
         };
@@ -2253,14 +2254,17 @@ impl AppUi {
                         }
                         out_y += 32.0;
                         let preview_len = total_n.min(overview_cap);
-                        out_y = self.draw_media_card_grid(r, x0, out_y, w, &sec.items[..preview_len]);
+                        let sorted_sec = sort_media_cards(&sec.items, self.detail_sort_mode);
+                        out_y = self.draw_media_card_grid(r, x0, out_y, w, &sorted_sec[..preview_len]);
                         out_y += 22.0;
                     }
                 } else if let Some(sec) = detail.release_sections.get(active_tab - 1) {
-                    out_y = self.draw_media_card_grid(r, x0, out_y, w, &sec.items);
+                    let sorted_sec = sort_media_cards(&sec.items, self.detail_sort_mode);
+                    out_y = self.draw_media_card_grid(r, x0, out_y, w, &sorted_sec);
                 }
             } else {
-                out_y = self.draw_media_card_grid(r, x0, out_y, w, &detail.related_albums);
+                let sorted_rel = sort_media_cards(&detail.related_albums, self.detail_sort_mode);
+                out_y = self.draw_media_card_grid(r, x0, out_y, w, &sorted_rel);
             }
         }
 

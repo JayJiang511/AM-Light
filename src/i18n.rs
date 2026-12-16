@@ -1282,6 +1282,13 @@ static EXACT_TABLE: Lazy<HashMap<&'static str, [&'static str; 4]>> = Lazy::new(|
         ("选择目录 ›", ["選擇目錄 ›", "Choose Folders ›", "フォルダ選択 ›", "폴더 선택 ›"]),
         ("播放全部", ["播放全部", "Play All", "すべて再生", "모두 재생"]),
         ("默认", ["預設", "Default", "デフォルト", "기본"]),
+        ("排序方式", ["排序方式", "Sort By", "並べ替え", "정렬 기준"]),
+        ("播放列表顺序", ["播放清單順序", "Playlist Order", "プレイリスト順", "플레이리스트 순서"]),
+        ("专辑顺序", ["專輯順序", "Album Order", "アルバム順", "앨범 순서"]),
+        ("默认排序", ["預設排序", "Default Order", "デフォルト順", "기본 순서"]),
+        ("年份", ["年份", "Year", "年", "연도"]),
+        ("升序", ["升冪", "Ascending", "昇順", "오름차순"]),
+        ("降序", ["降冪", "Descending", "降順", "내림차순"]),
         ("歌手", ["歌手", "Artists", "アーティスト", "아티스트"]),
         ("标题", ["標題", "Title", "タイトル", "제목"]),
         ("时长", ["時長", "Duration", "時間", "시간"]),
@@ -5640,6 +5647,15 @@ pub fn translate_ui_text_for<'a>(input: &'a str, lang: ResolvedLang) -> Cow<'a, 
                 ResolvedLang::En => format!("Go to Artist ({count}) ▾"),
                 ResolvedLang::Ja => format!("アーティストへ ({count} 組) ▾"),
                 ResolvedLang::Ko => format!("아티스트로 이동 ({count}명) ▾"),
+                ResolvedLang::ZhCn => input.to_string(),
+            });
+        }
+        if let Some(count) = rest.strip_suffix(" 位)") {
+            return Cow::Owned(match lang {
+                ResolvedLang::ZhTw => format!("前往藝人 ({count} 位)"),
+                ResolvedLang::En => format!("Go to Artist ({count})"),
+                ResolvedLang::Ja => format!("アーティストへ ({count} 組)"),
+                ResolvedLang::Ko => format!("아티스트로 이동 ({count}명)"),
                 ResolvedLang::ZhCn => input.to_string(),
             });
         }

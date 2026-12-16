@@ -304,6 +304,8 @@ impl AppUi {
             detail_data: None,
             detail_loading: false,
             artist_release_tab: 0,
+            detail_sort_mode: DetailSortMode::default(),
+            detail_sort_overrides: HashMap::new(),
             home_shelves_rev: 0,
             browse_shelves_rev: 0,
             radio_shelves_rev: 0,
@@ -463,6 +465,7 @@ impl AppUi {
             cached_queue_tracks: std::sync::Arc::from(Vec::<AgentTrackInput>::new()),
             cached_lib_songs_hybrid: std::cell::RefCell::new(CachedLibSongsHybrid::default()),
             cached_detail_tracks_hybrid: std::cell::RefCell::new(CachedDetailTracksHybrid::default()),
+            cached_detail_tracks_sorted: std::cell::RefCell::new(CachedDetailTracksSorted::default()),
             cached_local_search: std::cell::RefCell::new(LocalSearchCache::default()),
             hover_prefetch_candidate: None,
             hover_prefetch_in_flight: None,
@@ -666,10 +669,17 @@ impl AppUi {
             queue_popover_anchor: RectF::default(),
             more_popover_anchor: RectF::default(),
             more_popover_rect: RectF::default(),
+            more_popover_artist_submenu_open: false,
+            more_popover_artist_row_rect: RectF::default(),
+            more_popover_submenu_rect: RectF::default(),
+            more_popover_submenu_scroll_y: 0.0,
+            more_popover_submenu_max_scroll_y: 0.0,
             lt_btn_anchor: RectF::default(),
             context_menu_open_spring: lyrics::Spring1D::new(0.0, 1.0, 280.0, 23.0),
+            context_submenu_open_spring: lyrics::Spring1D::new(0.0, 1.0, 380.0, 29.0),
             queue_popover_open_spring: lyrics::Spring1D::new(0.0, 1.0, 280.0, 23.0),
             more_popover_open_spring: lyrics::Spring1D::new(0.0, 1.0, 280.0, 23.0),
+            more_popover_submenu_open_spring: lyrics::Spring1D::new(0.0, 1.0, 380.0, 29.0),
             lt_modal_open_spring: lyrics::Spring1D::new(0.0, 1.0, 300.0, 26.0),
             transfer_modal_open_spring: lyrics::Spring1D::new(0.0, 1.0, 300.0, 26.0),
             update_modal_open_spring: lyrics::Spring1D::new(0.0, 1.0, 300.0, 26.0),
@@ -2986,6 +2996,7 @@ impl AppUi {
                 kind.hash(&mut rh);
                 title_hint.hash(&mut rh);
                 self.artist_release_tab.hash(&mut rh);
+                self.detail_sort_mode.hash(&mut rh);
                 self.detail_desc_scroll_y.to_bits().hash(&mut rh);
             }
             PageRoute::Search => {
@@ -3088,6 +3099,7 @@ impl AppUi {
             PageRoute::ContainerDetail { .. } => {
                 self.detail_data_rev.hash(&mut ch);
                 self.artist_release_tab.hash(&mut ch);
+                self.detail_sort_mode.hash(&mut ch);
                 self.detail_desc_scroll_y.to_bits().hash(&mut ch);
                 if self.detail_loading {
                     self.pending_detail_id.hash(&mut ch);
@@ -3765,6 +3777,16 @@ impl AppUi {
             self.closing_context_menu.is_some(),
             rm,
         ) || Self::overlay_spring_is_animating(
+            &self.context_submenu_open_spring,
+            self.context_menu
+                .as_ref()
+                .is_some_and(ContextMenuState::has_floating_submenu),
+            self.context_menu
+                .as_ref()
+                .or(self.closing_context_menu.as_ref())
+                .is_some_and(|c| c.last_floating_submenu != 0),
+            rm,
+        ) || Self::overlay_spring_is_animating(
             &self.queue_popover_open_spring,
             self.show_queue_popover,
             true,
@@ -3772,6 +3794,11 @@ impl AppUi {
         ) || Self::overlay_spring_is_animating(
             &self.more_popover_open_spring,
             self.show_more_popover,
+            true,
+            rm,
+        ) || Self::overlay_spring_is_animating(
+            &self.more_popover_submenu_open_spring,
+            self.show_more_popover && self.more_popover_artist_submenu_open,
             true,
             rm,
         ) || Self::overlay_spring_is_animating(
