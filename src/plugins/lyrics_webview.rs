@@ -3053,11 +3053,18 @@ mod win32_com {
         if slot.cancelled.load(Ordering::SeqCst) || slot.phase == ComPhase::Closed {
             return S_OK;
         }
+        let wake_hwnd = slot.parent_hwnd;
         if error_code != S_OK || created_env.is_null() {
-            slot.phase = ComPhase::Failed(format!(
+            let msg = format!(
                 "创建 WebView2 环境失败 (HRESULT 0x{:08X})",
                 error_code as u32
-            ));
+            );
+            crate::logger::warn("webview", &msg);
+            slot.phase = ComPhase::Failed(msg);
+            drop(slot);
+            if wake_hwnd != 0 {
+                crate::app_ui::AppUi::post_ui_wake(wake_hwnd as usize);
+            }
             return S_OK;
         }
         let Some(module) = slot.module.clone() else {
@@ -3066,7 +3073,7 @@ mod win32_com {
         com_add_ref(created_env);
         slot.env = created_env as usize;
         slot.phase = ComPhase::CreatingController;
-        let hwnd = HWND(slot.parent_hwnd as *mut c_void);
+        let hwnd = HWND(wake_hwnd as *mut c_void);
         drop(slot);
 
         let ctrl_handler = Box::into_raw(Box::new(ControllerCompletedHandler {
@@ -3081,13 +3088,18 @@ mod win32_com {
         com_release(ctrl_handler);
 
         if hr != S_OK {
+            let msg = format!(
+                "创建 WebView2 控制器失败 (HRESULT 0x{:08X})",
+                hr as u32
+            );
+            crate::logger::warn("webview", &msg);
             if let Ok(mut slot) = me.slot.lock() {
                 if !slot.cancelled.load(Ordering::SeqCst) {
-                    slot.phase = ComPhase::Failed(format!(
-                        "创建 WebView2 控制器失败 (HRESULT 0x{:08X})",
-                        hr as u32
-                    ));
+                    slot.phase = ComPhase::Failed(msg);
                 }
+            }
+            if wake_hwnd != 0 {
+                crate::app_ui::AppUi::post_ui_wake(wake_hwnd as usize);
             }
         }
         S_OK
@@ -3155,7 +3167,7 @@ mod win32_com {
         created_ctrl: *mut c_void,
     ) -> i32 {
         let me = &*(this as *const ControllerCompletedHandler);
-        let (bounds, visible, entry_url, allowed_prefix, cmd_tx, cancelled) = {
+        let (wake_hwnd, bounds, visible, entry_url, allowed_prefix, cmd_tx, cancelled) = {
             let Ok(mut slot) = me.slot.lock() else {
                 if !created_ctrl.is_null() {
                     let _ = (vtbl_of::<ICoreWebView2ControllerVtbl>(created_ctrl).close)(
@@ -3172,16 +3184,24 @@ mod win32_com {
                 }
                 return S_OK;
             }
+            let wake_hwnd = slot.parent_hwnd;
             if error_code != S_OK || created_ctrl.is_null() {
-                slot.phase = ComPhase::Failed(format!(
+                let msg = format!(
                     "WebView2 控制器初始化失败 (HRESULT 0x{:08X})",
                     error_code as u32
-                ));
+                );
+                crate::logger::warn("webview", &msg);
+                slot.phase = ComPhase::Failed(msg);
+                drop(slot);
+                if wake_hwnd != 0 {
+                    crate::app_ui::AppUi::post_ui_wake(wake_hwnd as usize);
+                }
                 return S_OK;
             }
             com_add_ref(created_ctrl);
             slot.controller = created_ctrl as usize;
             (
+                wake_hwnd,
                 slot.bounds,
                 slot.visible,
                 slot.entry_url.clone(),
@@ -3291,14 +3311,26 @@ mod win32_com {
             slot.browser_pid = browser_pid;
             if nav_hr == S_OK {
                 slot.phase = ComPhase::Ready;
+                crate::logger::info(
+                    "webview",
+                    &format!(
+                        "WebView2 lyrics stage ready (browser_pid={browser_pid:?}, bounds={}x{}@{},{}, visible={visible})",
+                        bounds.width, bounds.height, bounds.x, bounds.y
+                    ),
+                );
             } else {
-                slot.phase = ComPhase::Failed(format!(
+                let msg = format!(
                     "WebView2 导航至本地桥接页失败 (HRESULT 0x{:08X})",
                     nav_hr as u32
-                ));
+                );
+                crate::logger::warn("webview", &msg);
+                slot.phase = ComPhase::Failed(msg);
             }
         } else {
             com_release(webview);
+        }
+        if wake_hwnd != 0 {
+            crate::app_ui::AppUi::post_ui_wake(wake_hwnd as usize);
         }
         S_OK
     }
@@ -3628,6 +3660,9 @@ mod win32_com {
             let Ok(mut slot) = self.slot.lock() else {
                 return;
             };
+            if slot.bounds == bounds {
+                return;
+            }
             slot.bounds = bounds;
             if slot.controller != 0 && slot.phase != ComPhase::Closed {
                 let ctrl = slot.controller as *mut c_void;
@@ -3645,6 +3680,9 @@ mod win32_com {
             let Ok(mut slot) = self.slot.lock() else {
                 return;
             };
+            if slot.visible == visible {
+                return;
+            }
             slot.visible = visible;
             if slot.controller != 0 && slot.phase != ComPhase::Closed {
                 let ctrl = slot.controller as *mut c_void;
@@ -3710,6 +3748,8 @@ mod win32_com {
 // Zero-Idle On-Demand Host (`LyricsWebViewHost`)
 // ============================================================================
 
+const WEBVIEW_MOUNT_TIMEOUT: Duration = Duration::from_secs(15);
+
 struct ActiveWebViewSession {
     plugin_id: String,
     parent_hwnd: isize,
@@ -3717,6 +3757,7 @@ struct ActiveWebViewSession {
     entry_url: String,
     user_data_dir: PathBuf,
     bridge: WebViewBridgeServer,
+    started_at: Instant,
     #[cfg(target_os = "windows")]
     com: win32_com::LiveWebViewCom,
 }
@@ -3823,6 +3864,10 @@ impl LyricsWebViewHost {
             }
             WebViewAvailability::RuntimeMissing { message, .. }
             | WebViewAvailability::LoaderMissing { message, .. } => {
+                crate::logger::warn(
+                    "webview",
+                    &format!("WebView2 unavailable for '{target_id}': {message}"),
+                );
                 bridge.stop();
                 let _ = std::fs::remove_dir_all(&user_data_dir);
                 self.last_state = WebViewMountState::FallbackNative { reason: message };
@@ -3834,6 +3879,13 @@ impl LyricsWebViewHost {
         {
             let entry_url = bridge.entry_url();
             let allowed_prefix = bridge.allowed_origin_prefix();
+            crate::logger::info(
+                "webview",
+                &format!(
+                    "mounting WebView2 lyrics plugin '{target_id}' (runtime={runtime_version}, loader={})",
+                    loader_path.display()
+                ),
+            );
             let com = match win32_com::LiveWebViewCom::create(
                 &loader_path,
                 parent_hwnd,
@@ -3845,6 +3897,10 @@ impl LyricsWebViewHost {
             ) {
                 Ok(c) => c,
                 Err(reason) => {
+                    crate::logger::warn(
+                        "webview",
+                        &format!("mount failed for '{target_id}': {reason}"),
+                    );
                     bridge.stop();
                     let _ = std::fs::remove_dir_all(&user_data_dir);
                     self.last_state = WebViewMountState::FallbackNative { reason };
@@ -3860,6 +3916,7 @@ impl LyricsWebViewHost {
                 entry_url,
                 user_data_dir,
                 bridge,
+                started_at: Instant::now(),
                 com,
             });
             self.poll_state()
@@ -3888,6 +3945,10 @@ impl LyricsWebViewHost {
             self.last_state = WebViewMountState::Unmounted;
             return;
         };
+        crate::logger::info(
+            "webview",
+            &format!("unmounting WebView2 lyrics plugin '{}'", active.plugin_id),
+        );
 
         #[cfg(target_os = "windows")]
         let browser_pid = active.com.close();
@@ -3910,13 +3971,18 @@ impl LyricsWebViewHost {
     pub fn poll_state(&mut self) -> WebViewMountState {
         #[cfg(target_os = "windows")]
         {
-            let outcome = self
-                .session
-                .as_ref()
-                .map(|s| (s.com.phase_and_pid(), s.plugin_id.clone(), s.runtime_version.clone(), s.entry_url.clone()));
+            let outcome = self.session.as_ref().map(|s| {
+                (
+                    s.com.phase_and_pid(),
+                    s.plugin_id.clone(),
+                    s.runtime_version.clone(),
+                    s.entry_url.clone(),
+                    s.started_at.elapsed(),
+                )
+            });
             match outcome {
                 None => self.last_state.clone(),
-                Some(((win32_com::ComPhase::Ready, browser_pid), plugin_id, runtime_version, url)) => {
+                Some(((win32_com::ComPhase::Ready, browser_pid), plugin_id, runtime_version, url, _)) => {
                     self.last_state = WebViewMountState::Mounted {
                         plugin_id,
                         runtime_version,
@@ -3926,11 +3992,22 @@ impl LyricsWebViewHost {
                     self.last_state.clone()
                 }
                 Some((
-                    (win32_com::ComPhase::CreatingEnv | win32_com::ComPhase::CreatingController, _),
+                    (phase @ (win32_com::ComPhase::CreatingEnv | win32_com::ComPhase::CreatingController), _),
                     plugin_id,
                     runtime_version,
                     url,
+                    elapsed,
                 )) => {
+                    if elapsed >= WEBVIEW_MOUNT_TIMEOUT {
+                        let reason = format!(
+                            "WebView2 歌词舞台启动超时（阶段：{phase:?}，已等待 {} 秒），已回退至内置原生歌词页",
+                            elapsed.as_secs()
+                        );
+                        crate::logger::warn("webview", &reason);
+                        self.unmount();
+                        self.last_state = WebViewMountState::FallbackNative { reason };
+                        return self.last_state.clone();
+                    }
                     self.last_state = WebViewMountState::Mounting {
                         plugin_id,
                         runtime_version,
@@ -3938,12 +4015,12 @@ impl LyricsWebViewHost {
                     };
                     self.last_state.clone()
                 }
-                Some(((win32_com::ComPhase::Failed(reason), _), _, _, _)) => {
+                Some(((win32_com::ComPhase::Failed(reason), _), _, _, _, _)) => {
                     self.unmount();
                     self.last_state = WebViewMountState::FallbackNative { reason };
                     self.last_state.clone()
                 }
-                Some(((win32_com::ComPhase::Closed, _), _, _, _)) => {
+                Some(((win32_com::ComPhase::Closed, _), _, _, _, _)) => {
                     self.unmount();
                     self.last_state.clone()
                 }
@@ -3963,6 +4040,11 @@ impl LyricsWebViewHost {
     #[inline]
     pub fn is_mounted(&self) -> bool {
         self.session.is_some()
+    }
+
+    #[inline]
+    pub fn is_mounting(&self) -> bool {
+        matches!(self.last_state, WebViewMountState::Mounting { .. })
     }
 
     #[inline]

@@ -161,7 +161,10 @@ impl D2DRenderer {
             if let Some(dc_dev) = crate::win_compat::try_create_dcomp_device(&dxgi_device) {
                 if let (Ok(sc), Ok(tgt), Ok(vis)) = (
                     dxgi_factory.CreateSwapChainForComposition(&d3d_device, &desc_comp, None),
-                    dc_dev.CreateTargetForHwnd(hwnd, true),
+                    // `topmost = false` renders the premultiplied-alpha DComp visual tree behind
+                    // child HWNDs so on-demand WebView2 lyrics controllers stay visible instead of
+                    // being occluded by the swapchain (AM-Light creates no other `WS_CHILD` HWNDs).
+                    dc_dev.CreateTargetForHwnd(hwnd, false),
                     dc_dev.CreateVisual(),
                 ) {
                     if vis.SetContent(&sc).is_ok()

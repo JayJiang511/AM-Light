@@ -378,6 +378,10 @@ pub struct WebViewStageRenderContext<'a> {
     pub position_sec: f64,
     pub duration_sec: f64,
     pub glass_off: bool,
+    /// `true` once the live `WebView2` controller is mounted (`WebViewMountState::Mounted`).
+    pub is_mounted: bool,
+    /// Optional status subtitle shown while the `WebView2` controller is mounting.
+    pub status_message: Option<&'a str>,
 }
 
 /// Outcome returned by [`on_render_webview_stage`].
@@ -455,6 +459,10 @@ pub fn on_render_webview_stage(
         },
     );
 
+    if ctx.is_mounted {
+        return WebViewStageOutcome::Rendered;
+    }
+
     let card_w = (rect.w - 80.0).clamp(280.0, 460.0);
     let card_h = 136.0f32;
     let card = RectF::new(
@@ -465,8 +473,9 @@ pub fn on_render_webview_stage(
     );
     r.fill_rounded_rect(card, 18.0, Color::rgba(22, 26, 36, 0.72));
     r.stroke_rounded_rect(card, 18.0, Color::rgba(255, 255, 255, 0.14), 1.0);
+    let heading = ctx.status_message.unwrap_or("正在启动 WebView2 歌词舞台…");
     r.draw_text(
-        "WebView2 歌词舞台尚未挂载",
+        heading,
         RectF::new(card.x + 20.0, card.y + 24.0, card.w - 40.0, 26.0),
         16.0,
         600,

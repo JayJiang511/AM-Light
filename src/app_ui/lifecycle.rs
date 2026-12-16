@@ -710,8 +710,10 @@ impl AppUi {
             plugins_ui: page_plugins::PluginsUiState::new(),
             lyrics_canvas_host: crate::plugins::lyrics_canvas::LyricsCanvasHost::new(),
             lyrics_webview_host: crate::plugins::lyrics_webview::LyricsWebViewHost::new(),
+            webview_last_plugin_id: String::new(),
             webview_last_track_key: String::new(),
             webview_last_lyrics_key: String::new(),
+            webview_last_cover_url: String::new(),
             webview_last_theme_fp: 0,
             webview_last_clock_push: None,
             webview_last_audio_push: None,
@@ -1128,7 +1130,7 @@ impl AppUi {
             mon.stop();
         }
         local_media::stop_watcher();
-        self.lyrics_webview_host.unmount();
+        self.unmount_lyrics_webview();
         crate::plugins::bridge::shutdown_rpc_plugins();
         crate::plugins::companion_gateway::stop();
     }
@@ -4932,7 +4934,7 @@ impl AppUi {
         if self.is_window_minimized {
             return false;
         }
-        if self.window_transition.is_active() {
+        if self.window_transition.is_active() || self.lyrics_webview_host.is_mounting() {
             return true;
         }
         if self.playback_loading

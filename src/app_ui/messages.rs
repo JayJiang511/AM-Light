@@ -1819,6 +1819,13 @@ impl AppUi {
                 AsyncMsg::PluginRuntimeSynced => {
                     self.plugins_ui.bump_rev();
                 }
+                AsyncMsg::WebViewCoverBytes { url, bytes } => {
+                    if self.lyrics_webview_host.is_mounted()
+                        && self.smtc.artwork_url.as_deref() == Some(url.as_str())
+                    {
+                        self.lyrics_webview_host.set_cover(bytes, "image/jpeg");
+                    }
+                }
                 AsyncMsg::PlaybackUpdated(mut st) => {
                     // Monotonic native-stream guard: never let an out-of-order/stale async snapshot
                     // (e.g. intermediate `"Paused"` from `control("next")` or older track) clobber

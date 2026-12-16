@@ -1400,6 +1400,7 @@ impl AppUi {
 
         // Fast path when Minimal Mode is active (compact sidebar-width square window: ONLY sidebar/list + bottom Now Playing bar!)
         if self.minimal_mode {
+            self.unmount_lyrics_webview();
             self.settled_home_baseline_valid = false;
             r.release_lyrics_transition_surfaces();
             self.lyrics_view.release_gpu_caches(r);
@@ -1674,7 +1675,7 @@ impl AppUi {
         }
 
         if !self.show_lyrics_overlay && self.lyrics_webview_host.is_mounted() {
-            self.lyrics_webview_host.unmount();
+            self.unmount_lyrics_webview();
         }
         if !self.show_lyrics_overlay && lyr_open_t <= 0.004 {
             r.release_lyrics_transition_surfaces();
@@ -2631,6 +2632,34 @@ impl AppUi {
         self.settings.lyrics_view_engine.effective_engine(safe_mode)
     }
 
+    pub(in crate::app_ui) fn unmount_lyrics_webview(&mut self) {
+        if self.lyrics_webview_host.is_mounted()
+            || !self.webview_last_plugin_id.is_empty()
+            || !self.webview_last_track_key.is_empty()
+            || !self.webview_last_lyrics_key.is_empty()
+            || !self.webview_last_cover_url.is_empty()
+            || self.webview_last_theme_fp != 0
+        {
+            self.lyrics_webview_host.unmount();
+            self.webview_last_plugin_id.clear();
+            self.webview_last_track_key.clear();
+            self.webview_last_lyrics_key.clear();
+            self.webview_last_cover_url.clear();
+            self.webview_last_theme_fp = 0;
+            self.webview_last_clock_push = None;
+            self.webview_last_audio_push = None;
+        }
+    }
+
+    fn reset_webview_push_cache(&mut self) {
+        self.webview_last_track_key.clear();
+        self.webview_last_lyrics_key.clear();
+        self.webview_last_cover_url.clear();
+        self.webview_last_theme_fp = 0;
+        self.webview_last_clock_push = None;
+        self.webview_last_audio_push = None;
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn draw_lyrics_overlay_surface(
         &mut self,
@@ -2651,12 +2680,12 @@ impl AppUi {
         match self.effective_lyrics_view_engine() {
             LyricsViewEngine::Builtin => {
                 if self.lyrics_webview_host.is_mounted() {
-                    self.lyrics_webview_host.unmount();
+                    self.unmount_lyrics_webview();
                 }
             }
             LyricsViewEngine::Canvas { plugin_id } => {
                 if self.lyrics_webview_host.is_mounted() {
-                    self.lyrics_webview_host.unmount();
+                    self.unmount_lyrics_webview();
                 }
                 let synced_pos =
                     self.lyrics_view
@@ -2717,13 +2746,13 @@ impl AppUi {
             }
             LyricsViewEngine::WebView { plugin_id } => {
                 use crate::plugins::lyrics_webview::{
-                    WebViewBounds, WebViewClockState, WebViewLyricsCommand, WebViewMountState,
-                    WebViewPluginSpec, WebViewThemeState, WebViewTrackState,
+                    WebViewBounds, WebViewClockState, WebViewLyricsCommand, WebViewLyricsPayload,
+                    WebViewMountState, WebViewPluginSpec, WebViewThemeState, WebViewTrackState,
                     SHOWCASE_WEBVIEW_PLUGIN_ID,
                 };
                 if !self.show_lyrics_overlay {
                     if self.lyrics_webview_host.is_mounted() {
-                        self.lyrics_webview_host.unmount();
+                        self.unmount_lyrics_webview();
                     }
                 } else {
                     let synced_pos =
@@ -2736,9 +2765,15 @@ impl AppUi {
                             .plugins
                             .iter()
                             .find(|p| p.id == plugin_id)
+                            .cloned()
+                            .or_else(|| {
+                                (!crate::paths::is_test_sandbox())
+                                    .then(|| crate::plugins::global_registry().get(&plugin_id))
+                                    .flatten()
+                            })
                             .map(|p| WebViewPluginSpec::Directory {
-                                plugin_id: p.id.clone(),
-                                root_dir: p.dir.clone(),
+                                plugin_id: p.id,
+                                root_dir: p.dir,
                                 entry: p
                                     .manifest
                                     .as_ref()
@@ -2758,6 +2793,8 @@ impl AppUi {
                             (rect.w * scale).round().max(0.0) as i32,
                             ((stage_bottom - stage_top) * scale).round().max(0.0) as i32,
                         );
+                        let switching_plugin = self.webview_last_plugin_id != plugin_id
+                            || !self.lyrics_webview_host.is_mounted();
                         let mount_state = self.lyrics_webview_host.mount(
                             self.wake_hwnd as isize,
                             bounds,
@@ -2767,11 +2804,22 @@ impl AppUi {
                         match mount_state {
                             WebViewMountState::Mounting { .. }
                             | WebViewMountState::Mounted { .. } => {
+                                let is_mounted =
+                                    matches!(mount_state, WebViewMountState::Mounted { .. });
+                                if switching_plugin {
+                                    self.webview_last_plugin_id = plugin_id.clone();
+                                    self.webview_fallback_notified = None;
+                                    self.reset_webview_push_cache();
+                                }
                                 let occluded = self.context_menu.is_some()
+                                    || (self.closing_context_menu.is_some()
+                                        && self.context_menu_open_spring.value > 0.012)
                                     || self.comments_modal.open
+                                    || self.update_modal.is_some()
                                     || self.show_queue_popover
                                     || self.show_more_popover
                                     || self.show_output_device_popover
+                                    || self.lyrics_open_spring.value < 0.96
                                     || sheet_alpha < 0.95
                                     || bounds.width <= 0
                                     || bounds.height <= 0;
@@ -2794,6 +2842,28 @@ impl AppUi {
                                         cover_url: String::new(),
                                     });
                                 }
+                                let cover_url = art_key.unwrap_or("").trim();
+                                if self.webview_last_cover_url != cover_url {
+                                    self.webview_last_cover_url = cover_url.to_string();
+                                    if cover_url.is_empty() {
+                                        self.lyrics_webview_host.clear_cover();
+                                    } else if self.wake_hwnd != 0 {
+                                        let url_owned = cover_url.to_string();
+                                        let tx = self.tx.clone();
+                                        let wake = self.wake_hwnd;
+                                        self.rt.spawn(async move {
+                                            if let Ok(bytes) =
+                                                am_api::fetch_artwork_bytes(&url_owned, true).await
+                                            {
+                                                let _ = tx.send(AsyncMsg::WebViewCoverBytes {
+                                                    url: url_owned,
+                                                    bytes,
+                                                });
+                                                AppUi::post_ui_wake(wake);
+                                            }
+                                        });
+                                    }
+                                }
                                 let lyr_fp = format!(
                                     "{}:{}",
                                     lyr_key,
@@ -2803,6 +2873,9 @@ impl AppUi {
                                     self.webview_last_lyrics_key = lyr_fp;
                                     if let Some(ref parsed) = self.current_lyrics {
                                         self.lyrics_webview_host.push_lyrics(parsed);
+                                    } else {
+                                        self.lyrics_webview_host
+                                            .push_lyrics_payload(&WebViewLyricsPayload::default());
                                     }
                                 }
                                 let theme_st = WebViewThemeState::from_current_theme();
@@ -2898,6 +2971,12 @@ impl AppUi {
                                     position_sec: synced_pos,
                                     duration_sec: self.smtc.duration_sec,
                                     glass_off,
+                                    is_mounted,
+                                    status_message: if is_mounted {
+                                        None
+                                    } else {
+                                        Some("正在启动 WebView2 歌词舞台…")
+                                    },
                                 };
                                 let _ = on_render_webview_stage(r, &ctx);
                                 self.lyrics_view.draw_custom_stage_chrome(
@@ -2919,6 +2998,8 @@ impl AppUi {
                                 return;
                             }
                             WebViewMountState::FallbackNative { reason } => {
+                                self.reset_webview_push_cache();
+                                self.webview_last_plugin_id.clear();
                                 if self.wake_hwnd != 0
                                     && self.webview_fallback_notified.as_deref()
                                         != Some(plugin_id.as_str())
@@ -2927,10 +3008,13 @@ impl AppUi {
                                     self.set_banner(reason, false);
                                 }
                             }
-                            WebViewMountState::BypassedSafeMode | WebViewMountState::Unmounted => {}
+                            WebViewMountState::BypassedSafeMode | WebViewMountState::Unmounted => {
+                                self.reset_webview_push_cache();
+                                self.webview_last_plugin_id.clear();
+                            }
                         }
                     } else if self.lyrics_webview_host.is_mounted() {
-                        self.lyrics_webview_host.unmount();
+                        self.unmount_lyrics_webview();
                     }
                 }
                 let _ = (WebViewStageOutcome::FallbackToBuiltin, on_render_webview_stage);

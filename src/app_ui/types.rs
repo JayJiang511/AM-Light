@@ -665,6 +665,10 @@ pub enum AsyncMsg {
         is_error: bool,
     },
     PluginRuntimeSynced,
+    WebViewCoverBytes {
+        url: String,
+        bytes: Vec<u8>,
+    },
     PlaybackUpdated(SmtcState),
     AgentStatusUpdated(AgentStatus),
     AudioPrefsLoaded(AudioPrefs),
