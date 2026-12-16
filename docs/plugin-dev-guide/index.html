@@ -1,0 +1,1486 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>AM-Light 插件开发文档与指南</title>
+  <meta name="description" content="AM-Light 单二进制分层第三方插件系统完整开发文档：QuickJS 五合一脚本、JSON-RPC 子进程、主题包、歌词预设、HLSL 着色器、自定义歌词页、JSON 界面槽位布局与伴侣网关。" />
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem("amlight-docs-theme") || "auto";
+        document.documentElement.setAttribute("data-theme-pref", saved);
+        var dark = saved === "dark" || (saved === "auto" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+        document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
+      } catch (_) {}
+    })();
+  </script>
+  <style>
+    :root {
+      --bg: #ffffff;
+      --bg-sidebar: #f5f5f7;
+      --bg-card: #fbfbfd;
+      --bg-code: #f3f4f7;
+      --bg-hover: rgba(0, 0, 0, 0.045);
+      --bg-active: rgba(200, 30, 58, 0.09);
+      --border: rgba(0, 0, 0, 0.09);
+      --border-strong: rgba(0, 0, 0, 0.16);
+      --text: #1d1d1f;
+      --text-sub: #515154;
+      --text-muted: #6e6e73;
+      --accent: #c81e3a;
+      --accent-soft: rgba(200, 30, 58, 0.10);
+      --green: #15803d;
+      --green-bg: rgba(21, 128, 61, 0.10);
+      --amber: #a16207;
+      --amber-bg: rgba(161, 98, 7, 0.10);
+      --blue: #1d4ed8;
+      --blue-bg: rgba(29, 78, 216, 0.10);
+      --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.04);
+      --radius: 12px;
+      --radius-sm: 8px;
+      --sidebar-w: 272px;
+      --font-sans: "Segoe UI Variable Text", "SF Pro Text", "PingFang SC", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
+      --font-display: "Segoe UI Variable Display", "SF Pro Display", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
+      --font-mono: "Cascadia Code", "JetBrains Mono", "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+    }
+    html[data-theme="dark"] {
+      --bg: #0b0c10;
+      --bg-sidebar: #111319;
+      --bg-card: #141720;
+      --bg-code: #0f1219;
+      --bg-hover: rgba(255, 255, 255, 0.06);
+      --bg-active: rgba(255, 94, 120, 0.14);
+      --border: rgba(255, 255, 255, 0.10);
+      --border-strong: rgba(255, 255, 255, 0.18);
+      --text: #f5f5f7;
+      --text-sub: #b4bac6;
+      --text-muted: #8b92a2;
+      --accent: #ff5e78;
+      --accent-soft: rgba(255, 94, 120, 0.14);
+      --green: #4ade80;
+      --green-bg: rgba(74, 222, 128, 0.12);
+      --amber: #fbbf24;
+      --amber-bg: rgba(251, 191, 36, 0.12);
+      --blue: #60a5fa;
+      --blue-bg: rgba(96, 165, 250, 0.12);
+      --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.35);
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font-sans);
+      font-size: 15px;
+      line-height: 1.7;
+      -webkit-font-smoothing: antialiased;
+    }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    :focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+      border-radius: 6px;
+    }
+    code {
+      font-family: var(--font-mono);
+      font-size: 0.87em;
+      background: var(--bg-code);
+      border: 1px solid var(--border);
+      padding: 1px 6px;
+      border-radius: 6px;
+      word-break: break-word;
+    }
+    pre {
+      margin: 0;
+      overflow-x: auto;
+      padding: 16px 18px;
+      font-family: var(--font-mono);
+      font-size: 13px;
+      line-height: 1.58;
+      background: var(--bg-code);
+      color: var(--text);
+      tab-size: 2;
+    }
+    pre code {
+      background: none;
+      border: none;
+      padding: 0;
+      font-size: inherit;
+      word-break: normal;
+    }
+
+    /* Layout shell */
+    .shell {
+      display: grid;
+      grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
+      min-height: 100vh;
+    }
+    .sidebar {
+      position: sticky;
+      top: 0;
+      height: 100vh;
+      overflow-y: auto;
+      background: var(--bg-sidebar);
+      border-right: 1px solid var(--border);
+      padding: 20px 16px 28px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 2px 6px;
+    }
+    .brand-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .brand-mark {
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+      background: var(--accent);
+      color: #fff;
+      display: grid;
+      place-items: center;
+      font-weight: 700;
+      font-size: 13px;
+      flex-shrink: 0;
+    }
+    .brand-title {
+      font-family: var(--font-display);
+      font-weight: 700;
+      font-size: 15px;
+      line-height: 1.2;
+      color: var(--text);
+    }
+    .brand-sub {
+      font-size: 11.5px;
+      color: var(--text-muted);
+    }
+    .ver-badge {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+    .search-wrap { position: relative; }
+    .search-input {
+      width: 100%;
+      height: 34px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 13px;
+      padding: 0 38px 0 11px;
+    }
+    .search-input::placeholder { color: var(--text-muted); }
+    .search-kbd {
+      position: absolute;
+      right: 8px;
+      top: 50%;
+      transform: translateY(-50%);
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: var(--text-muted);
+      border: 1px solid var(--border);
+      padding: 1px 5px;
+      border-radius: 5px;
+      pointer-events: none;
+    }
+    .nav-group { margin-top: 6px; }
+    .nav-label {
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      color: var(--text-muted);
+      padding: 4px 10px;
+      text-transform: uppercase;
+    }
+    .nav-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 1px; }
+    .nav-link {
+      display: block;
+      padding: 6px 10px;
+      border-radius: 8px;
+      font-size: 13.5px;
+      color: var(--text-sub);
+      text-decoration: none;
+      transition: background 0.14s ease, color 0.14s ease;
+    }
+    .nav-link:hover { background: var(--bg-hover); color: var(--text); text-decoration: none; }
+    .nav-link.active { background: var(--bg-active); color: var(--accent); font-weight: 600; }
+    .nav-link.hidden-by-search { display: none; }
+    .sidebar-foot {
+      margin-top: auto;
+      padding-top: 12px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      gap: 4px;
+    }
+    .theme-btn {
+      flex: 1;
+      height: 29px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: transparent;
+      color: var(--text-sub);
+      font-family: inherit;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .theme-btn:hover { background: var(--bg-hover); color: var(--text); }
+    .theme-btn.active { background: var(--bg); color: var(--text); font-weight: 600; border-color: var(--border-strong); box-shadow: var(--shadow-sm); }
+
+    /* Mobile topbar */
+    .mobile-bar {
+      display: none;
+      position: sticky;
+      top: 0;
+      z-index: 30;
+      height: 52px;
+      padding: 0 16px;
+      background: var(--bg-sidebar);
+      border-bottom: 1px solid var(--border);
+      align-items: center;
+      justify-content: space-between;
+    }
+    .menu-btn {
+      height: 34px;
+      padding: 0 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .drawer-backdrop {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.45);
+      z-index: 35;
+    }
+    .drawer-backdrop.open { display: block; }
+
+    /* Main content */
+    .main {
+      padding: 40px 56px 96px;
+      max-width: 960px;
+      width: 100%;
+    }
+    .hero {
+      padding-bottom: 28px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 36px;
+    }
+    .hero-eyebrow {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--accent);
+      margin-bottom: 8px;
+    }
+    .hero h1 {
+      font-family: var(--font-display);
+      font-size: clamp(28px, 3.6vw, 38px);
+      line-height: 1.18;
+      letter-spacing: -0.02em;
+      margin: 0 0 12px;
+    }
+    .hero p {
+      color: var(--text-sub);
+      font-size: 16px;
+      margin: 0 0 20px;
+      max-width: 720px;
+    }
+    .quick-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 12px;
+    }
+    .qcard {
+      display: block;
+      padding: 14px 16px;
+      border-radius: var(--radius);
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      color: var(--text);
+      transition: border-color 0.14s ease, transform 0.14s ease;
+    }
+    .qcard:hover { border-color: var(--accent); text-decoration: none; transform: translateY(-1px); }
+    .qcard-title { font-weight: 600; font-size: 14px; margin-bottom: 4px; }
+    .qcard-desc { font-size: 12.5px; color: var(--text-muted); line-height: 1.48; }
+
+    section {
+      margin-bottom: 52px;
+      scroll-margin-top: 28px;
+    }
+    h2 {
+      font-family: var(--font-display);
+      font-size: 24px;
+      line-height: 1.28;
+      letter-spacing: -0.015em;
+      margin: 0 0 14px;
+      padding-bottom: 8px;
+      border-bottom: 1px solid var(--border);
+    }
+    h3 {
+      font-family: var(--font-display);
+      font-size: 17px;
+      line-height: 1.35;
+      margin: 24px 0 10px;
+    }
+    p { margin: 0 0 12px; color: var(--text); }
+    ul, ol { margin: 0 0 14px; padding-left: 22px; }
+    li { margin-bottom: 6px; }
+    li strong { color: var(--text); }
+
+    /* Tables */
+    .table-wrap {
+      overflow-x: auto;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      margin: 14px 0 18px;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13.5px;
+      text-align: left;
+    }
+    th, td {
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    th {
+      background: var(--bg-sidebar);
+      font-weight: 600;
+      font-size: 12.5px;
+      color: var(--text-sub);
+      white-space: nowrap;
+    }
+    tr:last-child td { border-bottom: none; }
+
+    /* Callouts */
+    .callout {
+      padding: 13px 16px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--blue);
+      background: var(--blue-bg);
+      margin: 14px 0 18px;
+      font-size: 14px;
+    }
+    .callout.warn { border-left-color: var(--amber); background: var(--amber-bg); }
+    .callout.tip { border-left-color: var(--green); background: var(--green-bg); }
+    .callout-title { font-weight: 700; font-size: 13px; margin-bottom: 4px; color: var(--text); }
+    .callout p:last-child { margin-bottom: 0; }
+
+    /* Badges */
+    .badge {
+      display: inline-block;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 600;
+      padding: 1px 7px;
+      border-radius: 999px;
+      background: var(--bg-sidebar);
+      border: 1px solid var(--border);
+      color: var(--text-sub);
+    }
+    .badge.ok { background: var(--green-bg); color: var(--green); border-color: transparent; }
+    .badge.warn { background: var(--amber-bg); color: var(--amber); border-color: transparent; }
+
+    /* Code blocks */
+    .code-box {
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      overflow: hidden;
+      margin: 14px 0 18px;
+      background: var(--bg-code);
+    }
+    .code-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 7px 12px 7px 16px;
+      border-bottom: 1px solid var(--border);
+      background: var(--bg-sidebar);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+    .copy-btn {
+      height: 24px;
+      padding: 0 10px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text-sub);
+      font-family: var(--font-sans);
+      font-size: 11.5px;
+      cursor: pointer;
+    }
+    .copy-btn:hover { color: var(--text); border-color: var(--border-strong); }
+    .copy-btn.copied { color: var(--green); border-color: var(--green); }
+
+    /* Tabs */
+    .tabs { margin: 14px 0 18px; }
+    .tab-bar { display: flex; gap: 6px; margin-bottom: 8px; flex-wrap: wrap; }
+    .tab-btn {
+      height: 30px;
+      padding: 0 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--bg-sidebar);
+      color: var(--text-sub);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .tab-btn.active {
+      background: var(--accent-soft);
+      color: var(--accent);
+      border-color: var(--accent);
+      font-weight: 600;
+    }
+    .tab-panel { display: none; }
+    .tab-panel.active { display: block; }
+    .tab-panel .code-box { margin: 0; }
+
+    .search-status {
+      display: none;
+      margin-bottom: 18px;
+      padding: 10px 14px;
+      border-radius: var(--radius-sm);
+      background: var(--bg-sidebar);
+      border: 1px solid var(--border);
+      font-size: 13px;
+      color: var(--text-sub);
+    }
+    .search-status.show { display: block; }
+    .search-empty { display: none; color: var(--text-muted); padding: 12px 10px; font-size: 13px; }
+    .search-empty.show { display: block; }
+
+    footer {
+      padding-top: 24px;
+      border-top: 1px solid var(--border);
+      font-size: 13px;
+      color: var(--text-muted);
+    }
+
+    @media (max-width: 960px) {
+      .shell { grid-template-columns: 1fr; }
+      .mobile-bar { display: flex; }
+      .sidebar {
+        position: fixed;
+        left: 0;
+        top: 0;
+        bottom: 0;
+        z-index: 40;
+        transform: translateX(-100%);
+        transition: transform 0.2s ease;
+        width: 280px;
+      }
+      .sidebar.open { transform: translateX(0); }
+      .main { padding: 24px 20px 72px; }
+      section { scroll-margin-top: 72px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+      .sidebar, .qcard, .nav-link { transition: none; }
+    }
+  </style>
+</head>
+<body>
+  <header class="mobile-bar">
+    <div class="brand-left">
+      <span class="brand-mark">AM</span>
+      <span class="brand-title">插件开发文档</span>
+    </div>
+    <button id="mobileMenuBtn" class="menu-btn" type="button" aria-label="打开导航菜单">目录</button>
+  </header>
+  <div id="drawerBackdrop" class="drawer-backdrop"></div>
+
+  <div class="shell">
+    <aside id="sidebar" class="sidebar" aria-label="文档目录">
+      <div class="brand">
+        <div class="brand-left">
+          <span class="brand-mark">AM</span>
+          <div>
+            <div class="brand-title">AM-Light SDK</div>
+            <div class="brand-sub">插件开发指南</div>
+          </div>
+        </div>
+        <span class="ver-badge">v0.4</span>
+      </div>
+
+      <div class="search-wrap">
+        <input id="searchInput" class="search-input" type="search" placeholder="筛选目录或关键词…" aria-label="筛选文档目录" />
+        <span class="search-kbd">/</span>
+      </div>
+
+      <nav id="tocNav">
+        <div class="nav-group">
+          <div class="nav-label">入门</div>
+          <ul class="nav-list">
+            <li><a class="nav-link" href="#overview" data-kw="架构 分层 单二进制 能力 矩阵 安全">概览与架构分层</a></li>
+            <li><a class="nav-link" href="#quickstart" data-kw="快速上手 安装 导入 目录 热重载">快速上手与导入</a></li>
+            <li><a class="nav-link" href="#manifest" data-kw="plugin.json 清单 id settings_schema 控件 设置">清单与原生设置面板</a></li>
+          </ul>
+        </div>
+        <div class="nav-group">
+          <div class="nav-label">运行时与扩展</div>
+          <ul class="nav-list">
+            <li><a class="nav-link" href="#quickjs" data-kw="js quickjs 音源 歌词 评论 钩子 am.fetch crypto storage secrets 洛雪 musicfree">QuickJS 五合一脚本</a></li>
+            <li><a class="nav-link" href="#subprocess" data-kw="子进程 json-rpc python rust go c++ job object 信任">多语言子进程适配器</a></li>
+            <li><a class="nav-link" href="#layout" data-kw="layout.json 槽位 侧栏 顶栏 底部播放栏 迷你胶囊 重排 显隐 按钮">JSON 界面槽位布局</a></li>
+          </ul>
+        </div>
+        <div class="nav-group">
+          <div class="nav-label">外观与视觉</div>
+          <ul class="nav-list">
+            <li><a class="nav-link" href="#themes" data-kw="amtheme amlyrics 主题 歌词预设 浅色 深色 材质 字体 wcag">主题包与歌词预设</a></li>
+            <li><a class="nav-link" href="#amviz" data-kw="amviz hlsl 着色器 audiolink 可视化 滑块 tdr 纹理">HLSL 可视化着色器</a></li>
+            <li><a class="nav-link" href="#lyrics-canvas" data-kw="lyrics_canvas 画布 direct2d 逐字 液态玻璃 2ms">自定义歌词：原生画布</a></li>
+            <li><a class="nav-link" href="#lyrics-webview" data-kw="lyrics_web_view webview2 网页歌词 amlyrics csp 桥接">自定义歌词：WebView2</a></li>
+          </ul>
+        </div>
+        <div class="nav-group">
+          <div class="nav-label">系统集成</div>
+          <ul class="nav-list">
+            <li><a class="nav-link" href="#companion-dsp" data-kw="obs websocket http 伴侣 共享内存 clockshm autoeq clap dsp">伴侣网关与音频 DSP</a></li>
+            <li><a class="nav-link" href="#debugging" data-kw="调试 日志 安全模式 排查 故障 webview2 打包 发布">调试、安全模式与排查</a></li>
+          </ul>
+        </div>
+      </nav>
+      <div id="searchEmpty" class="search-empty">未找到匹配章节，请尝试其他关键词。</div>
+
+      <div class="sidebar-foot" role="group" aria-label="切换外观">
+        <button class="theme-btn" type="button" data-set-theme="auto">自动</button>
+        <button class="theme-btn" type="button" data-set-theme="light">浅色</button>
+        <button class="theme-btn" type="button" data-set-theme="dark">深色</button>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="hero">
+        <div class="hero-eyebrow">AM-LIGHT PLUGIN ARCHITECTURE · SCHEMA V1</div>
+        <h1>AM-Light 插件开发文档与指南</h1>
+        <p>面向单二进制原生 Windows 播放器 <strong>AM-Light</strong>（Rust + Win32 + Direct2D / D3D11）的完整扩展指南。无需编译宿主即可编写脚本插件、外观主题、HLSL 着色器、自定义歌词页与声明式界面槽位。</p>
+        <div class="quick-grid">
+          <a class="qcard" href="#quickstart">
+            <div class="qcard-title">5 分钟快速上手</div>
+            <div class="qcard-desc">创建 <code>plugin.json</code>，通过插件中心导入并验证热重载。</div>
+          </a>
+          <a class="qcard" href="#quickjs">
+            <div class="qcard-title">QuickJS 脚本插件</div>
+            <div class="qcard-desc">单文件开放音源、歌词源、注音转换、评论源与菜单钩子。</div>
+          </a>
+          <a class="qcard" href="#layout">
+            <div class="qcard-title">JSON 界面槽位</div>
+            <div class="qcard-desc">重排/隐藏侧栏、顶栏、底部播放栏与迷你胶囊，注入插件按钮。</div>
+          </a>
+          <a class="qcard" href="#lyrics-canvas">
+            <div class="qcard-title">自定义歌词舞台</div>
+            <div class="qcard-desc">原生 2D 画布（液态玻璃折射）或按需系统 WebView2 网页。</div>
+          </a>
+        </div>
+      </div>
+
+      <div id="searchStatus" class="search-status"></div>
+
+      <!-- 1. Overview -->
+      <section id="overview">
+        <h2>1. 概览与架构分层</h2>
+        <p>AM-Light 保持单文件 <code>AM-Light.exe</code> 分发与“未启用即零开销”原则，第三方扩展按隔离等级与运行模型分为以下 8 类：</p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th><code>kind</code></th>
+                <th>典型入口</th>
+                <th>运行载体</th>
+                <th>需手动信任</th>
+                <th>主要用途</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>script_js</code></td>
+                <td><code>index.js</code></td>
+                <td>常驻后台 QuickJS 线程（独立 Context）</td>
+                <td><span class="badge ok">否</span></td>
+                <td>音源、歌词、歌词转换、评论、右键/事件钩子</td>
+              </tr>
+              <tr>
+                <td><code>subprocess</code></td>
+                <td><code>command</code> + <code>args</code></td>
+                <td>按需拉起的外部进程（JSON-RPC 2.0 管道）</td>
+                <td><span class="badge warn">是</span></td>
+                <td>Rust / Python / Go / C++ 重型扩展</td>
+              </tr>
+              <tr>
+                <td><code>theme</code></td>
+                <td><code>*.amtheme.json</code></td>
+                <td>声明式 JSON（v2）</td>
+                <td><span class="badge ok">否</span></td>
+                <td>深/浅双外观配色、三态材质与渐变背景</td>
+              </tr>
+              <tr>
+                <td><code>lyrics_preset</code></td>
+                <td><code>*.amlyrics.json</code></td>
+                <td>声明式 JSON（v1）</td>
+                <td><span class="badge ok">否</span></td>
+                <td>主歌词页与桌面悬浮歌词排版预设</td>
+              </tr>
+              <tr>
+                <td><code>visualizer</code></td>
+                <td><code>*.hlsl</code></td>
+                <td>D3D11 像素着色器（SM5.0 / SM4.0）</td>
+                <td><span class="badge ok">否</span></td>
+                <td>直连 AudioLink <code>_AudioTexture</code> 的可视化效果</td>
+              </tr>
+              <tr>
+                <td><code>lyrics_canvas</code></td>
+                <td><code>index.js</code></td>
+                <td>QuickJS 输出指令 → 主交换链 Direct2D</td>
+                <td><span class="badge ok">否</span></td>
+                <td>零额外进程内存、支持底栏液态玻璃折射的歌词页</td>
+              </tr>
+              <tr>
+                <td><code>lyrics_web_view</code></td>
+                <td><code>index.html</code></td>
+                <td>按需系统 Edge WebView2（切离即销毁）</td>
+                <td><span class="badge ok">否</span></td>
+                <td>HTML / CSS / Canvas 网页歌词舞台</td>
+              </tr>
+              <tr>
+                <td><code>audio_dsp</code></td>
+                <td><code>*.clap</code></td>
+                <td>进程内 48 kHz 实时音频总线（C-ABI）</td>
+                <td><span class="badge warn">是</span></td>
+                <td>原生 CLAP 1.x 音效插件（后端宿主已就绪）</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p>此外，用户可在数据目录根目录放置 <code>layout.json</code>（无需编写插件包），声明式定制侧栏、顶栏浮动导航、底部播放栏与迷你胶囊的槽位顺序与显隐，并把已启用脚本/子进程插件的动作按钮直接注入任意位置。</p>
+
+        <h3>目录结构与数据路径</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>路径（相对 <code>%APPDATA%\AMLight\</code>）</th><th>说明</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>plugins\&lt;plugin_id&gt;\plugin.json</code></td><td>插件根目录，<strong>文件夹名必须与 <code>manifest.id</code> 严格一致</strong></td></tr>
+              <tr><td><code>plugin_configs\&lt;plugin_id&gt;.json</code></td><td>按插件隔离的非敏感 JSON 设置（由原生设置面板写入）</td></tr>
+              <tr><td><code>plugin_configs\_state.json</code></td><td>插件启停开关与信任指纹状态</td></tr>
+              <tr><td><code>secrets_dpapi.json</code></td><td>Windows DPAPI 密钥库（独立熵 <code>AMLight.PluginSecret.v1:&lt;plugin_id&gt;</code>）</td></tr>
+              <tr><td><code>layout.json</code></td><td>全局界面槽位布局文件（支持保存热重载）</td></tr>
+              <tr><td><code>boot_guard.json</code></td><td>启动防崩守卫状态（10 秒内连续 2 次异常退出自动进入安全模式）</td></tr>
+              <tr><td><code>logs\amlight.log</code></td><td>运行日志（含 <code>[plugin:&lt;id&gt;]</code>、<code>[webview]</code>、<code>[viz_plugin]</code>）</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- 2. Quickstart -->
+      <section id="quickstart">
+        <h2>2. 快速上手与导入</h2>
+        <p>下面用两个文件创建一个极简离线扩展插件：为歌曲右键菜单添加“查看当前曲目”，并在插件中心展示一个开关和一个动作按钮。</p>
+        <div class="tabs" data-tabs>
+          <div class="tab-bar" role="tablist">
+            <button class="tab-btn active" type="button" role="tab" data-tab="qs-manifest">plugin.json</button>
+            <button class="tab-btn" type="button" role="tab" data-tab="qs-js">index.js</button>
+          </div>
+          <div class="tab-panel active" data-panel="qs-manifest">
+            <div class="code-box">
+              <div class="code-head"><span>com.example.hello/plugin.json</span><button class="copy-btn" type="button">复制</button></div>
+<pre><code>{
+  "schema_version": 1,
+  "id": "com.example.hello",
+  "name": "Hello AM-Light",
+  "version": "1.0.0",
+  "author": "Your Name",
+  "description": "最小化的离线扩展插件示例。",
+  "kind": "script_js",
+  "capabilities": ["extension_hooks"],
+  "entry": "index.js",
+  "allow_hosts": [],
+  "settings_schema": {
+    "fields": [
+      {
+        "key": "verbose",
+        "label": "显示歌手名",
+        "control": { "type": "toggle", "default": true }
+      },
+      {
+        "key": "ping",
+        "label": "连接测试",
+        "control": { "type": "action", "button_label": "测试", "destructive": false }
+      }
+    ]
+  }
+}</code></pre>
+            </div>
+          </div>
+          <div class="tab-panel" data-panel="qs-js">
+            <div class="code-box">
+              <div class="code-head"><span>com.example.hello/index.js</span><button class="copy-btn" type="button">复制</button></div>
+<pre><code>"use strict";
+
+function isVerbose() {
+  var v = am.config.get("verbose");
+  return v === null ? true : !!v;
+}
+
+am.register({
+  extensionHooks: {
+    getMenuItems: function (target) {
+      if (target === "track" || target === "now_playing") {
+        return [{ id: "greet", label: "查看当前曲目" }];
+      }
+      return [];
+    },
+    onMenuAction: function (itemId, target, ctx) {
+      if (itemId !== "greet") return { message: "" };
+      var tr = (ctx &amp;&amp; (ctx.track || ctx)) || {};
+      var title = tr.title || "未知曲目";
+      var text = isVerbose() &amp;&amp; tr.artist ? title + " - " + tr.artist : title;
+      return { message: "正在查看：" + text };
+    },
+    onSettingsAction: function (key) {
+      return key === "ping" ? "Hello 插件运行正常 (" + am.plugin.version + ")" : "";
+    }
+  }
+});
+
+am.log("info", "hello plugin loaded");</code></pre>
+            </div>
+          </div>
+        </div>
+
+        <h3>导入与重载方式</h3>
+        <ul>
+          <li><strong>导入目录</strong>：<code>设置 → 插件与扩展 → 导入文件夹</code>，选中包含 <code>plugin.json</code> 的目录后开启开关。</li>
+          <li><strong>导入单文件</strong>：<code>导入文件</code> 支持直接选择单个 <code>.js</code>、<code>.amtheme.json</code>、<code>.amlyrics.json</code> 或 <code>.clap</code>，宿主会自动包装为 <code>local.&lt;slug&gt;</code> 目录。</li>
+          <li><strong>在线链接导入</strong>：在插件中心顶部输入框粘贴远程文件链接并导入。</li>
+          <li><strong>本地开发热重载</strong>：直接将目录放到 <code>%APPDATA%\AMLight\plugins\</code>，编辑后在插件中心点击对应卡片的「重载」或顶部「重新扫描」；<code>.hlsl</code> 与 <code>layout.json</code> 保存后会自动热重载。</li>
+        </ul>
+
+        <div class="callout warn">
+          <div class="callout-title">安全校验规则</div>
+          <p>扫描与导入时会校验路径词法与 <code>canonicalize</code> 边界：禁止符号链接与目录联接（Junction），禁止 <code>entry</code> 包含 <code>..</code> 或绝对路径，<code>plugin.json</code> 体积上限为 <strong>256 KiB</strong>，且严禁使用 <code>builtin.</code> 前缀。</p>
+        </div>
+      </section>
+
+      <!-- 3. Manifest & Settings -->
+      <section id="manifest">
+        <h2>3. 清单与原生设置面板</h2>
+        <h3><code>PluginId</code> 命名规则</h3>
+        <ul>
+          <li>仅允许小写 ASCII 字母、数字、点、下划线与连字符：<code>^[a-z0-9][a-z0-9._-]{0,62}[a-z0-9]$</code>（长度 <code>2..=64</code>）。</li>
+          <li>禁止 <code>..</code>、<code>/</code>、<code>\</code>、<code>builtin.</code> 前缀以及 Windows 保留设备名（<code>CON</code>、<code>PRN</code>、<code>AUX</code>、<code>NUL</code>、<code>COM1..9</code>、<code>LPT1..9</code>）。</li>
+          <li>推荐使用反向域名风格，例如 <code>com.yourname.plugin-name</code>。</li>
+        </ul>
+
+        <h3><code>plugin.json</code> 完整字段</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>字段</th><th>类型</th><th>必填</th><th>说明</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>schema_version</code></td><td><code>number</code></td><td>建议</td><td>当前固定为 <code>1</code>（默认 <code>1</code>）</td></tr>
+              <tr><td><code>id</code></td><td><code>string</code></td><td>是</td><td>唯一插件 ID，必须与所在文件夹名完全一致</td></tr>
+              <tr><td><code>name</code></td><td><code>string</code></td><td>是</td><td>插件中心展示名称</td></tr>
+              <tr><td><code>version</code></td><td><code>string</code></td><td>是</td><td>语义化版本号，例如 <code>1.0.0</code></td></tr>
+              <tr><td><code>author</code></td><td><code>string</code></td><td>否</td><td>作者或组织名</td></tr>
+              <tr><td><code>description</code></td><td><code>string</code></td><td>否</td><td>简介（最多 3 行显示在卡片上）</td></tr>
+              <tr><td><code>kind</code></td><td><code>string</code></td><td>是</td><td><code>script_js</code> / <code>subprocess</code> / <code>theme</code> / <code>lyrics_preset</code> / <code>visualizer</code> / <code>lyrics_canvas</code> / <code>lyrics_web_view</code>（兼容别名 <code>lyrics_webview</code>）/ <code>audio_dsp</code> / <code>bundle</code></td></tr>
+              <tr><td><code>capabilities</code></td><td><code>string[]</code></td><td>是</td><td><code>music_source</code> / <code>lyrics_source</code> / <code>lyrics_transform</code> / <code>comment_source</code> / <code>extension_hooks</code> / <code>theme</code> / <code>lyrics_preset</code> / <code>visualizer</code> / <code>lyrics_canvas</code> / <code>lyrics_web_view</code> / <code>audio_dsp</code></td></tr>
+              <tr><td><code>entry</code></td><td><code>string</code></td><td>视类型</td><td>相对入口路径；对 <code>script_js</code>、<code>theme</code>、<code>lyrics_preset</code>、<code>visualizer</code>、<code>lyrics_canvas</code>、<code>lyrics_web_view</code> 必填且必须存在于磁盘</td></tr>
+              <tr><td><code>command</code> / <code>args</code></td><td><code>string</code> / <code>string[]</code></td><td>子进程</td><td>仅 <code>subprocess</code> 使用，指定可执行文件与参数数组</td></tr>
+              <tr><td><code>allow_hosts</code></td><td><code>string[]</code></td><td>否</td><td><code>am.fetch</code> 域名白名单；留空 <code>[]</code> 表示完全禁止外网访问</td></tr>
+              <tr><td><code>settings_schema</code></td><td><code>object</code></td><td>否</td><td>声明式原生设置面板，含 <code>title</code>、顶层 <code>fields</code> 与分组 <code>sections</code></td></tr>
+              <tr><td><code>extra</code>（顶层透传）</td><td>任意</td><td>否</td><td>未知字段会保留：例如 <code>short_label</code>、<code>accent_color</code>（如 <code>"#38bdf8"</code>）与 <code>visualizer</code></td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>7 种原生 <code>SettingControl</code> 控件</h3>
+        <p>插件中心会用原生 Direct2D 渲染以下控件，自动适配液态玻璃 / 毛玻璃 / Solid 三态材质与深浅色模式。每个 <code>field</code> 形如 <code>{ "key", "label", "description?", "control": { ... } }</code>：</p>
+        <div class="code-box">
+          <div class="code-head"><span>settings_schema.sections[].fields 示例</span><button class="copy-btn" type="button">复制</button></div>
+<pre><code>[
+  { "key": "enabled_flag", "label": "开关", "control": { "type": "toggle", "default": true } },
+  { "key": "limit", "label": "上限", "control": { "type": "slider", "min": 10, "max": 200, "step": 10, "default": 50, "unit": "条" } },
+  { "key": "mode", "label": "模式", "control": { "type": "segmented", "options": [{ "value": "a", "label": "标准" }, { "value": "b", "label": "紧凑" }], "default": "a" } },
+  { "key": "prefix", "label": "文本", "control": { "type": "text", "default": "", "placeholder": "请输入", "multiline": false } },
+  { "key": "api_key", "label": "密钥", "control": { "type": "secret", "placeholder": "写入 DPAPI 密钥库" } },
+  { "key": "save_dir", "label": "目录", "control": { "type": "folder", "default": null, "placeholder": "未选择" } },
+  { "key": "reset_btn", "label": "清空", "control": { "type": "action", "button_label": "执行", "destructive": true } }
+]</code></pre>
+        </div>
+        <div class="callout tip">
+          <div class="callout-title">插件中心内置设置与跳转</div>
+          <p>声明了 <code>settings_schema</code> 的插件会显示「设置」按钮展开内联编辑面板，并在底部提供「打开目录」与「打开配置」（打开 <code>plugin_configs/&lt;id&gt;.json</code>）。未声明 <code>settings_schema</code> 的插件（如主题、着色器、歌词页）提供「详情」抽屉（查看类型、入口、权限、着色器参数与快速打开入口文件）以及上下文跳转按钮（前往外观 / 前往歌词 / 打开可视化 / 前往音源）。</p>
+        </div>
+      </section>
+
+      <!-- 4. QuickJS -->
+      <section id="quickjs">
+        <h2>4. QuickJS 五合一脚本插件</h2>
+        <p>所有已启用的 <code>script_js</code> 插件共享单条后台常驻 QuickJS 工作线程，但各自拥有完全隔离的 <code>rquickjs::Context</code>。</p>
+        <ul>
+          <li><strong>内存上限</strong>：<code>32 MiB</code>；<strong>栈上限</strong>：<code>512 KiB</code>；<strong>脚本体积上限</strong>：<code>2 MiB</code>；<strong>本地存储上限</strong>：<code>4 MiB</code>。</li>
+          <li><strong>执行超时（计步中断器）</strong>：初始化 <code>5 s</code>，高频钩子（如 <code>lyrics.transform</code>、<code>ext.menu_items</code>）<code>50 ms</code>，网络钩子（如 <code>music.*</code>、<code>lyrics.fetch</code>、<code>comments.fetch</code>）<code>10 s</code>。</li>
+          <li><strong>导出方式</strong>：推荐使用 <code>am.register({ ... })</code>，也兼容 <code>module.exports = { ... }</code>（模块名同时支持 camelCase 与 snake_case）。</li>
+        </ul>
+
+        <h3><code>am.*</code> 受控宿主 API</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>API</th><th>同步 / 异步</th><th>说明</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>am.plugin.id</code> / <code>.version</code></td><td>只读属性</td><td>当前插件 ID 与版本号</td></tr>
+              <tr><td><code>am.fetch(url, opts?)</code></td><td><code>Promise</code></td><td>走 Rust <code>reqwest</code> 连接池，强制校验 <code>allow_hosts</code>（含重定向）。<code>opts</code> 支持 <code>method</code>、<code>headers</code>、<code>params</code>、<code>body</code>、<code>json</code>、<code>timeoutMs</code>。返回 <code>{ ok, status, statusCode, headers, text, body, json }</code>（注意 <strong><code>text</code> 与 <code>json</code> 是属性而非方法</strong>）</td></tr>
+              <tr><td><code>am.crypto.*</code></td><td>同步</td><td><code>md5(s)</code>、<code>sha256(s)</code>、<code>hmacSha256(key, msg)</code>、<code>aesEncrypt(plain, key, iv, mode)</code>、<code>aesDecrypt(b64, key, iv, mode)</code>（默认 <code>aes-128-cbc</code>）、<code>base64Encode(s)</code>、<code>base64Decode(b64)</code></td></tr>
+              <tr><td><code>am.storage.*</code></td><td>同步</td><td><code>get(key)</code>（缺失返回 <code>null</code>）、<code>set(key, val)</code>、<code>remove(key)</code>、<code>keys()</code>；自动绑定当前插件命名空间</td></tr>
+              <tr><td><code>am.secrets.*</code></td><td>同步</td><td><code>get(key)</code>、<code>set(key, val)</code>、<code>has(key)</code>、<code>delete(key)</code>；直连按插件独立熵加密的 Windows DPAPI</td></tr>
+              <tr><td><code>am.config.*</code></td><td>同步</td><td>只读：<code>get(key)</code>（未修改时返回 <code>null</code>，请自行回退默认值）、<code>all()</code></td></tr>
+              <tr><td><code>am.log(level, msg)</code></td><td>同步</td><td>写入 <code>amlight.log</code>，标签 <code>[plugin:&lt;id&gt;]</code>（<code>level</code>：<code>info</code> / <code>warn</code> / <code>error</code>；单条截断 2048 B）；亦提供 <code>console.log/info/warn/error/debug</code></td></tr>
+              <tr><td><code>am.register(def)</code></td><td>同步</td><td>注册插件导出的能力对象</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>五项正交能力接口</h3>
+        <div class="code-box">
+          <div class="code-head"><span>am.register 完整能力签名</span><button class="copy-btn" type="button">复制</button></div>
+<pre><code>am.register({
+  // 1. 独立音乐源（动态分配 BackendId >= 9）
+  musicSource: {
+    async home() { return { sections: [], songs: [] }; },
+    async search(query, page, pageSize) {
+      return { page: 1, page_size: 20, is_end: true, tracks: [] };
+    },
+    async detail(kind, id) { return { id, kind, title: "", tracks: [] }; },
+    async resolveStream(track, quality) {
+      // track 包含完整 TrackRecord（id / title / artist / album / duration_ms / opaque_json）
+      return { url: "https://...", quality_label: "FLAC" };
+    },
+    // 可选：鉴权挑战与提交（二维码 / Cookie / Token）
+    async authChallenge() { return null; },
+    async authSubmit(payload) { return { ok: true }; }
+  },
+
+  // 2. 全局逐字歌词源（返回 null 表示交给后续源）
+  lyricsSource: {
+    async fetchLyrics(query) {
+      return {
+        format: "structured", // 亦支持 "ttml" / "yrc" / "qrc" / "lrc" 搭配 raw 字段
+        lines: [{
+          start_ms: 1000, end_ms: 3000,
+          text: "こんにちは世界",
+          translation: "你好世界",
+          romaji: "konnichiwa sekai",
+          vocal_part: "v1", // "v2" 表示副声部对唱
+          is_bg: false,     // true 表示背景人声
+          words: [
+            { text: "こんにちは", start_ms: 1000, end_ms: 2000, emphasized: true },
+            { text: "世界", start_ms: 2000, end_ms: 3000, emphasized: false }
+          ]
+        }]
+      };
+    }
+  },
+
+  // 3. 全局歌词后处理器（链式执行，可补全翻译/罗马音/繁简转换）
+  lyricsTransform: {
+    transformLyrics(doc) {
+      // doc.lines 每项含 text / romaji / translation
+      return doc;
+    }
+  },
+
+  // 4. 多平台评论源（自动出现在歌词页右下角评论弹窗下拉框）
+  commentSource: {
+    async fetchComments(query) {
+      // query: { title, artist, album, track_id, sort: "hot"|"latest", page, page_size }
+      return {
+        page: query.page, page_size: query.page_size, total: 1,
+        items: [{
+          id: "c1", user_name: "听众", avatar_url: "",
+          content: "很好听", time_text: "2026/01/01",
+          ip_location: "来自上海", liked_count: 12
+        }]
+      };
+    }
+  },
+
+  // 5. 生命周期与界面扩展钩子
+  extensionHooks: {
+    onEvent(ev) {
+      // ev.type: "track_changed" | "playback_state_changed" | "track_completed" | "queue_changed"
+    },
+    getMenuItems(target) {
+      // target: "track" | "playlist" | "album" | "now_playing" | "status_pill"
+      return [{ id: "do_thing", label: "执行动作" }];
+    },
+    onMenuAction(itemId, target, ctx) {
+      return { message: "将在界面顶部横幅展示的提示文本" };
+    },
+    onSettingsAction(key) {
+      return "动作按钮返回提示";
+    }
+  }
+});</code></pre>
+        </div>
+        <p><strong>兼容提示</strong>：现有洛雪音乐（LX Music）与 MusicFree 单文件 <code>.js</code> 音源脚本依然保持兼容，可直接导入使用。</p>
+      </section>
+
+      <!-- 5. Subprocess -->
+      <section id="subprocess">
+        <h2>5. 多语言子进程适配器</h2>
+        <p>需要 Python / Rust / Go / C++ 生态或本地原生依赖时，可将 <code>kind</code> 设为 <code>subprocess</code> 并指定 <code>command</code> 与 <code>args</code>。子进程插件<strong>首次启用需用户点击「信任此插件」</strong>，采用按需拉起与闲置自动休眠（默认 <code>120 s</code>）。</p>
+        <ul>
+          <li><strong>帧格式</strong>：stdin / stdout 均为 <code>[4 字节小端 u32 长度][UTF-8 JSON-RPC 2.0 载荷]</code>，单帧上限 <code>8 MiB</code>。</li>
+          <li><strong>并发多路复用</strong>：宿主读写分离，按 <code>id</code> 路由并发响应，默认单次调用超时 <code>10 s</code>，支持子进程主动推送无 <code>id</code> 的 JSON-RPC 通知。</li>
+          <li><strong>进程沙箱</strong>：通过 <code>CREATE_SUSPENDED | CREATE_NO_WINDOW</code> 无竞态绑定 Windows <code>Job Object</code>（<code>KILL_ON_JOB_CLOSE</code> + 默认 <code>256 MiB</code> 内存上限）。</li>
+          <li><strong>标准方法名</strong>：<code>music.home</code>、<code>music.search</code>、<code>music.detail</code>、<code>music.history</code>、<code>music.resolve_stream</code>、<code>lyrics.fetch</code>、<code>lyrics.transform</code>、<code>comments.fetch</code>、<code>hooks.event</code>（通知）、<code>hooks.menu_items</code>、<code>hooks.invoke_menu_action</code>。</li>
+        </ul>
+        <div class="code-box">
+          <div class="code-head"><span>Python 最小 JSON-RPC 2.0 骨架</span><button class="copy-btn" type="button">复制</button></div>
+<pre><code>import json, struct, sys
+
+def read_frame():
+    hdr = sys.stdin.buffer.read(4)
+    if len(hdr) &lt; 4:
+        return None
+    (n,) = struct.unpack("&lt;I", hdr)
+    return json.loads(sys.stdin.buffer.read(n).decode("utf-8"))
+
+def write_frame(obj):
+    data = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+    sys.stdout.buffer.write(struct.pack("&lt;I", len(data)) + data)
+    sys.stdout.buffer.flush()
+
+while True:
+    msg = read_frame()
+    if msg is None:
+        break
+    req_id = msg.get("id")
+    method = msg.get("method", "")
+    params = msg.get("params") or {}
+    if req_id is None:
+        continue  # 通知（例如 hooks.event）
+    if method == "hooks.menu_items":
+        write_frame({"jsonrpc": "2.0", "id": req_id, "result": [{"id": "py_hi", "label": "Python 动作"}]})
+    elif method == "hooks.invoke_menu_action":
+        write_frame({"jsonrpc": "2.0", "id": req_id, "result": {"message": f"收到 {params.get('action_id')}"}})
+    else:
+        write_frame({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": "Method not found"}})</code></pre>
+        </div>
+      </section>
+
+      <!-- 6. JSON UI Slot Layout -->
+      <section id="layout">
+        <h2>6. JSON 界面槽位布局（<code>layout.json</code>）</h2>
+        <p>在 <code>%APPDATA%\AMLight\layout.json</code> 中使用统一的槽位描述 JSON，即可对 <strong>侧栏</strong>、<strong>顶栏浮动导航</strong>、<strong>底部播放栏</strong> 与 <strong>迷你胶囊</strong> 进行重排、显隐控制以及插件按钮注入。文件保存后通过 <code>ReadDirectoryChangesW</code> 自动热重载；进入安全模式时自动回退到内置默认布局，不会改写或删除磁盘上的 <code>layout.json</code>。</p>
+        <ul>
+          <li>可在 <code>设置 → 插件与扩展 → 界面槽位布局</code> 一键打开/生成默认模板、重载布局、恢复默认或查看 JSON 解析错误。</li>
+          <li><strong>排序与显隐分离</strong>：列表字段控制顺序与内联插件按钮位置；未列出的内置槽位会按默认顺序自动追加（确保未来新功能不会意外消失）。要隐藏任意内置项或插件按钮，请将其 ID 放入对应区域的 <code>hidden</code> 数组。</li>
+          <li><strong>安全与体积限制</strong>：<code>schema_version</code> 必须为 <code>1</code>；文件上限 <code>256 KiB</code>；拒绝符号链接/目录联接。重复 ID 自动去重（先出现者生效），未知内置 ID 会跳过并记录警告。</li>
+        </ul>
+
+        <h3>四大区域与内置槽位 ID</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>区域</th><th>排序字段（支持内联插件按钮）</th><th>默认内置 ID 顺序</th><th>额外可隐藏项（<code>hidden</code>）</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>sidebar</code></td>
+                <td><code>sections</code>（纯字符串）<br /><code>primary</code><br /><code>library</code></td>
+                <td><code>sections</code>：<code>primary</code>, <code>library</code>, <code>playlists</code>, <code>bili_seasons</code><br /><code>primary</code>：<code>home</code>, <code>browse</code>, <code>radio</code>, <code>viz</code><br /><code>library</code>（常规）：<code>lib_recent</code>, <code>lib_artists</code>, <code>lib_albums</code>, <code>lib_songs</code>, <code>lib_foryou</code>, <code>lib_local</code>, <code>lib_dl</code><br /><code>library</code>（B 站）：<code>bili_lib_history</code>, <code>bili_lib_following</code>, <code>bili_lib_dynamic</code>, <code>bili_lib_sleep</code></td>
+                <td><code>edit</code>（顶部编辑）、<code>collapse</code>（收起按钮）、<code>search</code>（搜索框）、<code>pl_all</code>（所有播放列表）、<code>footer</code>（底部账号/设置栏）以及任意 <code>section</code> ID</td>
+              </tr>
+              <tr>
+                <td><code>top_floating_nav</code></td>
+                <td><code>left</code><br /><code>right</code><br /><code>window_controls</code>（纯字符串）</td>
+                <td><code>left</code>：<code>sidebar_toggle</code>, <code>back</code><br /><code>right</code>：<code>heartbeat</code>, <code>listen_together</code>, <code>fullscreen</code>, <code>minimal_mode</code>, <code>settings</code><br /><code>window_controls</code>：<code>minimize</code>, <code>maximize</code>, <code>close</code></td>
+                <td>全屏模式下始终保留「退出全屏」、<code>minimize</code> 与 <code>close</code>，避免无法退出全屏</td>
+              </tr>
+              <tr>
+                <td><code>player_bar</code></td>
+                <td><code>left</code><br /><code>right</code></td>
+                <td><code>left</code>：<code>shuffle</code>, <code>prev</code>, <code>play_pause</code>, <code>next</code>, <code>repeat</code><br /><code>right</code>：<code>more</code>, <code>desktop_lyrics</code>, <code>lyrics</code>, <code>queue</code></td>
+                <td><code>cover</code>（专辑封面缩略图）、<code>progress</code>（底部进度条）</td>
+              </tr>
+              <tr>
+                <td><code>mini_capsule</code></td>
+                <td><code>order</code></td>
+                <td><code>cover</code>, <code>meta</code>, <code>play_pause</code>（最多额外注入 2 个紧凑插件按钮）</td>
+                <td><code>cover</code>、<code>meta</code>、<code>play_pause</code></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>插件按钮对象格式</h3>
+        <div class="code-box">
+          <div class="code-head"><span>内联插件按钮对象（SlotEntry）</span><button class="copy-btn" type="button">复制</button></div>
+<pre><code>{
+  "type": "plugin",
+  "id": "aurora_quick_note",            // 可选，默认 "plugin:&lt;plugin_id&gt;:&lt;action_id&gt;"，可用于 hidden
+  "plugin_id": "com.amlight.aurora-kit",// 必须已安装、已启用且已信任才会渲染
+  "action_id": "save_note",             // 触发插件 extensionHooks.onMenuAction(action_id, target, ctx)
+  "label": "记笔记",                     // 侧栏行文字或按钮提示（最多 32 字符）
+  "icon": "star",                       // 可选，大小写不敏感，默认 "sparkles"
+  "show_label": false,                  // 可选，顶栏/底栏为 true 时以胶囊展示文字
+  "target": "now_playing"               // 可选：track | playlist | album | now_playing | status_pill
+}</code></pre>
+        </div>
+        <p><strong>内置可用 <code>icon</code> 名称</strong>（忽略大小写与 <code>-</code> / <code>_</code>）：<code>home</code>、<code>house</code>、<code>grid</code>、<code>radio</code>、<code>visualizer</code>、<code>clock</code>、<code>mic</code>、<code>albums</code>、<code>music_note</code>、<code>person</code>、<code>download</code>、<code>playlist</code>、<code>star</code>、<code>search</code>、<code>sidebar</code>、<code>play</code>、<code>pause</code>、<code>prev</code>、<code>next</code>、<code>shuffle</code>、<code>repeat</code>、<code>translate</code>、<code>lyrics</code>、<code>queue</code>、<code>more</code>、<code>plus</code>、<code>check</code>、<code>gear</code>、<code>speaker</code>、<code>folder</code>、<code>trash</code>、<code>refresh</code>、<code>sparkles</code>、<code>fullscreen</code>、<code>minimal</code>、<code>expand</code>、<code>cloud</code>、<code>upload</code>、<code>people</code>、<code>heartbeat</code>、<code>comment</code>、<code>thumb_up</code>、<code>sun</code>、<code>moon</code>、<code>layers</code>、<code>box</code>、<code>align_left</code>、<code>align_center</code>、<code>align_right</code>。</p>
+
+        <div class="code-box">
+          <div class="code-head"><span>完整 layout.json 示例</span><button class="copy-btn" type="button">复制</button></div>
+<pre><code>{
+  "schema_version": 1,
+  "sidebar": {
+    "sections": ["primary", "library", "playlists", "bili_seasons"],
+    "primary": [
+      "home", "viz", "browse", "radio",
+      { "type": "plugin", "plugin_id": "com.amlight.aurora-kit", "action_id": "show_stats", "label": "听歌统计", "icon": "sparkles" }
+    ],
+    "hidden": ["radio"]
+  },
+  "top_floating_nav": {
+    "left": ["sidebar_toggle", "back"],
+    "right": [
+      { "type": "plugin", "plugin_id": "com.amlight.aurora-kit", "action_id": "save_note", "label": "记笔记", "icon": "star" },
+      "heartbeat", "listen_together", "fullscreen", "minimal_mode", "settings"
+    ],
+    "window_controls": ["minimize", "maximize", "close"],
+    "hidden": []
+  },
+  "player_bar": {
+    "left": ["prev", "play_pause", "next", "shuffle", "repeat"],
+    "right": ["more", "desktop_lyrics", "lyrics", "queue"],
+    "hidden": []
+  },
+  "mini_capsule": {
+    "order": ["cover", "meta", "play_pause"],
+    "hidden": []
+  }
+}</code></pre>
+        </div>
+      </section>
+
+      <!-- 7. Themes & Lyrics Presets -->
+      <section id="themes">
+        <h2>7. 主题包与歌词预设</h2>
+        <p>主题包与歌词预设均支持作为独立插件目录（<code>kind: "theme"</code> / <code>"lyrics_preset"</code>）放进 <code>plugins/</code>，也支持直接在 <code>设置 → 外观</code> 或 <code>设置 → 歌词</code> 导入单个 <code>.amtheme.json</code> / <code>.amlyrics.json</code> 文件。</p>
+
+        <h3><code>.amtheme.json</code> v2（双外观 + 三态材质）</h3>
+        <ul>
+          <li><code>schema_version</code> 固定为 <code>2</code>；同时定义 <code>dark</code> 与 <code>light</code> 两套语义配色，跟随系统深浅色自动切换。</li>
+          <li>必填色槽：<code>accent</code>、<code>canvas</code>、<code>surface</code>、<code>text</code>；可选色槽：<code>text_secondary</code>、<code>border</code>、<code>signal_green</code>、<code>signal_amber</code>、<code>signal_red</code>、<code>modal_surface</code>、<code>modal_card</code>（格式 <code>#RRGGBB</code> 或 <code>#RRGGBBAA</code>）。</li>
+          <li>WCAG 对比度仅以提示胶囊告知，<strong>绝不静默篡改作者配色</strong>。</li>
+        </ul>
+        <div class="code-box">
+          <div class="code-head"><span>sakura-ink.amtheme.json（节选）</span><button class="copy-btn" type="button">复制</button></div>
+<pre><code>{
+  "schema_version": 2,
+  "id": "com.example.sakura-ink",
+  "name": "樱墨 Sakura Ink",
+  "version": "2.0.0",
+  "author": "AM-Light",
+  "dark": { "accent": "#FF7AA8", "canvas": "#141022", "surface": "#211A36", "text": "#FBF4F8", "modal_surface": "#1D1631EE", "modal_card": "#2A2044D8" },
+  "light": { "accent": "#F28FB0", "canvas": "#F9EFF3", "surface": "#FFF9FB", "text": "#351624", "modal_surface": "#FFF7FAF4", "modal_card": "#FFFFFF" },
+  "materials": {
+    "preferred_surface": "liquid_glass",
+    "liquid_glass": { "refraction": 1.15, "dispersion": 0.95, "tint_hex": "#FF7AA8", "tint_alpha": 0.18 },
+    "frosted_glass": { "opacity": 0.74, "border_mode": "auto" },
+    "solid": { "card_rgb": "#251D3D" }
+  },
+  "background": { "use_gradient": true, "gradient_start": "#1B1230", "gradient_end": "#361534", "gradient_angle_deg": 135.0 }
+}</code></pre>
+        </div>
+
+        <h3><code>.amlyrics.json</code> v1（主页 + 桌面歌词预设）</h3>
+        <div class="callout warn">
+          <div class="callout-title">枚举大小写注意</div>
+          <p><code>cover_clarity</code>（<code>auto</code> / <code>compressed</code> / <code>uncompressed</code>）、<code>latin_letter_spacing</code>（<code>standard</code> / <code>compact</code> / <code>tighter</code>）、<code>align</code>（<code>left</code> / <code>center</code> / <code>right</code>）使用小写 <code>snake_case</code>；而 <code>non_emphasis_effect</code>（<code>None</code> / <code>GlowOnly</code> / <code>ScaleOnly</code> / <code>Both</code>）与 <code>lift_distance</code>（<code>Small</code> / <code>Medium</code> / <code>Large</code>）使用 <code>PascalCase</code>。</p>
+        </div>
+        <p>强调效果支持独立配置 <code>tagged_emphasis</code>（歌词标注强调）与 <code>auto_emphasis_effect</code>（自动检测强调），两者结构均为 <code>{ "glow": bool, "scale": bool, "float_lift": bool }</code>。自定义字体通过 DirectWrite <code>probe_custom_font_family</code> 安全解析，缺失时优雅回退。</p>
+      </section>
+
+      <!-- 8. .amviz HLSL -->
+      <section id="amviz">
+        <h2>8. HLSL 可视化着色器（<code>.amviz</code>）</h2>
+        <p>着色器插件在 <code>8 MiB</code> 栈的后台线程通过 <code>d3dcompiler_47.dll</code> 异步编译（优先 <code>ps_5_0</code>，老显卡自动降级 <code>ps_4_0</code>），并缓存 DXBC，不阻塞 UI 启动。导入后出现在可视化页 <strong>AudioLink</strong> 模式的「着色器」行中。</p>
+
+        <h3><code>plugin.json</code> 中的 <code>visualizer</code> 配置</h3>
+        <div class="code-box">
+          <div class="code-head"><span>visualizer 字段示例（最多 16 个滑块）</span><button class="copy-btn" type="button">复制</button></div>
+<pre><code>"kind": "visualizer",
+"capabilities": ["visualizer"],
+"entry": "prism.hlsl",
+"visualizer": {
+  "entry_point": "PSMain",
+  "uses_feedback": true,
+  "uses_cover": true,
+  "user_params": [
+    { "id": "hue_shift", "label": "色相偏移", "min": 0.0, "max": 1.0, "default": 0.0, "step": 0.01 },
+    { "id": "intensity", "label": "光环强度", "min": 0.2, "max": 2.0, "default": 1.15, "step": 0.05 }
+  ]
+}</code></pre>
+        </div>
+
+        <h3>HLSL 寄存器绑定</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>寄存器</th><th>类型 / 名称</th><th>说明</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>b0</code></td><td><code>CustomVizFrameCB</code></td><td>5 个 <code>float4</code>：<code>uViewport(w, h, aspect, 1/h)</code>、<code>uTime(time_sec, dt, frame_idx, low_power)</code>、<code>uAudio(bass, low_mid, high_mid, treble)</code>、<code>uRhythm(bpm, beat_phase, kiai, rms)</code>、<code>uTheme(r, g, b, is_light)</code></td></tr>
+              <tr><td><code>b1</code></td><td><code>float4 uParams[4]</code></td><td>按 <code>user_params</code> 声明顺序打包的最多 16 个浮点参数（第 <code>k</code> 项为 <code>uParams[k/4][k%4]</code>）</td></tr>
+              <tr><td><code>t0</code></td><td><code>_AudioTexture</code></td><td><code>128 × 16 RGBA32F</code> AudioLink 纹理：<code>y=0..3</code> 为 4 频段延迟历史（<code>.r</code>），<code>y=4</code> 为 128 桶 DFT 频谱（<code>.g</code>）</td></tr>
+              <tr><td><code>t1</code></td><td><code>_CoverTex</code></td><td>当前专辑封面纹理（无封面时安全绑定为 <code>1×1</code> 黑图）</td></tr>
+              <tr><td><code>t2</code></td><td><code>_FeedbackTex</code></td><td>乒乓反馈纹理（<code>RGBA16F</code>，最高限幅 <code>1280×720</code>，<code>uses_feedback: true</code> 时启用）</td></tr>
+              <tr><td><code>s0</code></td><td><code>_LinearClamp</code></td><td>线性过滤 + Clamp 采样器</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <ul>
+          <li><strong>像素着色器签名</strong>：<code>struct PSIn { float4 pos : SV_Position; float2 uv : TEXCOORD0; };</code> → <code>float4 PSMain(PSIn i) : SV_Target</code>。</li>
+          <li><strong>SM4.0 兼容性</strong>：循环请使用编译期常量次数并加 <code>[unroll]</code>，避免对可能为负数的底数直接调用 <code>pow(x, y)</code>（请用 <code>abs(x)</code>）。</li>
+          <li><strong>热重载与 TDR 熔断</strong>：保存 <code>.hlsl</code> 即触发后台重编译，语法错误直接叠加在可视化画布角落；首次渲染新修订前落盘 <code>viz_guard.lock</code>，连续稳定绘制 <strong>3 帧</strong>后清除；若中断则写入隔离列表，可在画布角落或插件中心重置。</li>
+        </ul>
+      </section>
+
+      <!-- 9. Lyrics Canvas -->
+      <section id="lyrics-canvas">
+        <h2>9. 自定义歌词：方案一 原生画布（<code>lyrics_canvas</code>）</h2>
+        <p>方案一在 QuickJS 中输出轻量 2D 绘制指令，由宿主在主交换链上<strong>先于</strong>顶/底栏执行 Direct2D 渲染。因此底栏<strong>液态玻璃会实时折射</strong>你的每一行歌词与光晕，且保持 <code>0 MB</code> 额外浏览器进程内存。</p>
+        <ul>
+          <li><strong>单帧预算</strong>：<code>2 ms</code>（超时自动中断并复用上一有效双缓冲帧）；单帧上限 <code>2048</code> 条绘制指令、<code>256</code> 个命中区（<code>hit_regions</code>）。</li>
+          <li><strong>文本宽度预计算</strong>：宿主使用 512 项 DirectWrite LRU 缓存为每行预计算 <code>active_w</code>、<code>active_h</code>、<code>body_w</code>、<code>body_h</code>，直接随帧状态传入，无需每帧回调测量。</li>
+          <li><strong>导出函数</strong>：<code>module.exports = { renderCanvas(s), onPointer(evt) }</code>（<code>onPointer</code> 可选，仅在无声明式命中区匹配时调用）。</li>
+          <li><strong>输入状态 <code>s</code> 主要字段</strong>：<code>w</code>、<code>h</code>、<code>t</code>、<code>dt</code>、<code>pos_sec</code>、<code>duration_sec</code>、<code>is_playing</code>、<code>reduce_motion</code>、<code>bass</code>、<code>mid</code>、<code>high</code>、<code>bpm</code>、<code>beat_phase</code>、<code>title</code>、<code>artist</code>、<code>album</code>、<code>has_cover</code>、<code>accent</code>（<code>[r,g,b]</code> 0..1）、<code>palette</code>（最多 3 个 <code>[r,g,b]</code>）、<code>show_translation</code>、<code>lyrics_loading</code>、<code>active_line_idx</code>、<code>lines</code>（每项含 <code>idx</code> / <code>start</code> / <code>end</code> / <code>text</code> / <code>romaji</code> / <code>translation</code> / <code>bg_text</code> / <code>is_duet_secondary</code> / <code>progress</code> / <code>active_w</code> / <code>active_h</code> / <code>body_w</code> / <code>body_h</code>）、<code>pointer</code>（<code>{x, y}</code>）、<code>scroll_offset_y</code>。首次预热会传入 <code>{ warmup: true }</code>。</li>
+        </ul>
+
+        <h3>全部 12 种绘制指令（<code>op</code>，颜色均为 <code>[r, g, b, a]</code> 0..1）</h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th><code>op</code></th><th>主要字段</th></tr></thead>
+            <tbody>
+              <tr><td><code>clear</code></td><td><code>color</code></td></tr>
+              <tr><td><code>gradientRect</code></td><td><code>x, y, w, h, radius?, top_color, bottom_color</code></td></tr>
+              <tr><td><code>drawSquircle</code></td><td><code>x, y, w, h, radius?, fill?, stroke?, stroke_width?, rotation_deg?, scale?, alpha?</code></td></tr>
+              <tr><td><code>drawCircle</code></td><td><code>cx, cy, r, fill?, stroke?, stroke_width?, alpha?</code></td></tr>
+              <tr><td><code>drawLine</code></td><td><code>x1, y1, x2, y2, color, width?</code></td></tr>
+              <tr><td><code>drawCover</code></td><td><code>x, y, w, h, radius?, rotation_deg?, scale?, alpha?, circle?</code></td></tr>
+              <tr><td><code>drawText</code></td><td><code>text, x, y, w, h, size?, weight?, color, align?, rotation_deg?, scale?, alpha?, glow_color?, glow_radius?</code></td></tr>
+              <tr><td><code>drawSyllableRun</code></td><td><code>text, x, y, w, h, size?, weight?, base_color, active_color, progress (0..1), rotation_deg?, scale?, alpha?, glow_color?, glow_radius?</code></td></tr>
+              <tr><td><code>blurLayerBegin</code></td><td><code>x, y, w, h, radius?, alpha?</code>（须与 <code>blurLayerEnd</code> 配对）</td></tr>
+              <tr><td><code>blurLayerEnd</code></td><td>无</td></tr>
+              <tr><td><code>pushClip</code> / <code>popClip</code></td><td><code>pushClip</code> 接收 <code>x, y, w, h</code></td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p><code>hit_regions</code> 每项为 <code>{ x, y, w, h, action }</code>，其中 <code>action.kind</code> 支持 <code>seek</code>（带 <code>sec</code>）、<code>toggle_play</code>、<code>next</code>、<code>prev</code>、<code>custom</code>（带 <code>id</code>）。请将可点击区域下边界限制在 <code>h - 86</code> 以上，避免遮挡底部控制栏。</p>
+      </section>
+
+      <!-- 10. Lyrics WebView2 -->
+      <section id="lyrics-webview">
+        <h2>10. 自定义歌词：方案二 WebView2（<code>lyrics_web_view</code>）</h2>
+        <p>方案二通过动态加载系统自带的 <strong>Edge WebView2</strong> 运行时挂载本地 HTML/CSS/Canvas 舞台（安装包不捆绑浏览器内核）。严格保持<strong>零闲置生命周期</strong>：切回内置/画布歌词、关闭歌词页或进入极简模式时，立即销毁控制器、停止本地桥接服务并清理临时用户数据目录。</p>
+        <div class="callout warn">
+          <div class="callout-title">三条必读约束</div>
+          <p>1. <strong>不要</strong>在 <code>index.html</code> 中手写（甚至在注释里出现）<code>am-lyrics-bridge.js</code>，宿主会在 <code>&lt;/head&gt;</code> 前自动注入带一次性令牌的桥接脚本。<br />
+          2. <strong>严禁外链与不安全 DOM</strong>：受严格 CSP 约束（<code>default-src 'self' data: blob:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws://127.0.0.1:&lt;port&gt;; img-src 'self' data: blob:;</code>），请只使用内联资源或通过 <code>AMLyrics.assetUrl("rel/path")</code> 引用同目录资源，并用 <code>textContent</code> 替代 <code>innerHTML</code>。<br />
+          3. <code>kind</code> 与 <code>capabilities</code> 规范写法为 <code>"lyrics_web_view"</code>（同时兼容别名 <code>"lyrics_webview"</code>）。</p>
+        </div>
+
+        <h3><code>window.AMLyrics</code> 桥接 API</h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>方法</th><th>回调载荷 / 返回值</th></tr></thead>
+            <tbody>
+              <tr><td><code>onTrack(fn)</code></td><td><code>{ title, artist, album, durationMs, coverUrl }</code>（<code>coverUrl</code> 为带令牌的 <code>/cover?token=...&amp;v=N</code>）</td></tr>
+              <tr><td><code>onLyrics(fn)</code></td><td><code>{ lines: [{ startMs, endMs, text, romaji?, translation?, bgText?, vocalPart, isRtl, words: [{ text, startMs, endMs, emphasized }] }] }</code>（<code>vocalPart === "secondary"</code> 表示副声部）</td></tr>
+              <tr><td><code>onClock(fn)</code></td><td><code>{ anchorPosMs, anchorUnixMs, playing, paused, acousticLatencyMs, durationMs, playbackRate }</code></td></tr>
+              <tr><td><code>nowMs()</code></td><td>基于时钟锚点外推的当前毫秒位置（暂停时冻结，不回跳）</td></tr>
+              <tr><td><code>onTheme(fn)</code></td><td><code>{ isLight, accent, canvas, surface, text }</code></td></tr>
+              <tr><td><code>onAudioFrame(fn)</code></td><td>~60 Hz <code>{ version, flags, seq, positionMs, durationMs, bpm, beat, kiai, rms, peakL, peakR, spectrum: Float32Array(32), waveform: Float32Array(14) }</code></td></tr>
+              <tr><td>控制命令</td><td><code>play()</code>、<code>pause()</code>、<code>togglePlay()</code>、<code>next()</code>、<code>prev()</code>、<code>seek(ms)</code></td></tr>
+              <tr><td><code>assetUrl(relPath)</code></td><td>将插件目录内相对路径转为带鉴权令牌的本地 URL</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>所有 <code>on*</code> 订阅均返回取消订阅函数；若宿主已持有最新状态，订阅时会立即同步回调一次。</p>
+      </section>
+
+      <!-- 11. Companion & DSP -->
+      <section id="companion-dsp">
+        <h2>11. 外部伴侣网关与音频 DSP</h2>
+        <h3>外部伴侣 HTTP / WebSocket 网关（默认关闭）</h3>
+        <p>在 <code>设置 → 插件与扩展 → 外部挂件与直播接口</code> 开启后，仅绑定 <code>127.0.0.1:17890</code>（可配置端口）。所有请求强制校验 <code>Host</code> / <code>Origin</code> 与令牌（<code>Authorization: Bearer &lt;token&gt;</code> 或 <code>?token=&lt;token&gt;</code>），并仅在存在活跃 WebSocket 连接时通过 RAII 租约唤醒 <code>audio_viz</code>。</p>
+        <ul>
+          <li><code>GET /api/v1/status</code>：返回当前播放状态与曲目快照 JSON。</li>
+          <li><code>GET /api/v1/clock</code>：返回当前时钟锚点 JSON。</li>
+          <li><code>GET /ws</code>：WebSocket 升级，以 ~60 Hz 推送固定 <strong>256 字节小端二进制帧</strong>（<code>opcode 0x2</code>）：</li>
+        </ul>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>字节偏移</th><th>类型</th><th>字段说明</th></tr></thead>
+            <tbody>
+              <tr><td><code>0..4</code></td><td><code>[u8; 4]</code></td><td>魔数 <code>"AMLK"</code>（<code>0x41 0x4D 0x4C 0x4B</code>）</td></tr>
+              <tr><td><code>4..6</code></td><td><code>u16</code></td><td>版本号（当前 <code>1</code>）</td></tr>
+              <tr><td><code>6..8</code></td><td><code>u16</code></td><td>标志位：<code>bit 0</code> 播放中、<code>bit 1</code> 已暂停、<code>bit 2</code> 有活跃曲目</td></tr>
+              <tr><td><code>8..16</code></td><td><code>u64</code></td><td>单调帧序号 <code>seq</code></td></tr>
+              <tr><td><code>16..24</code> / <code>24..32</code></td><td><code>f64</code> × 2</td><td><code>position_ms</code> / <code>duration_ms</code></td></tr>
+              <tr><td><code>32..56</code></td><td><code>f32</code> × 6</td><td><code>bpm</code>、<code>beat_phase</code>、<code>kiai</code>、<code>rms_db</code>（WebView 桥接为线性 <code>rms</code>）、<code>peak_l</code>、<code>peak_r</code></td></tr>
+              <tr><td><code>56..72</code></td><td><code>[u8; 16]</code></td><td>保留零字节</td></tr>
+              <tr><td><code>72..200</code></td><td><code>[f32; 32]</code></td><td>32 段归一化频谱</td></tr>
+              <tr><td><code>200..256</code></td><td><code>[f32; 14]</code></td><td>14 点波形采样</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3><code>ClockShm</code> 共享内存（本机只读）</h3>
+        <p>映射名 <code>Local\AMLight.Clock.v1.&lt;pid&gt;</code>（总大小 4096 B，外部读取者赋予只读 SDDL DACL），头部为 <code>96</code> 字节 <code>#[repr(C)]</code> 布局，采用偶数/奇数原子序号锁（<code>seq</code> 位于偏移 <code>16</code>）：</p>
+        <p><code>magic[8]="AMLKCLK1"</code>(0) · <code>version:u32=1</code>(8) · <code>flags:u32</code>(12) · <code>seq:u64</code>(16) · <code>qpc_freq:i64</code>(24) · <code>anchor_qpc:i64</code>(32) · <code>anchor_pos_us:i64</code>(40) · <code>duration_us:i64</code>(48) · <code>acoustic_latency_us:i64</code>(56) · <code>paused_frozen_latency_us:i64</code>(64) · <code>playback_rate_f64:f64</code>(72) · <code>track_generation:u64</code>(80) · <code>pid:u32</code>(88) · <code>_pad:u32</code>(92)。</p>
+
+        <h3>实时音频 DSP（AutoEQ / CLAP 1.x）</h3>
+        <p>进程内 <code>48 kHz</code> 无锁 <code>RealtimeDspNode</code> 链已接入 <code>native_player</code> 与 <code>binaural_dsp</code> PCM 总线（最多 8 声道、8192 帧/块、256 容量 SPSC 参数队列），并自动将节点延迟汇总至 <code>ClockShm</code> 与歌词时钟。后端已支持标准 EqualizerAPO / AutoEQ（<code>Preamp</code> + <code>PK/PEQ/LSC/HSC/LS/HS/LP/HP</code>，最多 32 段）以及受信任开关与安全模式保护的 <code>.clap</code> 动态库加载器（独立 UI 导入入口仍在规划中）。</p>
+      </section>
+
+      <!-- 12. Debugging -->
+      <section id="debugging">
+        <h2>12. 调试、安全模式与排查</h2>
+        <ul>
+          <li><strong>启动安全模式</strong>：在 <strong>10 秒内连续 2 次异常退出</strong>，或手动传入 <code>AM-Light.exe --safe-mode</code> 启动时，会临时旁路全部第三方插件、自定义着色器、自定义歌词页、<code>layout.json</code> 与原生 DSP，但<strong>绝不覆盖或删除</strong>用户配置与开关。</li>
+          <li><strong>日志定位</strong>：查看 <code>%APPDATA%\AMLight\logs\amlight.log</code>，按标签过滤：
+            <code>[plugin:&lt;id&gt;]</code>（脚本日志）、<code>[webview]</code>（WebView2 挂载/就绪/超时/回退）、<code>[viz_plugin]</code>（着色器编译与 TDR 隔离）、<code>[ui_layout]</code>（<code>layout.json</code> 解析与热重载）。</li>
+          <li><strong>常见排查</strong>：
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>现象</th><th>常见原因与处理</th></tr></thead>
+                <tbody>
+                  <tr><td>插件显示「清单无效」</td><td>文件夹名与 <code>manifest.id</code> 不一致、JSON 语法错误、<code>entry</code> 文件缺失或包含 <code>..</code> / 符号链接</td></tr>
+                  <tr><td><code>am.fetch</code> 报错被拒</td><td>目标域名（或重定向后的域名）未列入 <code>manifest.allow_hosts</code></td></tr>
+                  <tr><td><code>am.config.get</code> 返回 <code>null</code></td><td>用户尚未在设置面板修改该字段时返回 <code>null</code>，请在脚本中自行回退默认值</td></tr>
+                  <tr><td><code>res.json is not a function</code></td><td><code>am.fetch</code> 返回的对象中 <code>res.json</code> 与 <code>res.text</code> 是已解析属性，不是函数</td></tr>
+                  <tr><td>WebView2 收不到歌词/封面</td><td>检查 HTML 中是否误写了 <code>am-lyrics-bridge.js</code>（阻止了自动注入），或查看日志中 <code>[webview]</code> 是否有 15 秒超时/运行库缺失</td></tr>
+                  <tr><td><code>layout.json</code> 按钮未显示</td><td>确认对应 <code>plugin_id</code> 已安装、已启用且已信任，且未处于安全模式；在插件中心「界面槽位布局」卡片查看是否有解析错误</td></tr>
+                  <tr><td>着色器被隔离</td><td>未完成连续 3 帧稳定渲染；修复 <code>.hlsl</code> 后保存会自动按新哈希重新验证，或在可视化页/插件中心重置</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </li>
+          <li><strong>打包分发建议</strong>：将 <code>&lt;plugin_id&gt;\</code> 整个目录压缩为 ZIP（解压后根目录直接包含 <code>plugin.json</code>，勿包含符号链接或临时缓存），建议同时提供 UTF-8 无 BOM 编码与离线可用说明。</li>
+        </ul>
+      </section>
+
+      <footer>
+        AM-Light 插件开发文档 · 单文件静态 HTML（无外部 CDN 依赖，可直接托管于 GitHub Pages / Cloudflare Pages / Vercel / Nginx）。
+      </footer>
+    </main>
+  </div>
+
+  <script>
+    (function () {
+      "use strict";
+
+      // 1. Theme switcher (auto / light / dark)
+      var themeBtns = Array.prototype.slice.call(document.querySelectorAll("[data-set-theme]"));
+      var mql = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+      function applyThemePref(pref) {
+        var valid = pref === "light" || pref === "dark" ? pref : "auto";
+        var dark = valid === "dark" || (valid === "auto" && mql && mql.matches);
+        document.documentElement.setAttribute("data-theme-pref", valid);
+        document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
+        themeBtns.forEach(function (b) {
+          b.classList.toggle("active", b.getAttribute("data-set-theme") === valid);
+        });
+        try { localStorage.setItem("amlight-docs-theme", valid); } catch (_) {}
+      }
+      applyThemePref(document.documentElement.getAttribute("data-theme-pref") || "auto");
+      themeBtns.forEach(function (b) {
+        b.addEventListener("click", function () { applyThemePref(b.getAttribute("data-set-theme")); });
+      });
+      if (mql && mql.addEventListener) {
+        mql.addEventListener("change", function () {
+          if (document.documentElement.getAttribute("data-theme-pref") === "auto") {
+            applyThemePref("auto");
+          }
+        });
+      }
+
+      // 2. Mobile drawer
+      var sidebar = document.getElementById("sidebar");
+      var backdrop = document.getElementById("drawerBackdrop");
+      var menuBtn = document.getElementById("mobileMenuBtn");
+      function setDrawer(open) {
+        sidebar.classList.toggle("open", open);
+        backdrop.classList.toggle("open", open);
+      }
+      if (menuBtn) menuBtn.addEventListener("click", function () { setDrawer(!sidebar.classList.contains("open")); });
+      if (backdrop) backdrop.addEventListener("click", function () { setDrawer(false); });
+
+      // 3. Scroll-spy
+      var navLinks = Array.prototype.slice.call(document.querySelectorAll(".nav-link"));
+      var sections = navLinks.map(function (a) {
+        var id = (a.getAttribute("href") || "").replace(/^#/, "");
+        return { id: id, link: a, el: document.getElementById(id) };
+      }).filter(function (s) { return !!s.el; });
+
+      function setActive(id) {
+        sections.forEach(function (s) { s.link.classList.toggle("active", s.id === id); });
+      }
+      if ("IntersectionObserver" in window && sections.length > 0) {
+        var obs = new IntersectionObserver(function (entries) {
+          entries.forEach(function (entry) {
+            if (entry.isIntersecting) setActive(entry.target.id);
+          });
+        }, { rootMargin: "-18% 0px -70% 0px", threshold: 0 });
+        sections.forEach(function (s) { obs.observe(s.el); });
+      }
+      if (sections.length > 0) setActive(sections[0].id);
+      navLinks.forEach(function (a) {
+        a.addEventListener("click", function () { setDrawer(false); });
+      });
+
+      // 4. Instant TOC & section filter
+      var searchInput = document.getElementById("searchInput");
+      var searchStatus = document.getElementById("searchStatus");
+      var searchEmpty = document.getElementById("searchEmpty");
+      var navGroups = Array.prototype.slice.call(document.querySelectorAll(".nav-group"));
+      var sectionText = sections.map(function (s) {
+        return {
+          s: s,
+          hay: ((s.link.textContent || "") + " " + (s.link.getAttribute("data-kw") || "") + " " + (s.el.textContent || "")).toLowerCase()
+        };
+      });
+      function runFilter(raw) {
+        var q = String(raw || "").trim().toLowerCase();
+        var terms = q ? q.split(/\s+/) : [];
+        var shown = 0;
+        sectionText.forEach(function (item) {
+          var ok = terms.length === 0 || terms.every(function (t) { return item.hay.indexOf(t) !== -1; });
+          item.s.link.classList.toggle("hidden-by-search", !ok);
+          item.s.el.style.display = ok ? "" : "none";
+          if (ok) shown += 1;
+        });
+        navGroups.forEach(function (g) {
+          var any = g.querySelector(".nav-link:not(.hidden-by-search)");
+          g.style.display = any ? "" : "none";
+        });
+        searchEmpty.classList.toggle("show", shown === 0);
+        if (terms.length > 0) {
+          searchStatus.textContent = "筛选「" + raw.trim() + "」：显示 " + shown + " / " + sections.length + " 个章节（清空搜索框恢复全部）。";
+          searchStatus.classList.add("show");
+        } else {
+          searchStatus.classList.remove("show");
+        }
+      }
+      if (searchInput) {
+        searchInput.addEventListener("input", function () { runFilter(searchInput.value); });
+      }
+      window.addEventListener("keydown", function (ev) {
+        if (ev.key === "Escape") {
+          setDrawer(false);
+          if (document.activeElement === searchInput) {
+            searchInput.value = "";
+            runFilter("");
+            searchInput.blur();
+          }
+          return;
+        }
+        var tag = document.activeElement && document.activeElement.tagName;
+        var typing = tag === "INPUT" || tag === "TEXTAREA";
+        if ((ev.key === "/" && !typing) || ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "k")) {
+          if (searchInput) {
+            ev.preventDefault();
+            setDrawer(true);
+            searchInput.focus();
+            searchInput.select();
+          }
+        }
+      });
+
+      // 5. Tabs
+      document.querySelectorAll("[data-tabs]").forEach(function (group) {
+        var btns = Array.prototype.slice.call(group.querySelectorAll(".tab-btn"));
+        var panels = Array.prototype.slice.call(group.querySelectorAll(".tab-panel"));
+        btns.forEach(function (btn) {
+          btn.addEventListener("click", function () {
+            var target = btn.getAttribute("data-tab");
+            btns.forEach(function (b) { b.classList.toggle("active", b === btn); });
+            panels.forEach(function (p) { p.classList.toggle("active", p.getAttribute("data-panel") === target); });
+          });
+        });
+      });
+
+      // 6. Copy buttons
+      document.querySelectorAll(".copy-btn").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          var box = btn.closest(".code-box");
+          var code = box && box.querySelector("pre code");
+          if (!code) return;
+          var text = code.textContent || "";
+          function markCopied() {
+            btn.textContent = "已复制";
+            btn.classList.add("copied");
+            window.setTimeout(function () {
+              btn.textContent = "复制";
+              btn.classList.remove("copied");
+            }, 1400);
+          }
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(text).then(markCopied).catch(fallbackCopy);
+          } else {
+            fallbackCopy();
+          }
+          function fallbackCopy() {
+            var ta = document.createElement("textarea");
+            ta.value = text;
+            ta.style.position = "fixed";
+            ta.style.opacity = "0";
+            document.body.appendChild(ta);
+            ta.select();
+            try { document.execCommand("copy"); markCopied(); } catch (_) {}
+            document.body.removeChild(ta);
+          }
+        });
+      });
+    })();
+  </script>
+</body>
+</html>
