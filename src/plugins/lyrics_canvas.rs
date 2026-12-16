@@ -3810,4 +3810,64 @@ mod tests {
         drop(r);
         destroy_offscreen_window(hwnd, com_init);
     }
+
+    #[test]
+    fn webview_stage_mounted_skips_placeholder_card() {
+        let (hwnd, com_init) = unsafe {
+            use windows::core::w;
+            use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+            use windows::Win32::UI::WindowsAndMessaging::{
+                CreateWindowExW, WS_EX_TOOLWINDOW, WS_POPUP,
+            };
+            let com_init = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
+            let hwnd = CreateWindowExW(
+                WS_EX_TOOLWINDOW,
+                w!("STATIC"),
+                w!("AMLightWebViewStageTest"),
+                WS_POPUP,
+                -32000,
+                -32000,
+                640,
+                360,
+                None,
+                None,
+                None,
+                None,
+            )
+            .expect("CreateWindowExW");
+            (hwnd, com_init)
+        };
+        let mut r = D2DRenderer::new(hwnd, 640, 360, 1.0).expect("D2DRenderer::new");
+        let rect = RectF::new(0.0, 0.0, 640.0, 360.0);
+        let mounting = WebViewStageRenderContext {
+            rect,
+            plugin_id: "com.example.stage",
+            title: "Song",
+            artist: "Artist",
+            is_playing: true,
+            position_sec: 12.0,
+            duration_sec: 180.0,
+            glass_off: false,
+            is_mounted: false,
+            status_message: Some("正在启动 WebView2 歌词舞台…"),
+        };
+        let mounted = WebViewStageRenderContext {
+            is_mounted: true,
+            status_message: None,
+            ..mounting
+        };
+        r.begin_draw(Color::rgba(0, 0, 0, 1.0));
+        assert_eq!(
+            on_render_webview_stage(&mut r, &mounting),
+            WebViewStageOutcome::PlaceholderShown
+        );
+        assert_eq!(
+            on_render_webview_stage(&mut r, &mounted),
+            WebViewStageOutcome::Rendered
+        );
+        r.end_draw_and_present(false);
+        assert_eq!(r.total_d2d_end_draw_errors(), 0);
+        drop(r);
+        destroy_offscreen_window(hwnd, com_init);
+    }
 }
