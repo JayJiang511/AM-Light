@@ -995,7 +995,18 @@ impl MusicBackend for KuGouBackend {
                 "128" | "128k" | "standard" => super::KuGouQuality::Mp3_128,
                 _ => super::KuGouQuality::Mp3_320,
             };
-            kugou_api::resolve_song_stream(&track.id, None, q, req.cookie_or_token.as_deref()).await
+            let catalog_id = track
+                .opaque_json
+                .as_ref()
+                .and_then(|v| v.get("catalog_id"))
+                .and_then(|v| v.as_str());
+            kugou_api::resolve_song_stream(
+                &track.id,
+                catalog_id,
+                q,
+                req.cookie_or_token.as_deref(),
+            )
+            .await
         })
     }
 }

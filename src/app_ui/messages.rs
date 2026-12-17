@@ -489,6 +489,7 @@ impl AppUi {
                                     .insert(Self::lib_route_cache_key(backend, "albums"), now_ts);
                             }
                             if !playlists.is_empty()
+                                && backend != PlaybackBackend::KuGou
                                 && self.lib_cards.get("foryou").map(|v| v.is_empty()).unwrap_or(true)
                             {
                                 self.lib_cards.insert("foryou".to_string(), playlists.clone());
@@ -3096,6 +3097,7 @@ impl AppUi {
                                 self.lib_cards_rev = self.lib_cards_rev.wrapping_add(1);
                             }
                             if !playlists.is_empty()
+                                && backend != PlaybackBackend::KuGou
                                 && self.lib_cards.get("foryou").map(|v| v.is_empty()).unwrap_or(true)
                             {
                                 self.lib_cards.insert("foryou".to_string(), playlists.clone());

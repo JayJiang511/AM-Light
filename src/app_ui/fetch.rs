@@ -1318,6 +1318,13 @@ impl AppUi {
         self.rt.spawn(async move {
             match kugou_api::verify_account(&cookie).await {
                 Ok(info) => {
+                    if show_error_banner {
+                        if info.logged_in {
+                            let _ = tx.send(AsyncMsg::BannerNotice(info.message.clone()));
+                        } else if !info.message.trim().is_empty() {
+                            let _ = tx.send(AsyncMsg::BannerError(info.message.clone()));
+                        }
+                    }
                     let _ = tx.send(AsyncMsg::KuGouAccountVerified { cookie, info });
                     Self::post_ui_wake(hwnd);
                 }

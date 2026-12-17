@@ -28,7 +28,7 @@ use crate::backends::{
 use crate::lyrics::{self, ParsedLyrics};
 use base64::{engine::general_purpose, Engine as _};
 use once_cell::sync::Lazy;
-use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
+use percent_encoding::{percent_decode_str, utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use qrcode::{Color as QrColor, QrCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -39,11 +39,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const KG_APPID: &str = "1005";
 const KG_CLIENTVER: &str = "20489";
 const KG_STREAM_CLIENTVER: &str = "11430";
+const KG_LITE_APPID: &str = "3116";
+const KG_LITE_CLIENTVER: &str = "11440";
 const KG_SRCAPPID: &str = "2919";
 const KG_QR_APPID: &str = "1001";
 const KG_ANDROID_SALT: &str = "OIlwieks28dk2k092lksi2UIkp";
+const KG_LITE_ANDROID_SALT: &str = "LnT6xpN3khm36zse0QzvmgTZ3waWdRSA";
 const KG_WEB_SALT: &str = "NVPh5oo715z5DIWAeQlhMDsWXXQV4hwt";
 const KG_TRACK_KEY_SALT: &str = "57ae12eb6890223e355ccfcb74edf70d";
+const KG_LITE_TRACK_KEY_SALT: &str = "185672dd44712f60bb1736df5a377e82";
 const KG_USER_AGENT: &str = "Android15-1070-11083-46-0-DiscoveryDRADProtocol-wifi";
 const KG_GATEWAY_BASE: &str = "https://gateway.kugou.com";
 const KG_LOGIN_BASE: &str = "https://login-user.kugou.com";
@@ -113,6 +117,10 @@ pub struct KuGouTrackMeta {
 static KG_TRACK_CACHE: Lazy<Mutex<HashMap<String, KuGouTrackMeta>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
 
+/// In-memory per-UID `(vip_type, vip_token)` populated from `/v1/get_union_vip` or pasted cookies.
+static KG_VIP_CACHE: Lazy<Mutex<HashMap<u64, (u32, String)>>> =
+    Lazy::new(|| Mutex::new(HashMap::new()));
+
 // ============================================================================
 // Public DTOs
 // ============================================================================
@@ -151,6 +159,9 @@ pub struct KuGouCookieAuth {
     pub dfid: String,
     pub mid: String,
     pub t1: String,
+    pub vip_token: String,
+    pub vip_type: u32,
+    pub appid: String,
 }
 
 impl KuGouCookieAuth {
@@ -158,8 +169,12 @@ impl KuGouCookieAuth {
         self.userid > 0 && !self.token.trim().is_empty()
     }
 
+    pub fn is_lite(&self) -> bool {
+        self.appid.trim() == KG_LITE_APPID
+    }
+
     pub fn to_normalized_cookie(&self) -> String {
-        let mut parts = Vec::with_capacity(5);
+        let mut parts = Vec::with_capacity(8);
         if !self.token.trim().is_empty() {
             parts.push(format!("token={}", self.token.trim()));
         }
@@ -174,6 +189,16 @@ impl KuGouCookieAuth {
         }
         if !self.t1.trim().is_empty() {
             parts.push(format!("t1={}", self.t1.trim()));
+        }
+        if !self.vip_token.trim().is_empty() {
+            parts.push(format!("vip_token={}", self.vip_token.trim()));
+        }
+        if self.vip_type > 0 {
+            parts.push(format!("vip_type={}", self.vip_type));
+        }
+        let aid = self.appid.trim();
+        if !aid.is_empty() && aid != KG_APPID && aid.chars().all(|c| c.is_ascii_digit()) {
+            parts.push(format!("appid={aid}"));
         }
         parts.join("; ")
     }
@@ -464,68 +489,175 @@ pub fn lookup_cached_track_meta(hash: &str) -> Option<KuGouTrackMeta> {
     KG_TRACK_CACHE.lock().ok()?.get(&key).cloned()
 }
 
-/// Parses KuGou credentials from `token=...; userid=...` or browser `KuGoo=KugooID=...&t=...` cookies.
-pub fn parse_kugou_cookie(raw: &str) -> KuGouCookieAuth {
-    let mut auth = KuGouCookieAuth::default();
-    let trimmed = raw
-        .trim()
-        .strip_prefix("Cookie:")
-        .or_else(|| raw.trim().strip_prefix("cookie:"))
-        .unwrap_or(raw.trim());
+fn decode_cookie_val_twice(raw: &str) -> String {
+    let first = percent_decode_str(raw).decode_utf8_lossy().into_owned();
+    if first.contains('%') {
+        percent_decode_str(&first).decode_utf8_lossy().into_owned()
+    } else {
+        first
+    }
+}
 
-    for seg in trimmed.split([';', '\n', '\r']) {
-        let s = seg.trim();
-        if s.is_empty() {
-            continue;
-        }
-        let Some((k_raw, v_raw)) = s.split_once('=') else {
-            continue;
-        };
-        let k = k_raw.trim();
-        let v = v_raw.trim().trim_matches('"');
-        if v.is_empty() {
-            continue;
-        }
-        if k.eq_ignore_ascii_case("token") || (k.eq_ignore_ascii_case("t") && auth.token.is_empty())
-        {
-            auth.token = v.to_string();
-        } else if k.eq_ignore_ascii_case("userid")
-            || k.eq_ignore_ascii_case("kugooid")
-            || (k.eq_ignore_ascii_case("uid") && auth.userid == 0)
-        {
-            if let Ok(u) = v.parse::<u64>() {
-                if u > 0 {
-                    auth.userid = u;
-                }
+fn apply_kugou_kv(auth: &mut KuGouCookieAuth, token_strong: &mut bool, k: &str, v: &str) {
+    let k = k.trim();
+    let v = v.trim().trim_matches('"').trim_matches('\'');
+    if k.is_empty() || v.is_empty() {
+        return;
+    }
+    if k.eq_ignore_ascii_case("token") || k.eq_ignore_ascii_case("kugou_api_token") {
+        auth.token = decode_cookie_val_twice(v);
+        *token_strong = true;
+    } else if k.eq_ignore_ascii_case("t") && !*token_strong && v.len() >= 16 {
+        // Ignore short unrelated analytics `t=` cookies unless no explicit token is present.
+        auth.token = decode_cookie_val_twice(v);
+    } else if k.eq_ignore_ascii_case("userid")
+        || k.eq_ignore_ascii_case("kugooid")
+        || (k.eq_ignore_ascii_case("uid") && auth.userid == 0)
+    {
+        if let Ok(u) = v.parse::<u64>() {
+            if u > 0 {
+                auth.userid = u;
             }
-        } else if k.eq_ignore_ascii_case("dfid") || k.eq_ignore_ascii_case("kg_dfid") {
-            if v != "-" {
-                auth.dfid = v.to_string();
+        }
+    } else if k.eq_ignore_ascii_case("dfid")
+        || k.eq_ignore_ascii_case("kg_dfid")
+        || k.eq_ignore_ascii_case("kugou_api_dfid")
+    {
+        if v != "-" && auth.dfid.is_empty() {
+            auth.dfid = decode_cookie_val_twice(v);
+        }
+    } else if k.eq_ignore_ascii_case("mid")
+        || k.eq_ignore_ascii_case("kugou_api_mid")
+        || k.eq_ignore_ascii_case("kg_mid")
+        || (k.eq_ignore_ascii_case("kg_mid_temp") && auth.mid.is_empty())
+    {
+        if v != "-" {
+            auth.mid = decode_cookie_val_twice(v);
+        }
+    } else if k.eq_ignore_ascii_case("t1") {
+        auth.t1 = decode_cookie_val_twice(v);
+    } else if k.eq_ignore_ascii_case("vip_token") || k.eq_ignore_ascii_case("viptoken") {
+        auth.vip_token = decode_cookie_val_twice(v);
+    } else if k.eq_ignore_ascii_case("vip_type") || k.eq_ignore_ascii_case("viptype") {
+        if let Ok(vt) = v.parse::<u32>() {
+            if vt > 0 {
+                auth.vip_type = vt;
             }
-        } else if k.eq_ignore_ascii_case("mid")
-            || k.eq_ignore_ascii_case("kugou_api_mid")
-            || k.eq_ignore_ascii_case("kg_mid")
-        {
-            auth.mid = v.to_string();
-        } else if k.eq_ignore_ascii_case("t1") {
-            auth.t1 = v.to_string();
-        } else if k.eq_ignore_ascii_case("kugoo") {
-            // Official kugou.com web cookie: `KuGoo=KugooID=12345&a_id=1014&t=<token>&...`
-            for sub in v.split('&') {
-                if let Some((sk, sv)) = sub.split_once('=') {
-                    let sk = sk.trim();
-                    let sv = sv.trim();
-                    if sk.eq_ignore_ascii_case("KugooID") && auth.userid == 0 {
-                        if let Ok(u) = sv.parse::<u64>() {
-                            if u > 0 {
-                                auth.userid = u;
-                            }
+        }
+    } else if k.eq_ignore_ascii_case("appid") || k.eq_ignore_ascii_case("a_id") {
+        if v.chars().all(|c| c.is_ascii_digit()) {
+            auth.appid = v.to_string();
+        }
+    } else if k.eq_ignore_ascii_case("kugoo") {
+        // Official kugou.com web cookie (often URL-encoded): `KuGoo=KugooID=12345&a_id=1014&t=<token>&...`
+        let decoded = decode_cookie_val_twice(v);
+        for sub in decoded.split('&') {
+            if let Some((sk, sv)) = sub.split_once('=') {
+                let sk = sk.trim();
+                let sv = sv.trim();
+                if sk.eq_ignore_ascii_case("KugooID") && auth.userid == 0 {
+                    if let Ok(u) = sv.parse::<u64>() {
+                        if u > 0 {
+                            auth.userid = u;
                         }
-                    } else if sk.eq_ignore_ascii_case("t") && !sv.is_empty() && auth.token.is_empty()
-                    {
-                        auth.token = sv.to_string();
+                    }
+                } else if sk.eq_ignore_ascii_case("t") && !sv.is_empty() && !*token_strong {
+                    auth.token = sv.to_string();
+                    *token_strong = true;
+                } else if sk.eq_ignore_ascii_case("a_id")
+                    && auth.appid.is_empty()
+                    && sv.chars().all(|c| c.is_ascii_digit())
+                {
+                    auth.appid = sv.to_string();
+                } else if sk.eq_ignore_ascii_case("vip_type") && auth.vip_type == 0 {
+                    if let Ok(vt) = sv.parse::<u32>() {
+                        auth.vip_type = vt;
                     }
                 }
+            }
+        }
+    }
+}
+
+/// Parses KuGou credentials from `token=...; userid=...`, browser `KuGoo=KugooID=...&t=...`
+/// (raw or URL-encoded), DevTools tab-separated rows, or JSON cookie exports.
+pub fn parse_kugou_cookie(raw: &str) -> KuGouCookieAuth {
+    let mut auth = KuGouCookieAuth::default();
+    let mut token_strong = false;
+    let trimmed_raw = raw.trim();
+    if trimmed_raw.is_empty() {
+        return auth;
+    }
+
+    // JSON object (`{"token":"...","userid":123}`) or array (`[{"name":"KuGoo","value":"..."}]`)
+    if (trimmed_raw.starts_with('{') && trimmed_raw.ends_with('}'))
+        || (trimmed_raw.starts_with('[') && trimmed_raw.ends_with(']'))
+    {
+        if let Ok(val) = serde_json::from_str::<Value>(trimmed_raw) {
+            match val {
+                Value::Object(map) => {
+                    for (k, v) in map {
+                        let vs = match v {
+                            Value::String(s) => s,
+                            Value::Number(n) => n.to_string(),
+                            _ => continue,
+                        };
+                        apply_kugou_kv(&mut auth, &mut token_strong, &k, &vs);
+                    }
+                    if auth.has_auth() {
+                        return auth;
+                    }
+                }
+                Value::Array(arr) => {
+                    for item in arr {
+                        let Some(name) = item.get("name").and_then(Value::as_str) else {
+                            continue;
+                        };
+                        let value = item
+                            .get("value")
+                            .and_then(|v| match v {
+                                Value::String(s) => Some(s.clone()),
+                                Value::Number(n) => Some(n.to_string()),
+                                _ => None,
+                            })
+                            .unwrap_or_default();
+                        apply_kugou_kv(&mut auth, &mut token_strong, name, &value);
+                    }
+                    if auth.has_auth() {
+                        return auth;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    for line in trimmed_raw.lines() {
+        let mut l = line.trim();
+        if l.is_empty() {
+            continue;
+        }
+        // Strip leading `Cookie:` / `Set-Cookie:` header labels case-insensitively
+        for prefix in ["set-cookie:", "cookie:"] {
+            if l.len() >= prefix.len() && l[..prefix.len()].eq_ignore_ascii_case(prefix) {
+                l = l[prefix.len()..].trim();
+                break;
+            }
+        }
+        // DevTools Application -> Cookies tab-separated row (`name\tvalue\tdomain...`)
+        if l.contains('\t') {
+            let mut cols = l.split('\t');
+            if let (Some(k), Some(v)) = (cols.next(), cols.next()) {
+                if !k.contains('=') && !k.contains(';') {
+                    apply_kugou_kv(&mut auth, &mut token_strong, k, v);
+                    continue;
+                }
+            }
+        }
+        for seg in l.split(';') {
+            let s = seg.trim();
+            if let Some((k_raw, v_raw)) = s.split_once('=') {
+                apply_kugou_kv(&mut auth, &mut token_strong, k_raw, v_raw);
             }
         }
     }
@@ -544,10 +676,15 @@ pub fn normalize_kugou_cookie(raw: &str) -> String {
 
 /// Returns `true` if `raw` contains an unambiguous KuGou cookie marker (used for smart Ctrl+V paste).
 pub fn looks_like_kugou_cookie(raw: &str) -> bool {
-    let has_marker = raw.contains("KugooID=")
-        || raw.contains("KUGOU_API_")
-        || raw.contains("kg_dfid=")
-        || (raw.contains("userid=") && raw.contains("token=") && !raw.contains("MUSIC_U="));
+    let lower = raw.to_ascii_lowercase();
+    let has_marker = lower.contains("kugooid=")
+        || lower.contains("kugooid%3d")
+        || lower.contains("kugoo=")
+        || lower.contains("kugou_api_")
+        || lower.contains("kg_dfid=")
+        || lower.contains("kg_mid=")
+        || lower.contains("kugou.com")
+        || (lower.contains("userid=") && lower.contains("token=") && !lower.contains("music_u="));
     has_marker && parse_kugou_cookie(raw).has_auth()
 }
 
@@ -720,20 +857,24 @@ pub fn rsa_encrypt_pkcs1_v15_hex(data: &[u8]) -> Result<String, String> {
     rsa_encrypt_pkcs1_v15_with_pad_hex(data, None)
 }
 
-/// Android gateway request signature: `MD5(SALT + sorted_by_key("k=v") + body + SALT)`.
-pub fn signature_android_params(params: &[(String, String)], body: &str) -> String {
+fn signature_android_params_with_salt(params: &[(String, String)], body: &str, salt: &str) -> String {
     let mut sorted: Vec<(&str, &str)> = params.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     sorted.sort_by(|a, b| a.0.cmp(b.0));
-    let mut buf = String::with_capacity(KG_ANDROID_SALT.len() * 2 + body.len() + 256);
-    buf.push_str(KG_ANDROID_SALT);
+    let mut buf = String::with_capacity(salt.len() * 2 + body.len() + 256);
+    buf.push_str(salt);
     for (k, v) in sorted {
         buf.push_str(k);
         buf.push('=');
         buf.push_str(v);
     }
     buf.push_str(body);
-    buf.push_str(KG_ANDROID_SALT);
+    buf.push_str(salt);
     md5_hex(&buf)
+}
+
+/// Android gateway request signature: `MD5(SALT + sorted_by_key("k=v") + body + SALT)`.
+pub fn signature_android_params(params: &[(String, String)], body: &str) -> String {
+    signature_android_params_with_salt(params, body, KG_ANDROID_SALT)
 }
 
 /// Web / QR login request signature: `MD5(WEB_SALT + sorted("k=v") + body + WEB_SALT)`.
@@ -758,6 +899,15 @@ pub fn sign_track_key(hash: &str, mid: &str, userid: u64) -> String {
     md5_hex(&format!(
         "{hash}{KG_TRACK_KEY_SALT}{KG_APPID}{mid}{userid}"
     ))
+}
+
+fn sign_track_key_for_appid(hash: &str, mid: &str, userid: u64, appid: &str) -> String {
+    let salt = if appid == KG_LITE_APPID {
+        KG_LITE_TRACK_KEY_SALT
+    } else {
+        KG_TRACK_KEY_SALT
+    };
+    md5_hex(&format!("{hash}{salt}{appid}{mid}{userid}"))
 }
 
 fn playlist_aes_encrypt_with_key(plain: &[u8], key: &str) -> Result<String, String> {
@@ -831,6 +981,10 @@ async fn kg_send_bytes(opts: KgReqOpts<'_>) -> Result<Vec<u8>, String> {
         .unwrap_or_else(|| cached_dfid(&auth.dfid));
     let ct = now_unix_sec().to_string();
 
+    let use_lite = auth.is_lite();
+    let eff_default_appid = if use_lite { KG_LITE_APPID } else { KG_APPID };
+    let eff_default_ver = if use_lite { KG_LITE_CLIENTVER } else { KG_CLIENTVER };
+
     let mut params = if opts.clear_default_params {
         Vec::new()
     } else {
@@ -838,8 +992,8 @@ async fn kg_send_bytes(opts: KgReqOpts<'_>) -> Result<Vec<u8>, String> {
             ("dfid".to_string(), dfid.clone()),
             ("mid".to_string(), mid.clone()),
             ("uuid".to_string(), "-".to_string()),
-            ("appid".to_string(), KG_APPID.to_string()),
-            ("clientver".to_string(), KG_CLIENTVER.to_string()),
+            ("appid".to_string(), eff_default_appid.to_string()),
+            ("clientver".to_string(), eff_default_ver.to_string()),
             ("clienttime".to_string(), ct.clone()),
         ];
         if !auth.token.is_empty() {
@@ -853,6 +1007,12 @@ async fn kg_send_bytes(opts: KgReqOpts<'_>) -> Result<Vec<u8>, String> {
     for (k, v) in opts.params {
         set_param(&mut params, &k, v);
     }
+
+    let eff_appid = params
+        .iter()
+        .find(|(k, _)| k == "appid")
+        .map(|(_, v)| v.clone())
+        .unwrap_or_else(|| eff_default_appid.to_string());
 
     if opts.encrypt_key {
         let hash = params
@@ -870,7 +1030,7 @@ async fn kg_send_bytes(opts: KgReqOpts<'_>) -> Result<Vec<u8>, String> {
             .find(|(k, _)| k == "userid")
             .and_then(|(_, v)| v.parse::<u64>().ok())
             .unwrap_or(0);
-        let track_key = sign_track_key(hash, p_mid, p_uid);
+        let track_key = sign_track_key_for_appid(hash, p_mid, p_uid, &eff_appid);
         set_param(&mut params, "key", track_key);
     }
 
@@ -878,7 +1038,12 @@ async fn kg_send_bytes(opts: KgReqOpts<'_>) -> Result<Vec<u8>, String> {
     if !params.iter().any(|(k, _)| k == "signature") {
         match opts.sign_mode {
             SignMode::Android => {
-                let sig = signature_android_params(&params, &body_str);
+                let salt = if eff_appid == KG_LITE_APPID {
+                    KG_LITE_ANDROID_SALT
+                } else {
+                    KG_ANDROID_SALT
+                };
+                let sig = signature_android_params_with_salt(&params, &body_str, salt);
                 params.push(("signature".to_string(), sig));
             }
             SignMode::Web => {
@@ -911,10 +1076,14 @@ async fn kg_send_bytes(opts: KgReqOpts<'_>) -> Result<Vec<u8>, String> {
         .header("kg-rf", "B9EDA08A64250DEFFBCADDEE00F8F25F");
 
     if opts.is_post {
-        let ctype = opts
-            .content_type
-            .unwrap_or("application/json;charset=utf-8");
-        req = req.header("Content-Type", ctype).body(body_str);
+        if body_str.is_empty() {
+            req = req.header("Content-Length", "0");
+        } else {
+            let ctype = opts
+                .content_type
+                .unwrap_or("application/json;charset=utf-8");
+            req = req.header("Content-Type", ctype).body(body_str);
+        }
     }
     for (hk, hv) in opts.extra_headers {
         req = req.header(hk, hv);
@@ -1004,12 +1173,20 @@ pub async fn ensure_registered_dfid(cookie: Option<&str>) -> Result<(String, Str
     });
     let payload_bytes = serde_json::to_vec(&payload).map_err(|e| e.to_string())?;
     let enc_b64 = playlist_aes_encrypt_with_key(&payload_bytes, &aes_key)?;
-    let p_json = json!({
+    let p_json_str = json!({
         "aes": aes_key,
         "uid": auth.userid,
         "token": auth.token
-    });
-    let p_hex = rsa_encrypt_pkcs1_v15_hex(p_json.to_string().as_bytes())?;
+    })
+    .to_string();
+    // Long KuGou tokens (e.g. 96+ hex chars) exceed RSA-1024 PKCS#1 v1.5's 117-byte block limit;
+    // register an anonymous device `dfid` in that case instead of failing device setup.
+    let p_hex = if p_json_str.len() <= 117 {
+        rsa_encrypt_pkcs1_v15_hex(p_json_str.as_bytes())?
+    } else {
+        let anon = json!({ "aes": aes_key, "uid": "", "token": "" }).to_string();
+        rsa_encrypt_pkcs1_v15_hex(anon.as_bytes())?
+    };
 
     let raw = kg_send_bytes(KgReqOpts {
         base: KG_USER_SERVICE_BASE,
@@ -1201,6 +1378,14 @@ pub async fn poll_qr_login(qrcode_key: &str) -> Result<KuGouQrPollResult, String
                     .unwrap_or("")
                     .trim()
                     .to_string(),
+                vip_token: data
+                    .get("vip_token")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string(),
+                vip_type: value_as_u64(data.get("vip_type")) as u32,
+                appid: String::new(),
             };
             Ok(KuGouQrPollResult {
                 code: 4,
@@ -1234,55 +1419,66 @@ pub async fn verify_account(raw_cookie: &str) -> Result<KuGouAccountInfo, String
         .await
         .unwrap_or_else(|_| (cached_dfid(&auth.dfid), ensure_guid_and_mid(&auth.mid).1));
     let ct = now_unix_sec();
-    let pk_json = json!({
+    let mut nickname = String::new();
+    let mut avatar_url = String::new();
+    let mut info_ok = false;
+    let mut info_err = String::new();
+
+    let pk_json_str = json!({
         "token": auth.token,
         "clienttime": ct,
-    });
-    let pk = rsa_encrypt_raw_hex(pk_json.to_string().as_bytes())?.to_ascii_uppercase();
-    let body = json!({
-        "visit_time": ct,
-        "usertype": 1,
-        "p": pk,
-        "userid": auth.userid,
-    });
-
-    let json = kg_send_json(KgReqOpts {
-        base: KG_GATEWAY_BASE,
-        path: "/v3/get_my_info",
-        is_post: true,
-        params: vec![("plat".to_string(), "1".to_string())],
-        body: Some(body.to_string()),
-        content_type: Some("application/json;charset=utf-8"),
-        extra_headers: vec![("x-router", "usercenter.kugou.com".to_string())],
-        sign_mode: SignMode::Android,
-        encrypt_key: false,
-        clear_default_params: false,
-        cookie: Some(raw_cookie),
-        force_dfid: Some(&dfid),
     })
-    .await?;
-
-    if let Err(err) = check_kg_status(&json, "酷狗账号验证失败") {
-        return Ok(KuGouAccountInfo {
-            logged_in: false,
-            uid: auth.userid,
-            message: err,
-            dfid,
-            mid,
-            ..Default::default()
-        });
+    .to_string();
+    // Raw RSA-1024 caps input at 128 bytes; long tokens (96+ chars) fall back to union_vip / cloudlist probe below.
+    if pk_json_str.len() <= 128 {
+        if let Ok(pk_raw) = rsa_encrypt_raw_hex(pk_json_str.as_bytes()) {
+            let pk = pk_raw.to_ascii_uppercase();
+            let body = json!({
+                "visit_time": ct,
+                "usertype": 1,
+                "p": pk,
+                "userid": auth.userid,
+            });
+            match kg_send_json(KgReqOpts {
+                base: KG_GATEWAY_BASE,
+                path: "/v3/get_my_info",
+                is_post: true,
+                params: vec![("plat".to_string(), "1".to_string())],
+                body: Some(body.to_string()),
+                content_type: Some("application/json;charset=utf-8"),
+                extra_headers: vec![("x-router", "usercenter.kugou.com".to_string())],
+                sign_mode: SignMode::Android,
+                encrypt_key: false,
+                clear_default_params: false,
+                cookie: Some(raw_cookie),
+                force_dfid: Some(&dfid),
+            })
+            .await
+            {
+                Ok(json) => match check_kg_status(&json, "酷狗账号验证失败") {
+                    Ok(()) => {
+                        let data = json.get("data").unwrap_or(&Value::Null);
+                        nickname = first_non_empty_str(data, &["nickname", "username", "name"])
+                            .unwrap_or_default();
+                        avatar_url = first_non_empty_str(data, &["pic", "user_pic", "head_img"])
+                            .and_then(|s| normalize_cover_url(&s))
+                            .unwrap_or_default();
+                        info_ok = true;
+                    }
+                    Err(e) => info_err = e,
+                },
+                Err(e) => info_err = e,
+            }
+        }
     }
 
-    let data = json.get("data").unwrap_or(&Value::Null);
-    let nickname = first_non_empty_str(data, &["nickname", "username", "name"])
-        .unwrap_or_else(|| format!("用户 {}", auth.userid));
-    let avatar_url = first_non_empty_str(data, &["pic", "user_pic", "head_img"])
-        .and_then(|s| normalize_cover_url(&s))
-        .unwrap_or_default();
-
-    // Best-effort VIP query
+    // Best-effort VIP query (also validates sessions when `/v3/get_my_info` cannot encrypt a >128B token)
     let mut is_vip = false;
+    let mut vip_tier: u8 = 0;
+    let mut vip_type: u32 = auth.vip_type;
+    let mut vip_token = auth.vip_token.clone();
     let mut vip_label = String::new();
+    let mut vip_call_ok = false;
     if let Ok(vj) = kg_send_json(KgReqOpts {
         base: KG_VIP_BASE,
         path: "/v1/get_union_vip",
@@ -1299,6 +1495,18 @@ pub async fn verify_account(raw_cookie: &str) -> Result<KuGouAccountInfo, String
     })
     .await
     {
+        if vj.get("status").and_then(Value::as_i64) == Some(1) {
+            vip_call_ok = true;
+        }
+        if vip_token.is_empty() {
+            if let Some(vt) = vj.pointer("/data/vip_token").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                vip_token = vt.to_string();
+            }
+        }
+        let top_vtype = value_as_u64(vj.pointer("/data/vip_type")) as u32;
+        if top_vtype > 0 && vip_type == 0 {
+            vip_type = top_vtype;
+        }
         if let Some(busi) = vj.pointer("/data/busi_vip").and_then(Value::as_array) {
             for item in busi {
                 let active = item.get("is_vip").and_then(Value::as_i64).unwrap_or(0) == 1
@@ -1313,18 +1521,68 @@ pub async fn verify_account(raw_cookie: &str) -> Result<KuGouAccountInfo, String
                         .get("product_type")
                         .and_then(Value::as_str)
                         .unwrap_or("");
-                    vip_label = match ptype {
-                        "svip" => "豪华 VIP".to_string(),
-                        "tvip" => "超级 VIP".to_string(),
-                        _ => "酷狗 VIP".to_string(),
+                    let (tier, label, fallback_vt) = match ptype {
+                        "tvip" | "suvip" => (3u8, "超级 VIP", 6u32),
+                        "svip" => (2u8, "豪华 VIP", 6u32),
+                        _ => (1u8, "酷狗 VIP", 1u32),
                     };
-                    break;
+                    if tier >= vip_tier {
+                        vip_tier = tier;
+                        vip_label = label.to_string();
+                    }
+                    let ivt = value_as_u64(item.get("vip_type")) as u32;
+                    if ivt > vip_type {
+                        vip_type = ivt;
+                    } else if vip_type == 0 {
+                        vip_type = fallback_vt;
+                    }
+                    if vip_token.is_empty() {
+                        if let Some(vt) = item.get("vip_token").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                            vip_token = vt.to_string();
+                        }
+                    }
                 }
             }
         } else if vj.pointer("/data/is_vip").and_then(Value::as_i64).unwrap_or(0) == 1 {
             is_vip = true;
             vip_label = "酷狗 VIP".to_string();
+            if vip_type == 0 {
+                vip_type = 6;
+            }
         }
+    }
+    if !info_ok {
+        // Fallback validation: if `/v1/get_union_vip` succeeded and returned an account payload, or cloudlist works, accept session.
+        let cloud_ok = fetch_user_playlists(raw_cookie).await.is_ok();
+        if !cloud_ok && !(vip_call_ok && is_vip) {
+            let is_web_cookie = auth.appid == "1014";
+            let reason = if is_web_cookie {
+                format!(
+                    "该 Cookie 来自酷狗网页端 (a_id=1014)，客户端网关校验未通过（{}）；请优先使用「扫码登录」获取完整客户端凭证",
+                    if info_err.is_empty() { "令牌无效或仅限网页端" } else { info_err.as_str() }
+                )
+            } else if !info_err.is_empty() {
+                info_err
+            } else {
+                "酷狗账号验证失败，请确认 Cookie 中的 userid 与 token 未过期，或改用「扫码登录」".to_string()
+            };
+            return Ok(KuGouAccountInfo {
+                logged_in: false,
+                uid: auth.userid,
+                message: reason,
+                dfid,
+                mid,
+                ..Default::default()
+            });
+        }
+    }
+    if auth.userid > 0 && (vip_type > 0 || !vip_token.is_empty()) {
+        if let Ok(mut map) = KG_VIP_CACHE.lock() {
+            map.insert(auth.userid, (vip_type, vip_token));
+        }
+    }
+    if nickname.is_empty() {
+        nickname = format!("用户 {}", auth.userid);
     }
 
     let message = if is_vip && !vip_label.is_empty() {
@@ -1516,6 +1774,7 @@ pub fn parse_track_value(item: &Value, fallback_album: Option<&str>, fallback_co
         audio.get("hash_128").and_then(Value::as_str),
         audio.get("hash").and_then(Value::as_str),
         item.get("FileHash").and_then(Value::as_str),
+        item.get("file_hash").and_then(Value::as_str),
         item.get("hash").and_then(Value::as_str),
         deprecated.get("hash").and_then(Value::as_str),
     ]);
@@ -1595,9 +1854,9 @@ pub fn parse_track_value(item: &Value, fallback_album: Option<&str>, fallback_co
 
     let mut title = first_non_empty_str(
         base,
-        &["audio_name", "songname", "SongName", "OriSongName"],
+        &["audio_name", "ori_audio_name", "songname", "SongName", "OriSongName"],
     )
-    .or_else(|| first_non_empty_str(item, &["songname", "audio_name", "SongName", "OriSongName"]))
+    .or_else(|| first_non_empty_str(item, &["songname", "audio_name", "ori_audio_name", "SongName", "OriSongName"]))
     .unwrap_or_default();
 
     let mut artist = first_non_empty_str(
@@ -2415,6 +2674,9 @@ pub async fn fetch_platform_detail(
         }
         "kg-daily" => {
             let ck = cookie.unwrap_or("");
+            if !parse_kugou_cookie(ck).has_auth() {
+                return Err("请先在设置中登录酷狗账号后再查看每日推荐".to_string());
+            }
             let tracks = fetch_daily_recommendations(ck).await?;
             Ok(PlatformDetail {
                 id: "daily".to_string(),
@@ -3088,34 +3350,85 @@ pub async fn fetch_user_followed_artists(raw_cookie: &str) -> Result<Vec<Platfor
     Ok(list)
 }
 
+fn parse_daily_song_list(json: &Value) -> Vec<AgentTrackInput> {
+    ["/data/song_list", "/data/songs", "/data/songlist", "/data/list", "/data/info"]
+        .iter()
+        .find_map(|ptr| json.pointer(ptr).and_then(Value::as_array))
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| parse_track_value(v, None, None))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 pub async fn fetch_daily_recommendations(raw_cookie: &str) -> Result<Vec<AgentTrackInput>, String> {
     let auth = parse_kugou_cookie(raw_cookie);
     if !auth.has_auth() {
         return Ok(Vec::new());
     }
-    let json = kg_send_json(KgReqOpts {
+    let _ = ensure_registered_dfid(Some(raw_cookie)).await;
+    // Match `everyday_song_recommend` contract: empty POST body (NOT `"{}"`) so signature matches.
+    let mut last_err: Option<String> = None;
+    for platform in ["ios", "android"] {
+        match kg_send_json(KgReqOpts {
+            base: KG_GATEWAY_BASE,
+            path: "/everyday_song_recommend",
+            is_post: true,
+            params: vec![("platform".to_string(), platform.to_string())],
+            body: None,
+            content_type: None,
+            extra_headers: vec![("x-router", "everydayrec.service.kugou.com".to_string())],
+            sign_mode: SignMode::Android,
+            encrypt_key: false,
+            clear_default_params: false,
+            cookie: Some(raw_cookie),
+            force_dfid: None,
+        })
+        .await
+        {
+            Ok(json) => match check_kg_status(&json, "获取酷狗每日推荐失败") {
+                Ok(()) => {
+                    let list = parse_daily_song_list(&json);
+                    if !list.is_empty() {
+                        return Ok(list);
+                    }
+                }
+                Err(e) => last_err = Some(e),
+            },
+            Err(e) => last_err = Some(e),
+        }
+    }
+    // Secondary fallback endpoint (`/everydayrec.service/everyday_style_recommend`)
+    if let Ok(json) = kg_send_json(KgReqOpts {
         base: KG_GATEWAY_BASE,
-        path: "/everyday_song_recommend",
+        path: "/everydayrec.service/everyday_style_recommend",
         is_post: true,
-        params: vec![("platform".to_string(), "ios".to_string())],
+        params: vec![("tagids".to_string(), String::new())],
         body: Some("{}".to_string()),
         content_type: Some("application/json;charset=utf-8"),
-        extra_headers: vec![("x-router", "everydayrec.service.kugou.com".to_string())],
+        extra_headers: Vec::new(),
         sign_mode: SignMode::Android,
         encrypt_key: false,
         clear_default_params: false,
         cookie: Some(raw_cookie),
         force_dfid: None,
     })
-    .await?;
-    check_kg_status(&json, "获取酷狗每日推荐失败")?;
-    let list = json
-        .pointer("/data/song_list")
-        .or_else(|| json.pointer("/data/songs"))
-        .and_then(Value::as_array)
-        .map(|arr| arr.iter().filter_map(|v| parse_track_value(v, None, None)).collect())
-        .unwrap_or_default();
-    Ok(list)
+    .await
+    {
+        if check_kg_status(&json, "获取酷狗每日推荐失败").is_ok() {
+            let list = parse_daily_song_list(&json);
+            if !list.is_empty() {
+                return Ok(list);
+            }
+        }
+    }
+    if let Some(err) = last_err {
+        crate::logger::warn("kugou", &format!("fetch_daily_recommendations failed: {err}"));
+        Err(err)
+    } else {
+        Ok(Vec::new())
+    }
 }
 
 pub async fn fetch_recent_plays(
@@ -3355,6 +3668,92 @@ pub fn parse_stream_url_response(
     })
 }
 
+async fn fetch_track_privilege_meta(
+    primary_hash: &str,
+    album_id: &str,
+    cookie: Option<&str>,
+    dfid: &str,
+) -> Option<KuGouTrackMeta> {
+    let auth = cookie.map(parse_kugou_cookie).unwrap_or_default();
+    let appid = if auth.is_lite() { KG_LITE_APPID } else { KG_APPID };
+    let clientver = if auth.is_lite() { KG_LITE_CLIENTVER } else { KG_CLIENTVER };
+    let body = json!({
+        "appid": appid.parse::<u64>().unwrap_or(1005),
+        "area_code": 1,
+        "behavior": "play",
+        "clientver": clientver.parse::<u64>().unwrap_or(20489),
+        "need_hash_offset": 1,
+        "relate": 1,
+        "support_verify": 1,
+        "resource": [{
+            "type": "audio",
+            "page_id": 0,
+            "hash": primary_hash.to_ascii_lowercase(),
+            "album_id": album_id.parse::<u64>().unwrap_or(0),
+        }],
+        "qualities": ["128", "320", "flac", "high"],
+    });
+    let json = kg_send_json(KgReqOpts {
+        base: KG_GATEWAY_BASE,
+        path: "/v2/get_res_privilege/lite",
+        is_post: true,
+        params: Vec::new(),
+        body: Some(body.to_string()),
+        content_type: Some("application/json"),
+        extra_headers: vec![("x-router", "media.store.kugou.com".to_string())],
+        sign_mode: SignMode::Android,
+        encrypt_key: false,
+        clear_default_params: false,
+        cookie,
+        force_dfid: Some(dfid),
+    })
+    .await
+    .ok()?;
+    let item = json.pointer("/data/0")?;
+    let mut meta = KuGouTrackMeta::default();
+    meta.album_id = value_as_id_str(item.get("album_id").or_else(|| item.get("albumid")));
+    if meta.album_id == "0" {
+        meta.album_id.clear();
+    }
+    meta.mixsongid = value_as_u64(
+        item.get("album_audio_id")
+            .or_else(|| item.pointer("/trans_param/album_audio_id"))
+            .or_else(|| item.get("mixsongid")),
+    );
+    if let Some(goods) = item.get("relate_goods").and_then(Value::as_array) {
+        for g in goods {
+            let Some(h) = g.get("hash").and_then(Value::as_str) else {
+                continue;
+            };
+            if !is_valid_hex_hash(h) {
+                continue;
+            }
+            let hl = h.to_ascii_lowercase();
+            let q = g.get("quality").and_then(Value::as_str).unwrap_or("");
+            let lvl = value_as_u64(g.get("level"));
+            if q == "high" || lvl == 6 {
+                if meta.hash_high.is_empty() {
+                    meta.hash_high = hl;
+                }
+            } else if q == "flac" || lvl == 5 {
+                if meta.hash_flac.is_empty() {
+                    meta.hash_flac = hl;
+                }
+            } else if q == "320" || lvl == 4 {
+                if meta.hash_320.is_empty() {
+                    meta.hash_320 = hl;
+                }
+            } else if q == "128" || lvl == 2 || lvl == 1 {
+                if meta.hash_128.is_empty() || lvl == 2 {
+                    meta.hash_128 = hl;
+                }
+            }
+        }
+    }
+    cache_track_meta(primary_hash, meta.clone());
+    Some(meta)
+}
+
 async fn request_v5_url(
     hash: &str,
     quality: &str,
@@ -3364,6 +3763,12 @@ async fn request_v5_url(
     cookie: Option<&str>,
     dfid: &str,
 ) -> Result<Value, String> {
+    let is_lite = cookie.map(parse_kugou_cookie).is_some_and(|a| a.is_lite());
+    let (page_id, ppage_id, pid) = if is_lite {
+        ("967177915", "356753938,823673182,967485191", "411")
+    } else {
+        ("151369488", "463467626,350369493,788954147", "2")
+    };
     kg_send_json(KgReqOpts {
         base: KG_GATEWAY_BASE,
         path: "/v5/url",
@@ -3375,15 +3780,15 @@ async fn request_v5_url(
             ("ssa_flag".to_string(), "is_fromtrack".to_string()),
             ("version".to_string(), KG_STREAM_CLIENTVER.to_string()),
             ("clientver".to_string(), KG_STREAM_CLIENTVER.to_string()),
-            ("page_id".to_string(), "151369488".to_string()),
+            ("page_id".to_string(), page_id.to_string()),
             ("quality".to_string(), quality.to_string()),
             ("album_audio_id".to_string(), mixsongid.to_string()),
             ("behavior".to_string(), "play".to_string()),
-            ("pid".to_string(), "2".to_string()),
+            ("pid".to_string(), pid.to_string()),
             ("cmd".to_string(), "26".to_string()),
             ("pidversion".to_string(), "3001".to_string()),
             ("IsFreePart".to_string(), if free_part { "1" } else { "0" }.to_string()),
-            ("ppage_id".to_string(), "463467626,350369493,788954147".to_string()),
+            ("ppage_id".to_string(), ppage_id.to_string()),
             ("cdnBackup".to_string(), "1".to_string()),
             ("module".to_string(), String::new()),
         ],
@@ -3392,6 +3797,138 @@ async fn request_v5_url(
         extra_headers: vec![("x-router", "trackercdn.kugou.com".to_string())],
         sign_mode: SignMode::Android,
         encrypt_key: true,
+        clear_default_params: false,
+        cookie,
+        force_dfid: Some(dfid),
+    })
+    .await
+}
+
+/// Parses a `/v6/priv_url` multi-quality response into plaintext streams keyed by lowercase quality code.
+pub fn parse_v6_priv_url_streams(
+    json: &Value,
+    quality: KuGouQuality,
+) -> (Option<ResolvedAudioStream>, Option<ResolvedAudioStream>) {
+    let entries = json
+        .pointer("/data/0/info")
+        .or_else(|| json.pointer("/data/info"))
+        .or_else(|| json.get("data"))
+        .and_then(Value::as_array);
+    let Some(entries) = entries else {
+        return (None, None);
+    };
+    let mut best_trial: Option<ResolvedAudioStream> = None;
+    for &(q_code, q_label, kbps) in quality.fallback_chain() {
+        for item in entries {
+            let iq = item
+                .get("quality")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            if !iq.is_empty() && iq != q_code {
+                continue;
+            }
+            let mut normalized = item.clone();
+            if let Some(obj) = normalized.as_object_mut() {
+                if !obj.contains_key("status") {
+                    obj.insert("status".to_string(), Value::from(1));
+                }
+                if !obj.contains_key("url") {
+                    if let Some(tu) = obj.get("tracker_url").cloned() {
+                        obj.insert("url".to_string(), tu);
+                    }
+                }
+                if !obj.contains_key("extName") {
+                    if let Some(en) = obj.get("extname").cloned() {
+                        obj.insert("extName".to_string(), en);
+                    }
+                }
+                if !obj.contains_key("bitRate") {
+                    if let Some(br) = obj.get("bitrate").cloned() {
+                        obj.insert("bitRate".to_string(), br);
+                    }
+                }
+            }
+            let is_fp = value_as_u64(item.get("is_free_part")) == 1
+                || value_as_u64(item.get("free_part")) == 1;
+            if let Some(stream) = parse_stream_url_response(&normalized, q_label, kbps, is_fp) {
+                if !stream.is_trial {
+                    return (Some(stream), best_trial);
+                }
+                if best_trial.is_none() {
+                    best_trial = Some(stream);
+                }
+            }
+        }
+    }
+    (None, best_trial)
+}
+
+async fn request_v6_priv_url(
+    hash: &str,
+    mixsongid: u64,
+    cookie: Option<&str>,
+    dfid: &str,
+) -> Result<Value, String> {
+    let auth = cookie.map(parse_kugou_cookie).unwrap_or_default();
+    let (_, mid) = ensure_guid_and_mid(&auth.mid);
+    let (cached_vt, cached_vtok) = KG_VIP_CACHE
+        .lock()
+        .ok()
+        .and_then(|m| m.get(&auth.userid).cloned())
+        .unwrap_or((0, String::new()));
+    let vip_type = if auth.vip_type > 0 { auth.vip_type } else { cached_vt };
+    let vip_token = if !auth.vip_token.is_empty() {
+        auth.vip_token.clone()
+    } else {
+        cached_vtok
+    };
+    let appid = if auth.is_lite() { KG_LITE_APPID } else { KG_APPID };
+    let pid = if auth.is_lite() { "411" } else { "2" };
+    let hash_lower = hash.to_ascii_lowercase();
+    let key = sign_track_key_for_appid(&hash_lower, &mid, auth.userid, appid);
+    let body = json!({
+        "area_code": "1",
+        "behavior": "play",
+        "qualities": ["128", "320", "flac", "high"],
+        "resource": {
+            "album_audio_id": mixsongid,
+            "collect_list_id": "3",
+            "collect_time": now_unix_ms(),
+            "hash": hash_lower,
+            "id": 0,
+            "page_id": 1,
+            "type": "audio",
+        },
+        "token": auth.token,
+        "tracker_param": {
+            "all_m": 1,
+            "auth": "",
+            "is_free_part": 0,
+            "key": key,
+            "module_id": 0,
+            "need_climax": 1,
+            "need_xcdn": 1,
+            "open_time": "",
+            "pid": pid,
+            "pidversion": "3001",
+            "priv_vip_type": if vip_type > 0 { vip_type.to_string() } else { "6".to_string() },
+            "viptoken": vip_token,
+        },
+        "userid": auth.userid.to_string(),
+        "vip": vip_type,
+    });
+    kg_send_json(KgReqOpts {
+        base: KG_GATEWAY_BASE,
+        path: "/v6/priv_url",
+        is_post: true,
+        params: Vec::new(),
+        body: Some(body.to_string()),
+        content_type: Some("application/json;charset=utf-8"),
+        extra_headers: vec![("x-router", "tracker.kugou.com".to_string())],
+        sign_mode: SignMode::Android,
+        encrypt_key: false,
         clear_default_params: false,
         cookie,
         force_dfid: Some(dfid),
@@ -3417,7 +3954,7 @@ pub async fn resolve_song_stream(
             album_id = calb;
         }
     }
-    let meta = lookup_cached_track_meta(&primary_hash).unwrap_or_default();
+    let mut meta = lookup_cached_track_meta(&primary_hash).unwrap_or_default();
     if mixsongid == 0 {
         mixsongid = meta.mixsongid;
     }
@@ -3426,7 +3963,22 @@ pub async fn resolve_song_stream(
     }
 
     let (dfid, _) = ensure_registered_dfid(cookie).await?;
+    // Populate missing per-quality hashes / album_id / mixsongid (e.g. after restart or saved queue).
+    if mixsongid == 0 || album_id.is_empty() || (meta.hash_320.is_empty() && meta.hash_flac.is_empty()) {
+        if let Some(fetched) = fetch_track_privilege_meta(&primary_hash, &album_id, cookie, &dfid).await {
+            if mixsongid == 0 && fetched.mixsongid > 0 {
+                mixsongid = fetched.mixsongid;
+            }
+            if album_id.is_empty() && !fetched.album_id.is_empty() {
+                album_id = fetched.album_id.clone();
+            }
+            meta = lookup_cached_track_meta(&primary_hash).unwrap_or(fetched);
+        }
+    }
+
     let mut saw_vip_gate = false;
+    let mut saw_encrypted = false;
+    let mut best_trial: Option<ResolvedAudioStream> = None;
     let mut last_err: Option<String> = None;
 
     for &(q_code, q_label, kbps) in quality.fallback_chain() {
@@ -3445,10 +3997,9 @@ pub async fn resolve_song_stream(
             }
             "320" => {
                 if meta.hash_320.is_empty() {
-                    primary_hash.as_str()
-                } else {
-                    meta.hash_320.as_str()
+                    continue;
                 }
+                meta.hash_320.as_str()
             }
             _ => {
                 if meta.hash_128.is_empty() {
@@ -3461,8 +4012,20 @@ pub async fn resolve_song_stream(
 
         match request_v5_url(candidate_hash, q_code, &album_id, mixsongid, false, cookie, &dfid).await {
             Ok(json) => {
+                let ext = json.get("extName").and_then(Value::as_str).unwrap_or("");
+                if !ext.is_empty() && !is_plaintext_audio_ext(ext, "") {
+                    saw_encrypted = true;
+                }
                 if let Some(stream) = parse_stream_url_response(&json, q_label, kbps, false) {
-                    return Ok(stream);
+                    if !stream.is_trial {
+                        return Ok(stream);
+                    }
+                    // Keep searching lower qualities instead of settling early on a 60s preview clip.
+                    if best_trial.is_none() {
+                        best_trial = Some(stream);
+                    }
+                    saw_vip_gate = true;
+                    continue;
                 }
                 if json.get("status").and_then(Value::as_i64) == Some(2)
                     || json.get("fail_process").is_some()
@@ -3474,6 +4037,40 @@ pub async fn resolve_song_stream(
                 last_err = Some(e);
             }
         }
+    }
+
+    // Secondary official endpoint (`/v6/priv_url`) with the user's own session token & cached VIP metadata.
+    let v6_hash = if !meta.hash_128.is_empty() {
+        meta.hash_128.as_str()
+    } else {
+        primary_hash.as_str()
+    };
+    if let Ok(v6_json) = request_v6_priv_url(v6_hash, mixsongid, cookie, &dfid).await {
+        let (full, trial) = parse_v6_priv_url_streams(&v6_json, quality);
+        if let Some(stream) = full {
+            return Ok(stream);
+        }
+        if best_trial.is_none() {
+            best_trial = trial;
+        }
+    }
+
+    let authed = cookie.map(parse_kugou_cookie).is_some_and(|a| a.has_auth());
+    crate::logger::warn(
+        "kugou",
+        &format!(
+            "No full plaintext stream for {} (authed={}, vip_gate={}, encrypted={}, has_trial={}, quality={:?})",
+            primary_hash,
+            authed,
+            saw_vip_gate,
+            saw_encrypted,
+            best_trial.is_some(),
+            quality
+        ),
+    );
+
+    if let Some(stream) = best_trial {
+        return Ok(stream);
     }
 
     // Official preview fallback (strictly marked `is_trial = true`) when VIP/paid-gated.
@@ -3722,7 +4319,59 @@ mod tests {
         assert_eq!(b.userid, 888999);
         assert_eq!(b.token, "WEB_TOK");
         assert_eq!(b.mid, "777");
+        assert_eq!(b.appid, "1014");
         assert!(looks_like_kugou_cookie("KuGoo=KugooID=888999&t=WEB_TOK"));
+
+        // URL-encoded browser KuGoo cookie + short unrelated `t=` tracker cookie
+        let c = parse_kugou_cookie("t=123; KuGoo=KugooID%3D556677%26a_id%3D3116%26t%3DENC_REAL_TOKEN_99; kg_dfid=DF9; vip_token=VT1; vip_type=6");
+        assert!(c.has_auth());
+        assert_eq!(c.userid, 556677);
+        assert_eq!(c.token, "ENC_REAL_TOKEN_99");
+        assert!(c.is_lite());
+        assert_eq!(c.vip_token, "VT1");
+        assert_eq!(c.vip_type, 6);
+        assert!(looks_like_kugou_cookie("KuGoo=KugooID%3D556677%26t%3DENC_REAL_TOKEN_99"));
+
+        // DevTools tab-separated rows & JSON export
+        let tsv = "KuGoo\tKugooID=4242&t=TSV_TOKEN_123456\t.kugou.com\t/";
+        let d = parse_kugou_cookie(tsv);
+        assert_eq!(d.userid, 4242);
+        assert_eq!(d.token, "TSV_TOKEN_123456");
+
+        let js = r#"[{"name":"userid","value":"7788"},{"name":"token","value":"JSON_TOK_99"}]"#;
+        let e = parse_kugou_cookie(js);
+        assert_eq!(e.userid, 7788);
+        assert_eq!(e.token, "JSON_TOK_99");
+
+        // v6/priv_url skips trial 320/flac and picks full lower-quality stream when available
+        let v6 = json!({
+            "data": [{
+                "info": [
+                    { "quality": "flac", "extname": "flac", "bitrate": 900000, "tracker_url": ["http://cdn/yp/p_1/a.flac"] },
+                    { "quality": "320", "extname": "mp3", "bitrate": 320000, "tracker_url": ["http://cdn/yp/full/a.mp3"] }
+                ]
+            }]
+        });
+        let (full, trial) = parse_v6_priv_url_streams(&v6, KuGouQuality::Flac);
+        assert!(trial.is_some());
+        let full = full.expect("must pick full 320 instead of stopping at trial flac");
+        assert!(!full.is_trial);
+        assert_eq!(full.nominal_bitrate_kbps, 320);
+
+        // Daily recommendations parser accepts song_list / songlist / ori_audio_name
+        let daily = json!({
+            "status": 1,
+            "data": {
+                "songlist": [{
+                    "file_hash": "B3A52A7A958BF0AED0EBFBA2E9A818B7",
+                    "ori_audio_name": "夜曲",
+                    "author_name": "周杰伦"
+                }]
+            }
+        });
+        let dl = parse_daily_song_list(&daily);
+        assert_eq!(dl.len(), 1);
+        assert_eq!(dl[0].name, "夜曲");
     }
 
     #[test]

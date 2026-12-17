@@ -667,10 +667,10 @@ impl AppUi {
                 out_y
             }
             PageRoute::LibForYou => {
-                let heading = if self.settings.playback_backend == PlaybackBackend::Bilibili {
-                    "助眠精选"
-                } else {
-                    "专属推荐"
+                let heading = match self.settings.playback_backend {
+                    PlaybackBackend::Bilibili => "助眠精选",
+                    PlaybackBackend::KuGou => "每日推荐",
+                    _ => "专属推荐",
                 };
                 let c = self.lib_cards.remove("foryou").unwrap_or_default();
                 let out_y = self.draw_cards_page(r, x0, start_y, inner_w, heading, &c, true);
