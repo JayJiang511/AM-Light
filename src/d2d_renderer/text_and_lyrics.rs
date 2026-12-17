@@ -1490,49 +1490,13 @@ impl D2DRenderer {
         }
     }
 
-    pub fn get_or_create_lyrics_unit_layout(
-        &mut self,
-        text: &str,
-        font_size: f32,
-        max_width: f32,
-    ) -> Option<(IDWriteTextLayout, f32, f32, f32)> {
-        let trimmed = text.trim();
-        let trim_u16 = trimmed.encode_utf16().count() as u32;
-        if trimmed.is_empty() || trim_u16 == 0 {
-            return None;
-        }
-        let sz_tenths = (font_size * 10.0).round().clamp(60.0, 1200.0) as u64;
-        let spacing = self.lyrics_latin_letter_spacing;
-        let mut h64: u64 = 0xcbf2_9ce4_8422_2325;
-        for &b in trimmed.as_bytes() {
-            h64 ^= b as u64;
-            h64 = h64.wrapping_mul(0x0100_0000_01b3);
-        }
-        h64 ^= sz_tenths << 32;
-        h64 = h64.wrapping_mul(0x0100_0000_01b3);
-        h64 ^= (spacing.as_u8() as u64 + 1) << 56;
-        h64 = h64.wrapping_mul(0x0100_0000_01b3);
-        h64 ^= self.lyrics_font_rev;
-        h64 = h64.wrapping_mul(0x0100_0000_01b3);
-        if let Some(hit) = self.lyrics_unit_layout_cache.get_touch(&h64) {
-            return Some(hit.clone());
-        }
-        let (unit_lay, _) = self.create_lyrics_text_layout_with_spacing(
-            trimmed,
-            font_size,
-            LYRICS_LATIN_FONT_WEIGHT,
-            max_width,
-            TextAlign::Left,
-            spacing,
-        )?;
-        let u_bounds = Self::hit_test_syllable_rects(&unit_lay, 0, trim_u16, 0.0, 0.0);
-        let (ux, uy, uw) = u_bounds
-            .first()
-            .map(|b| (b.x, b.y, b.w))
-            .unwrap_or((0.0, 0.0, font_size * 0.5));
-        let entry = (unit_lay, ux, uy, uw);
-        self.lyrics_unit_layout_cache.insert(h64, entry.clone(), 256);
-        Some(entry)
+    /// Shapes `layout` once into a zero-clip [`lyrics_glyphs::ShapedLyricLine`] using the shared
+    /// DirectWrite factory (so color emoji runs are detected during shaping, not per frame).
+    pub fn shape_text_layout(
+        &self,
+        layout: &IDWriteTextLayout,
+    ) -> Option<lyrics_glyphs::ShapedLyricLine> {
+        lyrics_glyphs::shape_text_layout(layout, Some(&self.dwrite))
     }
 
     pub fn draw_text_layout_solid(&self, layout: &IDWriteTextLayout, x: f32, y: f32, color: Color) {
@@ -1571,110 +1535,169 @@ impl D2DRenderer {
         }
     }
 
-    /// Draws `layout` clipped to `clip_rect` with a horizontal feathered karaoke sweep gradient!
-    /// Matches `SyncedLyricsViewController.Specs.lineProgressionGradientFeather = 40.0` and RTL direction!
-    pub fn draw_text_layout_feathered_sweep(
+    /// Draws a shaped glyph span with a solid color and **no** rectangular clipping.
+    #[inline]
+    pub fn draw_glyph_span_solid(
         &self,
-        layout: &IDWriteTextLayout,
+        run: &lyrics_glyphs::ShapedGlyphRun,
+        glyph_range: std::ops::Range<usize>,
         origin_x: f32,
         origin_y: f32,
-        clip_rect: RectF,
+        color: Color,
+    ) {
+        if color.a <= 0.001 || glyph_range.is_empty() {
+            return;
+        }
+        let rt: &ID2D1RenderTarget = &self.dc;
+        let brush: &windows::Win32::Graphics::Direct2D::ID2D1Brush = self.brush(color);
+        lyrics_glyphs::draw_glyph_span(rt, run, glyph_range, (origin_x, origin_y), brush);
+    }
+
+    /// Draws a single color-emoji / COLR glyph cluster without falling back for the whole line.
+    pub fn draw_color_glyph_cluster_solid(
+        &self,
+        layout: &IDWriteTextLayout,
+        run: &lyrics_glyphs::ShapedGlyphRun,
+        cluster: &lyrics_glyphs::GlyphCluster,
+        origin_x: f32,
+        origin_y: f32,
+        color: Color,
+    ) {
+        if color.a <= 0.001 || cluster.glyph_range.is_empty() {
+            return;
+        }
+        let rt: &ID2D1RenderTarget = &self.dc;
+        let solid = self.brush(color);
+        lyrics_glyphs::draw_color_glyph_cluster(
+            rt,
+            Some(&self.dwrite),
+            Some(layout),
+            run,
+            cluster,
+            (origin_x, origin_y),
+            None,
+            to_d2d_color(color),
+            solid,
+        );
+    }
+
+    /// Draws a single color-emoji / COLR glyph cluster's monochrome silhouette (for glow emission).
+    pub fn draw_color_glyph_cluster_monochrome(
+        &self,
+        run: &lyrics_glyphs::ShapedGlyphRun,
+        cluster: &lyrics_glyphs::GlyphCluster,
+        origin_x: f32,
+        origin_y: f32,
+        color: Color,
+    ) {
+        if color.a <= 0.001 || cluster.glyph_range.is_empty() {
+            return;
+        }
+        let rt: &ID2D1RenderTarget = &self.dc;
+        let brush: &windows::Win32::Graphics::Direct2D::ID2D1Brush = self.brush(color);
+        lyrics_glyphs::draw_color_glyph_cluster_monochrome(
+            rt,
+            Some(&self.dwrite),
+            run,
+            cluster,
+            (origin_x, origin_y),
+            brush,
+        );
+    }
+
+    /// Draws a shaped glyph span with a horizontal feathered karaoke sweep gradient.
+    ///
+    /// `sweep_rc` is used **only** to compute the linear gradient endpoints — no clip is pushed so
+    /// overhanging strokes and negative-kerned arms (e.g. `You`, `Wave`, italics) are never cut.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_glyph_span_feathered_sweep(
+        &self,
+        run: &lyrics_glyphs::ShapedGlyphRun,
+        glyph_range: std::ops::Range<usize>,
+        origin_x: f32,
+        origin_y: f32,
+        sweep_rc: RectF,
         progress: f32,
         feather_px: f32,
         is_rtl: bool,
         sung_color: Color,
         upcoming_color: Color,
     ) {
-        if clip_rect.w <= 0.2 || clip_rect.h <= 0.2 {
+        if glyph_range.is_empty() || sweep_rc.w <= 0.2 || sweep_rc.h <= 0.2 {
             return;
         }
-        self.push_clip(clip_rect);
         if progress <= 0.001 {
-            self.draw_text_layout_subpixel(layout, origin_x, origin_y, upcoming_color);
-        } else if progress >= 0.999 {
-            self.draw_text_layout_subpixel(layout, origin_x, origin_y, sung_color);
-        } else {
-            let feather = feather_px.min(clip_rect.w * 0.85).max(8.0);
-            let total_travel = clip_rect.w + feather;
-            let (start_pt, end_pt) = if is_rtl {
-                // Right-to-Left karaoke sweep for Arabic / Hebrew lyrics
-                let edge_center = (clip_rect.x + clip_rect.w + feather * 0.5) - progress * total_travel;
-                let gx0 = edge_center + feather * 0.5;
-                let gx1 = (edge_center - feather * 0.5).min(gx0 - 1.0);
-                (pt2(gx0, clip_rect.y), pt2(gx1, clip_rect.y))
-            } else {
-                let edge_center = clip_rect.x - feather * 0.5 + progress * total_travel;
-                let gx0 = edge_center - feather * 0.5;
-                let gx1 = (edge_center + feather * 0.5).max(gx0 + 1.0);
-                (pt2(gx0, clip_rect.y), pt2(gx1, clip_rect.y))
-            };
-            if let Some(grad) = self.get_or_create_linear_grad_2stop(
-                start_pt.X,
-                start_pt.Y,
-                end_pt.X,
-                end_pt.Y,
-                sung_color,
-                upcoming_color,
-            ) {
-                unsafe {
-                    self.dc.DrawTextLayout(
-                        pt2(origin_x, origin_y),
-                        layout,
-                        &grad,
-                        D2D1_DRAW_TEXT_OPTIONS_NO_SNAP
-                            | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
-                    );
-                }
-            }
+            self.draw_glyph_span_solid(run, glyph_range, origin_x, origin_y, upcoming_color);
+            return;
         }
-        self.pop_clip();
+        if progress >= 0.999 {
+            self.draw_glyph_span_solid(run, glyph_range, origin_x, origin_y, sung_color);
+            return;
+        }
+        let feather = feather_px.min(sweep_rc.w * 0.85).max(8.0);
+        let total_travel = sweep_rc.w + feather;
+        let (start_pt, end_pt) = if is_rtl {
+            let edge_center = (sweep_rc.x + sweep_rc.w + feather * 0.5) - progress * total_travel;
+            let gx0 = edge_center + feather * 0.5;
+            let gx1 = (edge_center - feather * 0.5).min(gx0 - 1.0);
+            (pt2(gx0, sweep_rc.y), pt2(gx1, sweep_rc.y))
+        } else {
+            let edge_center = sweep_rc.x - feather * 0.5 + progress * total_travel;
+            let gx0 = edge_center - feather * 0.5;
+            let gx1 = (edge_center + feather * 0.5).max(gx0 + 1.0);
+            (pt2(gx0, sweep_rc.y), pt2(gx1, sweep_rc.y))
+        };
+        if let Some(grad) = self.get_or_create_linear_grad_2stop(
+            start_pt.X,
+            start_pt.Y,
+            end_pt.X,
+            end_pt.Y,
+            sung_color,
+            upcoming_color,
+        ) {
+            let rt: &ID2D1RenderTarget = &self.dc;
+            let brush: &windows::Win32::Graphics::Direct2D::ID2D1Brush = &grad;
+            lyrics_glyphs::draw_glyph_span(rt, run, glyph_range, (origin_x, origin_y), brush);
+        }
     }
 
-    /// Draws glowing emission for an active lyrics word/unit where glow across the already-swept
-    /// body is subdued (`body_alpha`), peaks strongly at the highlight progress frontier (`peak_alpha`),
-    /// and cleanly fades to zero ahead of the frontier (in both LTR and RTL reading directions).
-    /// Routed through `linear_grad_cache` via local frontier span `[frontier - back .. frontier + front]`
-    /// with `CLAMP` extend mode -> ZERO per-char COM gradient creation!
+    /// Draws glowing emission for a shaped glyph span along the active sweep frontier without
+    /// pushing a rectangular clip (`sweep_rc` only computes the gradient endpoints).
     #[allow(clippy::too_many_arguments)]
-    pub fn draw_text_layout_frontier_glow_sweep(
+    pub fn draw_glyph_span_frontier_glow_sweep(
         &self,
-        layout: &IDWriteTextLayout,
+        run: &lyrics_glyphs::ShapedGlyphRun,
+        glyph_range: std::ops::Range<usize>,
         origin_x: f32,
         origin_y: f32,
-        clip_rect: RectF,
+        sweep_rc: RectF,
         progress: f32,
         feather_px: f32,
         is_rtl: bool,
         body_alpha: f32,
         peak_alpha: f32,
     ) {
-        if clip_rect.w <= 0.2 || clip_rect.h <= 0.2 {
+        if glyph_range.is_empty() || sweep_rc.w <= 0.2 || sweep_rc.h <= 0.2 {
             return;
         }
         let body_a = body_alpha.clamp(0.0, 1.0);
         let peak_a = peak_alpha.clamp(0.0, 1.0);
-        if body_a <= 0.005 && peak_a <= 0.005 {
-            return;
-        }
-
-        self.push_clip(clip_rect);
-        if progress <= 0.002 {
-            self.pop_clip();
+        if (body_a <= 0.005 && peak_a <= 0.005) || progress <= 0.002 {
             return;
         }
         if progress >= 0.996 && (peak_a - body_a).abs() <= 0.015 {
-            self.draw_text_layout_subpixel(
-                layout,
+            self.draw_glyph_span_solid(
+                run,
+                glyph_range,
                 origin_x,
                 origin_y,
                 Color::rgba(255, 255, 255, peak_a),
             );
-            self.pop_clip();
             return;
         }
 
         let p = progress.clamp(0.0, 1.0);
-        let w = clip_rect.w.max(2.0);
+        let w = sweep_rc.w.max(2.0);
         let band_back = (feather_px * 0.72 / w).clamp(0.12, 0.55);
         let band_front = (feather_px * 0.34 / w).clamp(0.06, 0.32);
         let p_back = (p - band_back).clamp(0.0, 1.0);
@@ -1685,33 +1708,27 @@ impl D2DRenderer {
         let front_px = (band_front * w).max(1.0);
         let peak_pos = (back_px / (back_px + front_px)).clamp(0.15, 0.90);
         let (x_back, x_front) = if is_rtl {
-            let fx = clip_rect.right() - p * w;
+            let fx = sweep_rc.right() - p * w;
             (fx + back_px, fx - front_px)
         } else {
-            let fx = clip_rect.x + p * w;
+            let fx = sweep_rc.x + p * w;
             (fx - back_px, fx + front_px)
         };
 
         if let Some(grad) = self.get_or_create_frontier_glow_grad(
             x_back,
-            clip_rect.y,
+            sweep_rc.y,
             x_front,
-            clip_rect.y,
+            sweep_rc.y,
             start_a,
             peak_a,
             front_a,
             peak_pos,
         ) {
-            unsafe {
-                self.dc.DrawTextLayout(
-                    pt2(origin_x, origin_y),
-                    layout,
-                    &grad,
-                    D2D1_DRAW_TEXT_OPTIONS_NO_SNAP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
-                );
-            }
+            let rt: &ID2D1RenderTarget = &self.dc;
+            let brush: &windows::Win32::Graphics::Direct2D::ID2D1Brush = &grad;
+            lyrics_glyphs::draw_glyph_span(rt, run, glyph_range, (origin_x, origin_y), brush);
         }
-        self.pop_clip();
     }
 
     /// Pushes an `ID2D1Layer` with a cached smooth cubic vertical alpha-gradient mask
@@ -2000,7 +2017,6 @@ impl D2DRenderer {
 
     pub fn clear_lyrics_line_cache(&mut self) {
         self.lyrics_bmp_cache.clear();
-        self.lyrics_unit_layout_cache.clear();
     }
 
     pub fn release_lyrics_gpu_surfaces(&mut self) {
@@ -2239,7 +2255,6 @@ impl D2DRenderer {
         self.marquee_layout_cache.trim_to(12);
         self.text_width_cache.trim_to(256);
         self.lyrics_bmp_cache.trim_to(14);
-        self.lyrics_unit_layout_cache.trim_to(96);
         self.glass_disp_maps.trim_to(8);
         self.linear_grad_cache.borrow_mut().trim_to(16);
         self.radial_glow_cache.borrow_mut().trim_to(16);

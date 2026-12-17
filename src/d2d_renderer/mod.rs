@@ -304,6 +304,7 @@ mod arc_ring;
 mod aurora_and_media;
 mod core;
 mod glass;
+pub mod lyrics_glyphs;
 mod squircle;
 mod text_and_lyrics;
 mod types;
@@ -583,7 +584,6 @@ pub struct D2DRenderer {
     font_cache: HashMap<FontKey, IDWriteTextFormat>,
     ellipsis_cache: HashMap<FontKey, IDWriteInlineObject>,
     text_layout_cache: IndexLru<u64, IDWriteTextLayout>,
-    lyrics_unit_layout_cache: IndexLru<u64, (IDWriteTextLayout, f32, f32, f32)>,
     marquee_layout_cache: IndexLru<u64, (IDWriteTextLayout, f32)>,
     /// Lightweight numeric-only single-line width cache (zero COM objects retained!).
     text_width_cache: IndexLru<u64, f32>,
@@ -904,7 +904,6 @@ impl Drop for D2DRenderer {
         // Release all DirectWrite formats/layouts/collections referencing our in-memory font loader
         // before unregistering it from the shared DirectWrite factory!
         self.text_layout_cache.clear();
-        self.lyrics_unit_layout_cache.clear();
         self.marquee_layout_cache.clear();
         self.text_width_cache.clear();
         self.marquee_mask_brush = None;

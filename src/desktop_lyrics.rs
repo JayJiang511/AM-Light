@@ -15,33 +15,41 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use crate::d2d_renderer::lyrics_glyphs::{
+    draw_color_glyph_cluster, draw_color_glyph_cluster_monochrome, draw_glyph_span,
+    shape_text_layout, ShapedLyricLine,
+};
 use crate::lyrics::ParsedLyrics;
 use serde::{Deserialize, Serialize};
 
-use windows::core::{s, w, HSTRING};
+use windows::core::{s, w, Interface, HSTRING};
 use windows::Win32::Foundation::{
     CloseHandle, COLORREF, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
 };
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED,
-    D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN, D2D1_PIXEL_FORMAT,
-    D2D_RECT_F, D2D_SIZE_F,
+    D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN, D2D1_GRADIENT_STOP,
+    D2D1_PIXEL_FORMAT, D2D_RECT_F, D2D_SIZE_F,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1CreateFactory, ID2D1Factory, ID2D1RenderTarget, ID2D1SolidColorBrush,
-    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_SMALL,
-    D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
-    D2D1_FEATURE_LEVEL_DEFAULT, D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT,
-    D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT, D2D1_SWEEP_DIRECTION_CLOCKWISE,
-    D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
+    D2D1CreateFactory, ID2D1Brush, ID2D1Factory, ID2D1LinearGradientBrush, ID2D1RenderTarget,
+    ID2D1SolidColorBrush, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_SMALL,
+    D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_DRAW_TEXT_OPTIONS_NONE,
+    D2D1_DRAW_TEXT_OPTIONS_NO_SNAP, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP,
+    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT, D2D1_GAMMA_2_2,
+    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_RENDER_TARGET_PROPERTIES,
+    D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT,
+    D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
 };
 use windows::Win32::Graphics::DirectWrite::{
-    DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout,
-    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-    DWRITE_FONT_WEIGHT, DWRITE_HIT_TEST_METRICS, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-    DWRITE_TEXT_ALIGNMENT, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
-    DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_METRICS, DWRITE_TEXT_RANGE, DWRITE_TRIMMING,
-    DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
+    DWriteCreateFactory, IDWriteFactory, IDWriteFactory2, IDWriteRenderingParams,
+    IDWriteTextFormat, IDWriteTextLayout, DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL,
+    DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT, DWRITE_GRID_FIT_MODE_DISABLED,
+    DWRITE_HIT_TEST_METRICS, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PIXEL_GEOMETRY_FLAT,
+    DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC, DWRITE_TEXT_ALIGNMENT, DWRITE_TEXT_ALIGNMENT_CENTER,
+    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_METRICS,
+    DWRITE_TEXT_RANGE, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+    DWRITE_WORD_WRAPPING_NO_WRAP,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
@@ -1281,6 +1289,7 @@ struct CachedLayout {
     max_w: f32,
     align: DesktopLyricsAlign,
     layout: IDWriteTextLayout,
+    shaped: Option<Arc<ShapedLyricLine>>,
     word_spans: Vec<(f32, f32)>,
     words_sig: u64,
 }
@@ -1298,6 +1307,7 @@ struct CachedFormats {
 pub struct OverlayRenderer {
     d2d: ID2D1Factory,
     dwrite: IDWriteFactory,
+    text_params: Option<IDWriteRenderingParams>,
     wic: IWICImagingFactory,
     surface: Option<RenderSurface>,
     formats: Option<CachedFormats>,
@@ -1495,12 +1505,23 @@ fn measure_word_spans(layout: &IDWriteTextLayout, words: &[DesktopLyricWord]) ->
     out
 }
 
-#[derive(Clone, Copy)]
-struct RenderSlice {
-    clip_l: f32,
-    clip_r: f32,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SpanFill {
+    Unsung,
+    Sung,
+    SweepFrontier,
+}
+
+#[derive(Clone)]
+struct GlyphSpanSlice {
+    run_idx: usize,
+    glyph_range: std::ops::Range<usize>,
     dy: f32,
     active_boost: f32,
+    fill: SpanFill,
+    /// `Some(cluster_idx)` for an individual color-emoji / COLR cluster.
+    color_cluster_idx: Option<usize>,
+    center_x_dip: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -1512,7 +1533,10 @@ enum LayoutSlot {
 }
 
 struct VocalDrawParams<'a> {
+    dwrite: &'a IDWriteFactory,
     layout: &'a IDWriteTextLayout,
+    shaped: Option<&'a ShapedLyricLine>,
+    line_text: &'a str,
     word_spans: &'a [(f32, f32)],
     words: &'a [DesktopLyricWord],
     origin: windows_numerics::Vector2,
@@ -1544,12 +1568,29 @@ impl OverlayRenderer {
                 .map_err(|e| format!("D2D1CreateFactory: {e}"))?;
             let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)
                 .map_err(|e| format!("DWriteCreateFactory: {e}"))?;
+            let text_params: Option<IDWriteRenderingParams> = dwrite
+                .cast::<IDWriteFactory2>()
+                .ok()
+                .and_then(|f2| {
+                    f2.CreateCustomRenderingParams(
+                        1.8,
+                        0.0,
+                        0.0,
+                        0.0,
+                        DWRITE_PIXEL_GEOMETRY_FLAT,
+                        DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC,
+                        DWRITE_GRID_FIT_MODE_DISABLED,
+                    )
+                    .ok()
+                })
+                .and_then(|p2| p2.cast::<IDWriteRenderingParams>().ok());
             let wic: IWICImagingFactory =
                 CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
                     .map_err(|e| format!("WIC factory: {e}"))?;
             Ok(Self {
                 d2d,
                 dwrite,
+                text_params,
                 wic,
                 surface: None,
                 formats: None,
@@ -1595,6 +1636,9 @@ impl OverlayRenderer {
                 .CreateWicBitmapRenderTarget(&bitmap, &props)
                 .map_err(|e| format!("CreateWicBitmapRenderTarget: {e}"))?;
             rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            if let Some(ref params) = self.text_params {
+                rt.SetTextRenderingParams(params);
+            }
             let brush = rt
                 .CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 1.0), None)
                 .map_err(|e| format!("CreateSolidColorBrush: {e}"))?;
@@ -1718,7 +1762,7 @@ impl OverlayRenderer {
         max_h: f32,
         align: DesktopLyricsAlign,
         words: &[DesktopLyricWord],
-    ) -> Result<(IDWriteTextLayout, Vec<(f32, f32)>), String> {
+    ) -> Result<(IDWriteTextLayout, Vec<(f32, f32)>, Option<Arc<ShapedLyricLine>>), String> {
         let (font_size, font_weight, format) = {
             let f = self.formats.as_ref().ok_or("formats missing")?;
             match slot_kind {
@@ -1754,10 +1798,11 @@ impl OverlayRenderer {
                 && c.align == align
                 && c.words_sig == w_sig
             {
-                return Ok((c.layout.clone(), c.word_spans.clone()));
+                return Ok((c.layout.clone(), c.word_spans.clone(), c.shaped.clone()));
             }
         }
         let layout = self.build_layout(text, &format, font_size, max_w, max_h, align)?;
+        let shaped = shape_text_layout(&layout, Some(&self.dwrite)).map(Arc::new);
         let word_spans = if words.is_empty() {
             Vec::new()
         } else {
@@ -1770,6 +1815,7 @@ impl OverlayRenderer {
             max_w,
             align,
             layout: layout.clone(),
+            shaped: shaped.clone(),
             word_spans: word_spans.clone(),
             words_sig: w_sig,
         };
@@ -1778,7 +1824,7 @@ impl OverlayRenderer {
             LayoutSlot::Romaji => self.romaji_layout = Some(entry),
             LayoutSlot::Secondary | LayoutSlot::DuetSecondary => self.secondary_layout = Some(entry),
         }
-        Ok((layout, word_spans))
+        Ok((layout, word_spans, shaped))
     }
 
     pub fn render(&mut self, inp: &OverlayRenderInput<'_>) -> Result<(), String> {
@@ -1832,7 +1878,7 @@ impl OverlayRenderer {
             .and_then(|(t, i)| t.lines.get(i))
             .map(|l| l.words.as_slice())
             .unwrap_or(&[]);
-        let (primary, primary_spans) = self.cached_layout(
+        let (primary, primary_spans, primary_shaped) = self.cached_layout(
             LayoutSlot::Primary,
             inp.frame.primary,
             text_w,
@@ -1960,7 +2006,10 @@ impl OverlayRenderer {
                 rt,
                 brush,
                 &VocalDrawParams {
+                    dwrite: &self.dwrite,
                     layout: &primary,
+                    shaped: primary_shaped.as_deref(),
+                    line_text: inp.frame.primary,
                     word_spans: &primary_spans,
                     words: primary_words,
                     origin: origin1,
@@ -2007,11 +2056,11 @@ impl OverlayRenderer {
                     origin_rom,
                     rom_lay,
                     brush,
-                    D2D1_DRAW_TEXT_OPTIONS_NONE,
+                    D2D1_DRAW_TEXT_OPTIONS_NO_SNAP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
                 );
             }
 
-            if let Some((sec_layout, sec_spans)) = secondary.as_ref() {
+            if let Some((sec_layout, sec_spans, sec_shaped)) = secondary.as_ref() {
                 let origin2 = v2(PAD_X, line2_y);
                 let sec_txt = inp.frame.secondary.unwrap_or("");
                 let cjk_sec = crate::lyrics::cjk_glow_density_scale(sec_txt).clamp(0.68, 1.0);
@@ -2027,7 +2076,10 @@ impl OverlayRenderer {
                             rt,
                             brush,
                             &VocalDrawParams {
+                                dwrite: &self.dwrite,
                                 layout: sec_layout,
+                                shaped: sec_shaped.as_deref(),
+                                line_text: sec_txt,
                                 word_spans: sec_spans,
                                 words: secondary_words,
                                 origin: origin2,
@@ -2059,7 +2111,10 @@ impl OverlayRenderer {
                             rt,
                             brush,
                             &VocalDrawParams {
+                                dwrite: &self.dwrite,
                                 layout: sec_layout,
+                                shaped: sec_shaped.as_deref(),
+                                line_text: sec_txt,
                                 word_spans: sec_spans,
                                 words: secondary_words,
                                 origin: origin2,
@@ -2110,7 +2165,8 @@ impl OverlayRenderer {
                             origin2,
                             sec_layout,
                             brush,
-                            D2D1_DRAW_TEXT_OPTIONS_NONE,
+                            D2D1_DRAW_TEXT_OPTIONS_NO_SNAP
+                                | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
                         );
                     }
                 }
@@ -2130,68 +2186,210 @@ impl OverlayRenderer {
         Ok(())
     }
 
-    fn build_render_slices(p: &VocalDrawParams<'_>) -> Vec<RenderSlice> {
-        let single = vec![RenderSlice {
-            clip_l: 0.0,
-            clip_r: p.w_dip,
-            dy: 0.0,
-            active_boost: 1.0,
-        }];
-        if !p.float_enabled || p.words.is_empty() || p.word_spans.len() != p.words.len() {
-            return single;
-        }
-        let mut items: Vec<(f32, f32, f32)> = Vec::with_capacity(p.words.len());
-        let mut any_lifted = false;
-        for (i, w) in p.words.iter().enumerate() {
-            let (lo, hi) = p.word_spans[i];
-            if hi <= lo {
-                continue;
+    fn word_range_for_u16(text: &str, u16_pos: u32) -> (u32, u32) {
+        let mut cur = 0u32;
+        let mut word_start = 0u32;
+        let mut in_word = false;
+        for ch in text.chars() {
+            let next = cur + ch.len_utf16() as u32;
+            if ch.is_whitespace() {
+                if in_word && u16_pos >= word_start && u16_pos < cur {
+                    return (word_start, cur);
+                }
+                if u16_pos >= cur && u16_pos < next {
+                    return (cur, next);
+                }
+                in_word = false;
+            } else if !in_word {
+                word_start = cur;
+                in_word = true;
             }
-            let raw_dy = eval_word_float_offset_dip(w, p.lyric_time_sec, p.font_size) * p.float_scale;
-            let dy = if raw_dy.abs() < 0.04 { 0.0 } else { raw_dy };
-            if dy != 0.0 {
-                any_lifted = true;
-            }
-            items.push((p.origin.X + lo, p.origin.X + hi, dy));
+            cur = next;
         }
-        if !any_lifted || items.is_empty() {
-            return single;
+        if in_word {
+            (word_start, cur)
+        } else {
+            (u16_pos, u16_pos)
         }
-        items.sort_by(|a, b| a.0.total_cmp(&b.0));
+    }
 
-        let n = items.len();
-        let mut raw_slices: Vec<RenderSlice> = Vec::with_capacity(n);
-        for i in 0..n {
-            let clip_l = if i == 0 {
-                0.0
-            } else {
-                0.5 * (items[i - 1].1 + items[i].0)
-            };
-            let clip_r = if i + 1 == n {
-                p.w_dip
-            } else {
-                0.5 * (items[i].1 + items[i + 1].0)
-            };
-            let dy = items[i].2;
-            let active_boost = if dy < -0.5 { 1.18 } else { 1.0 };
-            if let Some(last) = raw_slices.last_mut() {
-                if (last.dy - dy).abs() < 0.02 && (last.active_boost - active_boost).abs() < 0.01 {
-                    last.clip_r = clip_r;
+    fn build_glyph_slices(
+        shaped: &ShapedLyricLine,
+        p: &VocalDrawParams<'_>,
+        sung_span: Option<(f32, f32)>,
+    ) -> Vec<GlyphSpanSlice> {
+        let _ = (p.word_spans, p.h_dip);
+        let word_dys: Vec<f32> = if p.float_enabled {
+            p.words
+                .iter()
+                .map(|w| {
+                    let raw = eval_word_float_offset_dip(w, p.lyric_time_sec, p.font_size)
+                        * p.float_scale;
+                    if raw.abs() < 0.04 { 0.0 } else { raw }
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        let mut slices: Vec<GlyphSpanSlice> = Vec::new();
+        for (ri, run) in shaped.runs.iter().enumerate() {
+            let run_rtl = run.is_rtl();
+            let pad = run.overhang_margin();
+            for (ci, cl) in run.clusters.iter().enumerate() {
+                if cl.glyph_range.is_empty() {
                     continue;
                 }
+                let dy = if !p.float_enabled || p.words.is_empty() {
+                    0.0
+                } else if run_rtl {
+                    // Keep every glyph of an RTL cursive word locked to one vertical offset.
+                    let (ws, we) = Self::word_range_for_u16(p.line_text, cl.u16_start);
+                    let mut best = 0.0f32;
+                    for (wi, w) in p.words.iter().enumerate() {
+                        let w_end = w.utf16_start.saturating_add(w.utf16_len);
+                        if w_end > ws && w.utf16_start < we {
+                            let d = word_dys[wi];
+                            if d.abs() > best.abs() {
+                                best = d;
+                            }
+                        }
+                    }
+                    best
+                } else {
+                    let cl_end = cl.u16_start.saturating_add(cl.u16_len.max(1));
+                    let mut idx = p
+                        .words
+                        .partition_point(|w| w.utf16_start <= cl.u16_start)
+                        .saturating_sub(1);
+                    let mut matched = false;
+                    if let Some(w) = p.words.get(idx) {
+                        let w_end = w.utf16_start.saturating_add(w.utf16_len);
+                        if cl.u16_start < w_end && cl_end > w.utf16_start {
+                            matched = true;
+                        }
+                    }
+                    if !matched {
+                        if let Some(found) = p.words.iter().position(|w| {
+                            let w_end = w.utf16_start.saturating_add(w.utf16_len);
+                            w.utf16_len > 0 && cl.u16_start < w_end && cl_end > w.utf16_start
+                        }) {
+                            idx = found;
+                            matched = true;
+                        }
+                    }
+                    if matched { word_dys[idx] } else { 0.0 }
+                };
+                let active_boost = if dy < -0.5 { 1.18 } else { 1.0 };
+                let (x_lo, x_hi) = run.cluster_x_bounds(cl);
+                let wl = p.origin.X + x_lo;
+                let wr = p.origin.X + x_hi;
+                let fill = match sung_span {
+                    None => SpanFill::Unsung,
+                    Some((s_lo, s_hi)) => {
+                        let left_clear = s_lo <= 0.01 || s_lo <= wl - pad;
+                        let right_clear = s_hi >= p.w_dip - 0.01 || s_hi >= wr + pad;
+                        if left_clear && right_clear {
+                            SpanFill::Sung
+                        } else if s_hi <= wl - pad || s_lo >= wr + pad {
+                            SpanFill::Unsung
+                        } else {
+                            SpanFill::SweepFrontier
+                        }
+                    }
+                };
+
+                if !cl.is_color_glyph {
+                    if let Some(last) = slices.last_mut() {
+                        if last.color_cluster_idx.is_none()
+                            && last.run_idx == ri
+                            && last.glyph_range.end == cl.glyph_range.start
+                            && last.fill == fill
+                            && (last.dy - dy).abs() < 0.02
+                            && (last.active_boost - active_boost).abs() < 0.01
+                        {
+                            last.glyph_range.end = cl.glyph_range.end;
+                            continue;
+                        }
+                    }
+                }
+                slices.push(GlyphSpanSlice {
+                    run_idx: ri,
+                    glyph_range: cl.glyph_range.clone(),
+                    dy,
+                    active_boost,
+                    fill,
+                    color_cluster_idx: cl.is_color_glyph.then_some(ci),
+                    center_x_dip: 0.5 * (wl + wr),
+                });
             }
-            raw_slices.push(RenderSlice {
-                clip_l,
-                clip_r,
-                dy,
-                active_boost,
-            });
         }
-        if raw_slices.is_empty() {
-            single
-        } else {
-            raw_slices
+        slices
+    }
+
+    unsafe fn make_sweep_gradient(
+        rt: &ID2D1RenderTarget,
+        s_lo: f32,
+        s_hi: f32,
+        w_dip: f32,
+        col_in: D2D1_COLOR_F,
+        col_out: D2D1_COLOR_F,
+    ) -> Option<(ID2D1LinearGradientBrush, f32, f32)> {
+        let half = 0.5f32;
+        if s_lo <= 0.01 {
+            let x0 = s_hi - half;
+            let x1 = s_hi + half;
+            let stops = [
+                D2D1_GRADIENT_STOP { position: 0.0, color: col_in },
+                D2D1_GRADIENT_STOP { position: 1.0, color: col_out },
+            ];
+            let coll = rt
+                .CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)
+                .ok()?;
+            let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                startPoint: v2(x0, 0.0),
+                endPoint: v2(x1, 0.0),
+            };
+            let grad = rt.CreateLinearGradientBrush(&props, None, &coll).ok()?;
+            return Some((grad, x0, x1));
         }
+        if s_hi >= w_dip - 0.01 {
+            let x0 = s_lo - half;
+            let x1 = s_lo + half;
+            let stops = [
+                D2D1_GRADIENT_STOP { position: 0.0, color: col_out },
+                D2D1_GRADIENT_STOP { position: 1.0, color: col_in },
+            ];
+            let coll = rt
+                .CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)
+                .ok()?;
+            let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                startPoint: v2(x0, 0.0),
+                endPoint: v2(x1, 0.0),
+            };
+            let grad = rt.CreateLinearGradientBrush(&props, None, &coll).ok()?;
+            return Some((grad, x0, x1));
+        }
+        let x0 = s_lo - half;
+        let x1 = (s_hi + half).max(x0 + 1.0);
+        let span = (x1 - x0).max(1.0);
+        let p_in_lo = ((s_lo + half - x0) / span).clamp(0.0, 1.0);
+        let p_in_hi = ((s_hi - half - x0) / span).clamp(p_in_lo, 1.0);
+        let stops = [
+            D2D1_GRADIENT_STOP { position: 0.0, color: col_out },
+            D2D1_GRADIENT_STOP { position: p_in_lo, color: col_in },
+            D2D1_GRADIENT_STOP { position: p_in_hi, color: col_in },
+            D2D1_GRADIENT_STOP { position: 1.0, color: col_out },
+        ];
+        let coll = rt
+            .CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)
+            .ok()?;
+        let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+            startPoint: v2(x0, 0.0),
+            endPoint: v2(x1, 0.0),
+        };
+        let grad = rt.CreateLinearGradientBrush(&props, None, &coll).ok()?;
+        Some((grad, x0, x1))
     }
 
     unsafe fn draw_vocal_line(
@@ -2202,56 +2400,247 @@ impl OverlayRenderer {
         let sung_span: Option<(f32, f32)> = match p.sweep {
             Sweep::None => None,
             Sweep::Full => Some((0.0, p.w_dip)),
-            Sweep::Words { word, frac } => {
-                sweep_clip_x(p.layout, p.words, word, frac).map(|(lo, hi)| (p.origin.X + lo, p.origin.X + hi))
-            }
+            Sweep::Words { word, frac } => sweep_clip_x(p.layout, p.words, word, frac)
+                .map(|(lo, hi)| (p.origin.X + lo, p.origin.X + hi)),
         };
-        let slices = Self::build_render_slices(p);
-        let multi_slice = slices.len() > 1;
 
-        // Pass 1: Soft radiant optical glow behind the outline & glyph fill on sung text.
-        if p.glow_enabled && p.glow_intensity > 0.01 {
-            if let Some((s_lo, s_hi)) = sung_span {
-                for sl in &slices {
-                    let g_lo = sl.clip_l.max(s_lo);
-                    let g_hi = sl.clip_r.min(s_hi);
-                    if g_hi - g_lo <= 0.1 {
-                        continue;
-                    }
-                    let need_clip = multi_slice || g_lo > 0.01 || g_hi < p.w_dip - 0.01;
-                    let clip_x = need_clip.then_some((g_lo, g_hi));
-                    Self::draw_optical_glow(
-                        rt,
-                        brush,
-                        p.layout,
-                        v2(p.origin.X, p.origin.Y + sl.dy),
-                        p.h_dip,
-                        p.font_size,
-                        p.sung_rgb,
-                        p.glow_intensity * p.glow_scale * p.cjk_glow_factor * sl.active_boost,
-                        p.opacity * p.sung_alpha_mul,
-                        clip_x,
-                    );
-                }
-            }
-        }
-
-        // Pass 2: Drop shadow + crisp dark outline (drawn over outer glow so light wallpapers stay razor sharp).
-        for sl in &slices {
-            let clip_x = multi_slice.then_some((sl.clip_l, sl.clip_r));
+        let Some(shaped) = p.shaped else {
             Self::draw_legible_text(
                 rt,
                 brush,
                 p.layout,
-                v2(p.origin.X, p.origin.Y + sl.dy),
+                p.origin,
                 p.outline_r,
                 p.opacity,
                 p.outline_enabled,
-                clip_x.map(|(l, r)| (l, r, p.h_dip)),
+                None,
             );
+            let col = if sung_span.is_some() {
+                color(
+                    p.sung_rgb[0],
+                    p.sung_rgb[1],
+                    p.sung_rgb[2],
+                    p.opacity * p.sung_alpha_mul,
+                )
+            } else {
+                color(
+                    p.unsung_rgb[0],
+                    p.unsung_rgb[1],
+                    p.unsung_rgb[2],
+                    p.opacity * p.unsung_alpha_mul,
+                )
+            };
+            brush.SetColor(&col);
+            rt.DrawTextLayout(
+                p.origin,
+                p.layout,
+                brush,
+                D2D1_DRAW_TEXT_OPTIONS_NO_SNAP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+            );
+            return;
+        };
+
+        let slices = Self::build_glyph_slices(shaped, p, sung_span);
+        if slices.is_empty() {
+            return;
+        }
+        let has_frontier = slices.iter().any(|s| s.fill == SpanFill::SweepFrontier);
+        let solid_brush: &ID2D1Brush = brush;
+
+        // Pass 1: Soft radiant optical glow behind the outline & glyph fill (zero `PushAxisAlignedClip`).
+        if p.glow_enabled && p.glow_intensity > 0.01 {
+            if let Some((s_lo, s_hi)) = sung_span {
+                const OUTER_DIRS: [(f32, f32); 12] = [
+                    (1.0, 0.0),
+                    (0.8660, 0.5),
+                    (0.5, 0.8660),
+                    (0.0, 1.0),
+                    (-0.5, 0.8660),
+                    (-0.8660, 0.5),
+                    (-1.0, 0.0),
+                    (-0.8660, -0.5),
+                    (-0.5, -0.8660),
+                    (0.0, -1.0),
+                    (0.5, -0.8660),
+                    (0.8660, -0.5),
+                ];
+                const INNER_DIRS: [(f32, f32); 8] = [
+                    (1.0, 0.0),
+                    (0.7071, 0.7071),
+                    (0.0, 1.0),
+                    (-0.7071, 0.7071),
+                    (-1.0, 0.0),
+                    (-0.7071, -0.7071),
+                    (0.0, -1.0),
+                    (0.7071, -0.7071),
+                ];
+                let glow_rgb = [
+                    p.sung_rgb[0] + (1.0 - p.sung_rgb[0]) * 0.14,
+                    p.sung_rgb[1] + (1.0 - p.sung_rgb[1]) * 0.14,
+                    p.sung_rgb[2] + (1.0 - p.sung_rgb[2]) * 0.14,
+                ];
+                let clear_glow = color(glow_rgb[0], glow_rgb[1], glow_rgb[2], 0.0);
+                for sl in &slices {
+                    if sl.fill == SpanFill::Unsung {
+                        continue;
+                    }
+                    if sl.color_cluster_idx.is_some()
+                        && sl.fill == SpanFill::SweepFrontier
+                        && (sl.center_x_dip < s_lo || sl.center_x_dip > s_hi)
+                    {
+                        continue;
+                    }
+                    let g = (p.glow_intensity * p.glow_scale * p.cjk_glow_factor * sl.active_boost)
+                        .clamp(0.0, 1.25);
+                    if g <= 0.01 {
+                        continue;
+                    }
+                    let op = p.opacity * p.sung_alpha_mul;
+                    let r_out = (p.font_size * 0.21).clamp(4.2, 9.8) * (0.72 + 0.28 * g.min(1.0));
+                    let r_in = (p.font_size * 0.095).clamp(2.2, 4.8) * (0.76 + 0.24 * g.min(1.0));
+                    let a_out = (0.056 * g * op).clamp(0.0, 0.24);
+                    let a_in = (0.11 * g * op).clamp(0.0, 0.36);
+                    let run = &shaped.runs[sl.run_idx];
+                    let base_y = p.origin.Y + sl.dy;
+
+                    for (dirs, radius, alpha) in [
+                        (&OUTER_DIRS[..], r_out, a_out),
+                        (&INNER_DIRS[..], r_in, a_in),
+                    ] {
+                        let ring_col = color(glow_rgb[0], glow_rgb[1], glow_rgb[2], alpha);
+                        if sl.fill == SpanFill::SweepFrontier && sl.color_cluster_idx.is_none() {
+                            if let Some((grad, gx0, gx1)) =
+                                Self::make_sweep_gradient(rt, s_lo, s_hi, p.w_dip, ring_col, clear_glow)
+                            {
+                                let gb: &ID2D1Brush = &grad;
+                                for &(ux, uy) in dirs {
+                                    let dx = ux * radius;
+                                    let dy = uy * radius;
+                                    grad.SetStartPoint(v2(gx0 + dx, 0.0));
+                                    grad.SetEndPoint(v2(gx1 + dx, 0.0));
+                                    draw_glyph_span(
+                                        rt,
+                                        run,
+                                        sl.glyph_range.clone(),
+                                        (p.origin.X + dx, base_y + dy),
+                                        gb,
+                                    );
+                                }
+                            }
+                        } else {
+                            brush.SetColor(&ring_col);
+                            for &(ux, uy) in dirs {
+                                let ox = p.origin.X + ux * radius;
+                                let oy = base_y + uy * radius;
+                                if let Some(ci) = sl.color_cluster_idx {
+                                    draw_color_glyph_cluster_monochrome(
+                                        rt,
+                                        Some(p.dwrite),
+                                        run,
+                                        &run.clusters[ci],
+                                        (ox, oy),
+                                        solid_brush,
+                                    );
+                                } else {
+                                    draw_glyph_span(
+                                        rt,
+                                        run,
+                                        sl.glyph_range.clone(),
+                                        (ox, oy),
+                                        solid_brush,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
 
-        // Pass 3: Unsung base fill + sung accent fill (disjoint at the sweep frontier for pure color).
+        // Pass 2: Drop shadow + crisp dark outline (coalesce adjacent slices sharing `(run_idx, dy)`).
+        const DIRS: [(f32, f32); 8] = [
+            (1.0, 0.0),
+            (0.7071, 0.7071),
+            (0.0, 1.0),
+            (-0.7071, 0.7071),
+            (-1.0, 0.0),
+            (-0.7071, -0.7071),
+            (0.0, -1.0),
+            (0.7071, -0.7071),
+        ];
+        const SOFT_DIRS: [(f32, f32); 4] = [
+            (0.7071, 0.7071),
+            (-0.7071, 0.7071),
+            (-0.7071, -0.7071),
+            (0.7071, -0.7071),
+        ];
+        let shadow_r = p.outline_r * 1.9;
+        let shadow_dy = p.outline_r * 1.4;
+        let draw_legible_span = |run_idx: usize,
+                                 range: &std::ops::Range<usize>,
+                                 color_ci: Option<usize>,
+                                 base_y: f32| {
+            let run = &shaped.runs[run_idx];
+            let tap = |dx: f32, dy: f32| {
+                let ox = p.origin.X + dx;
+                let oy = base_y + dy;
+                if let Some(ci) = color_ci {
+                    draw_color_glyph_cluster_monochrome(
+                        rt,
+                        Some(p.dwrite),
+                        run,
+                        &run.clusters[ci],
+                        (ox, oy),
+                        solid_brush,
+                    );
+                } else {
+                    draw_glyph_span(rt, run, range.clone(), (ox, oy), solid_brush);
+                }
+            };
+            if p.outline_enabled {
+                brush.SetColor(&color(0.0, 0.0, 0.0, 0.13 * p.opacity));
+                for &(ux, uy) in &DIRS {
+                    tap(ux * shadow_r, shadow_dy + uy * shadow_r);
+                }
+                brush.SetColor(&color(0.02, 0.02, 0.03, 0.62 * p.opacity));
+                for &(ux, uy) in &DIRS {
+                    tap(ux * p.outline_r, uy * p.outline_r);
+                }
+            } else {
+                brush.SetColor(&color(0.0, 0.0, 0.0, 0.14 * p.opacity));
+                for &(ux, uy) in &SOFT_DIRS {
+                    tap(ux * p.outline_r * 1.2, p.outline_r * 1.2 + uy * p.outline_r * 0.9);
+                }
+            }
+        };
+        let mut idx = 0usize;
+        while idx < slices.len() {
+            let sl = &slices[idx];
+            if sl.color_cluster_idx.is_some() {
+                draw_legible_span(sl.run_idx, &sl.glyph_range, sl.color_cluster_idx, p.origin.Y + sl.dy);
+                idx += 1;
+                continue;
+            }
+            let mut range = sl.glyph_range.clone();
+            let mut end_idx = idx + 1;
+            while end_idx < slices.len() {
+                let next = &slices[end_idx];
+                if next.color_cluster_idx.is_none()
+                    && next.run_idx == sl.run_idx
+                    && range.end == next.glyph_range.start
+                    && (next.dy - sl.dy).abs() < 0.02
+                {
+                    range.end = next.glyph_range.end;
+                    end_idx += 1;
+                } else {
+                    break;
+                }
+            }
+            draw_legible_span(sl.run_idx, &range, None, p.origin.Y + sl.dy);
+            idx = end_idx;
+        }
+
+        // Pass 3: Unsung base fill + sung accent fill (linear gradient brush on frontier cluster, zero clip).
         let sung_col = color(
             p.sung_rgb[0],
             p.sung_rgb[1],
@@ -2264,227 +2653,65 @@ impl OverlayRenderer {
             p.unsung_rgb[2],
             p.opacity * p.unsung_alpha_mul,
         );
-        for sl in &slices {
-            let origin = v2(p.origin.X, p.origin.Y + sl.dy);
-            match sung_span {
-                None => {
-                    Self::draw_clipped_fill(
-                        rt,
-                        brush,
-                        p.layout,
-                        origin,
-                        unsung_col,
-                        multi_slice.then_some((sl.clip_l, sl.clip_r, p.h_dip)),
-                    );
-                }
-                Some((s_lo, s_hi)) if s_lo <= sl.clip_l + 0.01 && s_hi >= sl.clip_r - 0.01 => {
-                    Self::draw_clipped_fill(
-                        rt,
-                        brush,
-                        p.layout,
-                        origin,
-                        sung_col,
-                        multi_slice.then_some((sl.clip_l, sl.clip_r, p.h_dip)),
-                    );
-                }
-                Some((s_lo, s_hi)) if s_hi <= sl.clip_l + 0.01 || s_lo >= sl.clip_r - 0.01 => {
-                    Self::draw_clipped_fill(
-                        rt,
-                        brush,
-                        p.layout,
-                        origin,
-                        unsung_col,
-                        multi_slice.then_some((sl.clip_l, sl.clip_r, p.h_dip)),
-                    );
-                }
-                Some((s_lo, s_hi)) => {
-                    let g_lo = sl.clip_l.max(s_lo);
-                    let g_hi = sl.clip_r.min(s_hi);
-                    // Unsung left remainder (if RTL or delayed start)
-                    if g_lo - sl.clip_l > 0.05 {
-                        Self::draw_clipped_fill(
-                            rt,
-                            brush,
-                            p.layout,
-                            origin,
-                            unsung_col,
-                            Some((sl.clip_l, g_lo, p.h_dip)),
-                        );
-                    }
-                    // Unsung right remainder
-                    if sl.clip_r - g_hi > 0.05 {
-                        Self::draw_clipped_fill(
-                            rt,
-                            brush,
-                            p.layout,
-                            origin,
-                            unsung_col,
-                            Some((g_hi, sl.clip_r, p.h_dip)),
-                        );
-                    }
-                    // Sung span
-                    if g_hi - g_lo > 0.05 {
-                        Self::draw_clipped_fill(
-                            rt,
-                            brush,
-                            p.layout,
-                            origin,
-                            sung_col,
-                            Some((g_lo, g_hi, p.h_dip)),
-                        );
-                    }
-                }
-            }
-        }
-    }
-
-    #[inline]
-    unsafe fn draw_clipped_fill(
-        rt: &ID2D1RenderTarget,
-        brush: &ID2D1SolidColorBrush,
-        layout: &IDWriteTextLayout,
-        origin: windows_numerics::Vector2,
-        col: D2D1_COLOR_F,
-        clip_x: Option<(f32, f32, f32)>,
-    ) {
-        brush.SetColor(&col);
-        if let Some((l, r, h_dip)) = clip_x {
-            rt.PushAxisAlignedClip(
-                &D2D_RECT_F {
-                    left: l,
-                    top: 0.0,
-                    right: r,
-                    bottom: h_dip,
-                },
-                D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-            );
-            rt.DrawTextLayout(origin, layout, brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
-            rt.PopAxisAlignedClip();
+        let frontier_grad = if has_frontier {
+            sung_span.and_then(|(s_lo, s_hi)| {
+                Self::make_sweep_gradient(rt, s_lo, s_hi, p.w_dip, sung_col, unsung_col)
+                    .map(|(g, _, _)| g)
+            })
         } else {
-            rt.DrawTextLayout(origin, layout, brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
-        }
-    }
-
-    /// Dual-ring soft radial optical bloom behind sung glyphs.
-    /// Shifts any horizontal clip alongside `dx` so neighbouring unsung glyphs never bleed into
-    /// the halo and the halo itself is never hard-cut at word boundaries.
-    #[allow(clippy::too_many_arguments)]
-    unsafe fn draw_optical_glow(
-        rt: &ID2D1RenderTarget,
-        brush: &ID2D1SolidColorBrush,
-        layout: &IDWriteTextLayout,
-        origin: windows_numerics::Vector2,
-        h_dip: f32,
-        font_size: f32,
-        sung_rgb: [f32; 3],
-        intensity: f32,
-        opacity: f32,
-        clip_x: Option<(f32, f32)>,
-    ) {
-        const OUTER_DIRS: [(f32, f32); 12] = [
-            (1.0, 0.0),
-            (0.8660, 0.5),
-            (0.5, 0.8660),
-            (0.0, 1.0),
-            (-0.5, 0.8660),
-            (-0.8660, 0.5),
-            (-1.0, 0.0),
-            (-0.8660, -0.5),
-            (-0.5, -0.8660),
-            (0.0, -1.0),
-            (0.5, -0.8660),
-            (0.8660, -0.5),
-        ];
-        const INNER_DIRS: [(f32, f32); 8] = [
-            (1.0, 0.0),
-            (0.7071, 0.7071),
-            (0.0, 1.0),
-            (-0.7071, 0.7071),
-            (-1.0, 0.0),
-            (-0.7071, -0.7071),
-            (0.0, -1.0),
-            (0.7071, -0.7071),
-        ];
-        let g = intensity.clamp(0.0, 1.25);
-        if g <= 0.01 {
-            return;
-        }
-        // Subtle +14% luminance lift toward white gives the bloom an authentic optical radiance.
-        let glow_rgb = [
-            sung_rgb[0] + (1.0 - sung_rgb[0]) * 0.14,
-            sung_rgb[1] + (1.0 - sung_rgb[1]) * 0.14,
-            sung_rgb[2] + (1.0 - sung_rgb[2]) * 0.14,
-        ];
-        let r_out = (font_size * 0.21).clamp(4.2, 9.8) * (0.72 + 0.28 * g.min(1.0));
-        let r_in = (font_size * 0.095).clamp(2.2, 4.8) * (0.76 + 0.24 * g.min(1.0));
-        let a_out = (0.056 * g * opacity).clamp(0.0, 0.24);
-        let a_in = (0.11 * g * opacity).clamp(0.0, 0.36);
-
-        brush.SetColor(&color(glow_rgb[0], glow_rgb[1], glow_rgb[2], a_out));
-        for (ux, uy) in OUTER_DIRS {
-            let dx = ux * r_out;
-            let dy = uy * r_out;
-            if let Some((l, r)) = clip_x {
-                rt.PushAxisAlignedClip(
-                    &D2D_RECT_F {
-                        left: l + dx,
-                        top: 0.0,
-                        right: r + dx,
-                        bottom: h_dip,
-                    },
-                    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-                );
-                rt.DrawTextLayout(
-                    v2(origin.X + dx, origin.Y + dy),
-                    layout,
+            None
+        };
+        for sl in &slices {
+            let run = &shaped.runs[sl.run_idx];
+            let origin = (p.origin.X, p.origin.Y + sl.dy);
+            if let Some(ci) = sl.color_cluster_idx {
+                let col = match sl.fill {
+                    SpanFill::Sung => sung_col,
+                    SpanFill::Unsung => unsung_col,
+                    SpanFill::SweepFrontier => {
+                        let in_sung = sung_span.is_some_and(|(s_lo, s_hi)| {
+                            sl.center_x_dip >= s_lo && sl.center_x_dip <= s_hi
+                        });
+                        if in_sung { sung_col } else { unsung_col }
+                    }
+                };
+                draw_color_glyph_cluster(
+                    rt,
+                    Some(p.dwrite),
+                    Some(p.layout),
+                    run,
+                    &run.clusters[ci],
+                    origin,
+                    None,
+                    col,
                     brush,
-                    D2D1_DRAW_TEXT_OPTIONS_NONE,
                 );
-                rt.PopAxisAlignedClip();
-            } else {
-                rt.DrawTextLayout(
-                    v2(origin.X + dx, origin.Y + dy),
-                    layout,
-                    brush,
-                    D2D1_DRAW_TEXT_OPTIONS_NONE,
-                );
+                continue;
             }
-        }
-
-        brush.SetColor(&color(glow_rgb[0], glow_rgb[1], glow_rgb[2], a_in));
-        for (ux, uy) in INNER_DIRS {
-            let dx = ux * r_in;
-            let dy = uy * r_in;
-            if let Some((l, r)) = clip_x {
-                rt.PushAxisAlignedClip(
-                    &D2D_RECT_F {
-                        left: l + dx,
-                        top: 0.0,
-                        right: r + dx,
-                        bottom: h_dip,
-                    },
-                    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-                );
-                rt.DrawTextLayout(
-                    v2(origin.X + dx, origin.Y + dy),
-                    layout,
-                    brush,
-                    D2D1_DRAW_TEXT_OPTIONS_NONE,
-                );
-                rt.PopAxisAlignedClip();
-            } else {
-                rt.DrawTextLayout(
-                    v2(origin.X + dx, origin.Y + dy),
-                    layout,
-                    brush,
-                    D2D1_DRAW_TEXT_OPTIONS_NONE,
-                );
+            match sl.fill {
+                SpanFill::Unsung => {
+                    brush.SetColor(&unsung_col);
+                    draw_glyph_span(rt, run, sl.glyph_range.clone(), origin, solid_brush);
+                }
+                SpanFill::Sung => {
+                    brush.SetColor(&sung_col);
+                    draw_glyph_span(rt, run, sl.glyph_range.clone(), origin, solid_brush);
+                }
+                SpanFill::SweepFrontier => {
+                    if let Some(ref grad) = frontier_grad {
+                        let gb: &ID2D1Brush = grad;
+                        draw_glyph_span(rt, run, sl.glyph_range.clone(), origin, gb);
+                    } else {
+                        brush.SetColor(&sung_col);
+                        draw_glyph_span(rt, run, sl.glyph_range.clone(), origin, solid_brush);
+                    }
+                }
             }
         }
     }
 
-    /// Soft drop shadow + optional crisp dark outline under the glyph fill, so lyrics stay readable
-    /// on both white and black wallpapers without any GPU effect (works on software targets).
+    /// Soft drop shadow + optional crisp dark outline under the glyph fill, used for static
+    /// romaji / translation / next-line layouts and the whole-layout fallback.
     #[allow(clippy::too_many_arguments)]
     unsafe fn draw_legible_text(
         rt: &ID2D1RenderTarget,
@@ -4705,5 +4932,89 @@ mod tests {
         assert!(std::fs::metadata(&p_single).map(|m| m.len() > 1200).unwrap_or(false));
 
         assert_eq!(renderer.end_draw_errors(), 0, "zero D2D EndDraw errors");
+    }
+
+    #[test]
+    fn desktop_lyrics_glyph_cluster_float_kerning_rtl_emoji_proof() {
+        let _com = unsafe {
+            let ok = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
+            ok
+        };
+        let mut renderer = OverlayRenderer::new().expect("OverlayRenderer::new");
+        let dump_dir = std::env::var_os("AM_LIGHT_LYRICS_GLYPH_PROOF_DIR")
+            .map(std::path::PathBuf::from);
+        if let Some(ref dir) = dump_dir {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let style = DesktopLyricsStyle {
+            font_size: 48.0,
+            font_weight: FONT_WEIGHT_BOLD,
+            accent: [255, 79, 121],
+            unsung_color: [242, 244, 248],
+            float_enabled: true,
+            glow_enabled: true,
+            glow_intensity: 0.9,
+            outline_enabled: true,
+            ..Default::default()
+        };
+
+        // Per-letter adjacent floating on "YouToWavefi" verifies zero midpoint slicing of `Y` into `o`.
+        let parsed = ParsedLyrics {
+            lines: vec![
+                word_line(
+                    0.0,
+                    &[
+                        ("Y", 0.0, 0.5),
+                        ("o", 0.5, 1.0),
+                        ("u ", 1.0, 1.5),
+                        ("T", 1.5, 2.0),
+                        ("o ", 2.0, 2.5),
+                        ("W", 2.5, 3.0),
+                        ("a", 3.0, 3.5),
+                        ("ve ", 3.5, 4.0),
+                        ("fi", 4.0, 4.5),
+                    ],
+                    None,
+                ),
+                word_line(
+                    5.0,
+                    &[
+                        ("Hello ", 5.0, 5.8),
+                        ("🎵🔥 ", 5.8, 6.8),
+                        ("مرحبا ", 6.8, 7.8),
+                        ("بالعالم", 7.8, 8.8),
+                    ],
+                    None,
+                ),
+            ],
+            ..Default::default()
+        };
+        let track = DesktopLyricsTrack::from_parsed(&parsed);
+        let ta = "Glyph Proof";
+
+        for (t_sec, name) in [(0.35, "11_desktop_lyrics_float_kerning.png"), (7.25, "12_desktop_lyrics_rtl_emoji.png")] {
+            let frame = resolve_frame(Some(&track), ta, t_sec, true);
+            renderer
+                .render(&OverlayRenderInput {
+                    width_px: 960,
+                    height_px: 190,
+                    scale: 1.0,
+                    style: style.clone(),
+                    frame,
+                    track: Some(&track),
+                    hover_t: 0.0,
+                    hovered_button: None,
+                    pressed_button: None,
+                    playing: true,
+                })
+                .expect("desktop render");
+            let (pw, ph, px) = renderer.read_pixels().expect("read_pixels");
+            let ink = px.chunks_exact(4).filter(|p| p[3] > 80).count();
+            assert!(ink > 600, "{name}: expected visible pixels, got {ink}");
+            if let Some(ref dir) = dump_dir {
+                write_png(&dir.join(name), pw, ph, &composite(&px, [14, 14, 18]));
+            }
+        }
+        assert_eq!(renderer.end_draw_errors(), 0, "zero desktop D2D EndDraw errors");
     }
 }

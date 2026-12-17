@@ -1421,7 +1421,6 @@ impl D2DRenderer {
                 font_cache: HashMap::new(),
                 ellipsis_cache: HashMap::new(),
                 text_layout_cache: IndexLru::with_capacity(1024),
-                lyrics_unit_layout_cache: IndexLru::with_capacity(256),
                 marquee_layout_cache: IndexLru::with_capacity(32),
                 text_width_cache: IndexLru::with_capacity(512),
                 thumb_cache: HashMap::new(),

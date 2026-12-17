@@ -1,5 +1,6 @@
 #![cfg(target_os = "windows")]
 
+use crate::d2d_renderer::lyrics_glyphs::{shape_text_layout, ShapedLyricLine};
 use crate::d2d_renderer::{
     eval_marquee_next_wake_sec, eval_marquee_scroll, D2DRenderer, GlassBtnVariant,
     LyricsLatinLetterSpacing, LyricsLineBmpKey, SfIcon, TextAlign, BACKDROP_DIRTY_ALL,
@@ -1274,11 +1275,19 @@ pub struct DisjointUnitCell {
     pub clip_rect: RectF,
 }
 
+/// Precomputed mapping from a shaped [`GlyphCluster`] to its owning [`LyricCharUnit`].
+/// Computed once when a visible line is shaped/measured — never per frame.
 #[derive(Clone, Copy, Debug)]
-struct SubGlyphCell {
-    glyph_rect: RectF,
-    clip_rect: RectF,
+struct ClusterUnitBinding {
+    unit_idx: u32,
+    cell_idx: u16,
     local_u: f32,
+    non_ws_count: u16,
+    is_whitespace: bool,
+    /// Contiguous non-whitespace unit slice of the enclosing word (used to lock RTL cursive runs
+    /// so connected letters always share one `(lift, scale)` and never detach).
+    rtl_word_start: u32,
+    rtl_word_end: u32,
 }
 
 /// Partitions character/word hit-test rectangles into mathematically disjoint clip cells per visual row
@@ -1398,8 +1407,13 @@ struct CachedLyricLineLayout {
     char_cells: Vec<Vec<DisjointUnitCell>>,
     bg_word_cjk_cells: Vec<Vec<DisjointUnitCell>>,
     bg_char_cells: Vec<Vec<DisjointUnitCell>>,
-    word_cjk_sub_glyphs: Vec<Vec<SubGlyphCell>>,
-    bg_word_cjk_sub_glyphs: Vec<Vec<SubGlyphCell>>,
+    shaped_built: bool,
+    main_shaped: Option<ShapedLyricLine>,
+    bg_shaped: Option<ShapedLyricLine>,
+    main_word_bindings: Vec<Vec<ClusterUnitBinding>>,
+    main_char_bindings: Vec<Vec<ClusterUnitBinding>>,
+    bg_word_bindings: Vec<Vec<ClusterUnitBinding>>,
+    bg_char_bindings: Vec<Vec<ClusterUnitBinding>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
@@ -4313,93 +4327,169 @@ impl LyricsViewState {
         cells
     }
 
-    fn query_sub_glyphs_for_layout(
-        lay: &windows::Win32::Graphics::DirectWrite::IDWriteTextLayout,
-        units: &[LyricCharUnit],
-        unit_cells: &[Vec<DisjointUnitCell>],
-    ) -> Vec<Vec<SubGlyphCell>> {
-        units
-            .iter()
-            .enumerate()
-            .map(|(u_idx, cu)| {
-                let Some(cells) = unit_cells.get(u_idx) else {
-                    return Vec::new();
-                };
-                if cells.len() != 1 || cu.utf16_len <= 1 {
-                    return Vec::new();
+    fn is_unit_slice_whitespace(cu: &LyricCharUnit, u16_start: u32, u16_len: u32) -> bool {
+        if u16_len == 0 {
+            return false;
+        }
+        let rel_start = u16_start.saturating_sub(cu.utf16_start);
+        let rel_end = rel_start.saturating_add(u16_len);
+        let mut cur = 0u32;
+        let mut saw_any = false;
+        for ch in cu.ch_str.chars() {
+            let next = cur + ch.len_utf16() as u32;
+            if next > rel_start && cur < rel_end {
+                saw_any = true;
+                if !ch.is_whitespace() {
+                    return false;
                 }
-                let cell = cells[0];
-                let non_ws_chars: Vec<(u32, u32)> = cu
-                    .ch_str
-                    .char_indices()
-                    .filter_map(|(byte_idx, ch)| {
-                        if ch.is_whitespace() {
-                            None
-                        } else {
-                            let u16_off = cu.ch_str[..byte_idx].encode_utf16().count() as u32;
-                            Some((u16_off, ch.len_utf16() as u32))
-                        }
-                    })
-                    .collect();
-                if non_ws_chars.len() <= 1 {
-                    return Vec::new();
-                }
-                let total_chars = non_ws_chars.len();
-                let mut glyphs: Vec<(RectF, f32)> = Vec::with_capacity(total_chars);
-                for (g_idx, (rel_u16, len_u16)) in non_ws_chars.into_iter().enumerate() {
-                    let rects = D2DRenderer::hit_test_syllable_rects(
-                        lay,
-                        cu.utf16_start + rel_u16,
-                        len_u16,
-                        0.0,
-                        0.0,
-                    );
-                    if rects.len() == 1 && rects[0].w > 0.1 && rects[0].h > 0.1 {
-                        let local_u = (g_idx as f32 + 0.5) / (total_chars as f32);
-                        glyphs.push((rects[0], local_u));
-                    }
-                }
-                if glyphs.len() <= 1 {
-                    return Vec::new();
-                }
-                glyphs.sort_by(|a, b| a.0.x.total_cmp(&b.0.x));
-                let n = glyphs.len();
-                let mut out = Vec::with_capacity(n);
-                for k in 0..n {
-                    let (rc, lu) = glyphs[k];
-                    let cl = if k == 0 {
-                        cell.clip_rect.x.min(rc.x - 4.0)
-                    } else {
-                        (glyphs[k - 1].0.right() + rc.x) * 0.5
-                    };
-                    let cr = if k + 1 >= n {
-                        cell.clip_rect.right().max(rc.right() + 4.0)
-                    } else {
-                        (rc.right() + glyphs[k + 1].0.x) * 0.5
-                    };
-                    out.push(SubGlyphCell {
-                        glyph_rect: rc,
-                        clip_rect: RectF::new(
-                            cl,
-                            cell.clip_rect.y,
-                            (cr - cl).max(0.25),
-                            cell.clip_rect.h,
-                        ),
-                        local_u: lu,
-                    });
-                }
-                out
-            })
-            .collect()
+            }
+            cur = next;
+            if cur >= rel_end {
+                break;
+            }
+        }
+        saw_any || cu.ch_str.trim().is_empty()
     }
 
-    /// Lazily measures `HitTestTextRange` cells ONLY for the single active mode (`by_word` OR `char`)
-    /// and ONLY when a word-synced line is actually visible/active (eliminates 50-120ms resize freezes!).
+    /// Maps every shaped [`GlyphCluster`] to its owning [`LyricCharUnit`] and computes logical-order
+    /// `local_u` positions across non-whitespace clusters of each unit (so ligatures such as `fi`
+    /// and combining marks such as `e\u{0301}` count as one atomic cluster).
+    fn bind_clusters_to_units(
+        shaped: Option<&ShapedLyricLine>,
+        units: &[LyricCharUnit],
+        unit_cells: &[Vec<DisjointUnitCell>],
+    ) -> Vec<Vec<ClusterUnitBinding>> {
+        let Some(shaped) = shaped else {
+            return Vec::new();
+        };
+        if units.is_empty() {
+            return Vec::new();
+        }
+        // Group contiguous non-whitespace units for RTL cursive-word locking.
+        let mut word_ranges: Vec<(u32, u32)> = vec![(0, 1); units.len()];
+        let mut wi = 0usize;
+        while wi < units.len() {
+            if units[wi].ch_str.trim().is_empty() {
+                word_ranges[wi] = (wi as u32, (wi + 1) as u32);
+                wi += 1;
+                continue;
+            }
+            let start = wi;
+            while wi < units.len() && !units[wi].ch_str.trim().is_empty() {
+                // Separate when a unit carries trailing whitespace (e.g. `"word "`).
+                let ends_ws = units[wi].ch_str.chars().last().is_some_and(char::is_whitespace);
+                wi += 1;
+                if ends_ws {
+                    break;
+                }
+            }
+            for item in &mut word_ranges[start..wi] {
+                *item = (start as u32, wi as u32);
+            }
+        }
+
+        let mut out: Vec<Vec<ClusterUnitBinding>> = Vec::with_capacity(shaped.runs.len());
+        let mut unit_non_ws_refs: Vec<Vec<(u32, usize, usize, usize)>> = vec![Vec::new(); units.len()];
+
+        for (ri, run) in shaped.runs.iter().enumerate() {
+            let mut row = Vec::with_capacity(run.clusters.len());
+            let run_cy = run.visual_center_y();
+            for (ci, cl) in run.clusters.iter().enumerate() {
+                let mut u_idx = units
+                    .partition_point(|cu| cu.utf16_start <= cl.u16_start)
+                    .saturating_sub(1);
+                if cl.u16_len > 0 {
+                    let cu = &units[u_idx];
+                    if cl.u16_start >= cu.utf16_start + cu.utf16_len {
+                        let cl_end = cl.u16_start.saturating_add(cl.u16_len);
+                        if let Some(found) = units.iter().position(|u| {
+                            u.utf16_len > 0
+                                && u.utf16_start < cl_end
+                                && cl.u16_start < u.utf16_start + u.utf16_len
+                        }) {
+                            u_idx = found;
+                        }
+                    }
+                }
+                let cu = &units[u_idx];
+                let (cx0, cx1) = run.cluster_x_bounds(cl);
+                let cmx = 0.5 * (cx0 + cx1);
+                let cell_idx = match unit_cells.get(u_idx) {
+                    Some(cells) if cells.len() > 1 => cells
+                        .iter()
+                        .enumerate()
+                        .min_by(|(_, a), (_, b)| {
+                            let da_y = (a.raw_rect.center_y() - run_cy).abs();
+                            let db_y = (b.raw_rect.center_y() - run_cy).abs();
+                            let da_x = if cmx >= a.raw_rect.x && cmx <= a.raw_rect.right() {
+                                0.0
+                            } else {
+                                (a.raw_rect.center_x() - cmx).abs()
+                            };
+                            let db_x = if cmx >= b.raw_rect.x && cmx <= b.raw_rect.right() {
+                                0.0
+                            } else {
+                                (b.raw_rect.center_x() - cmx).abs()
+                            };
+                            (da_y * 4.0 + da_x).total_cmp(&(db_y * 4.0 + db_x))
+                        })
+                        .map(|(idx, _)| idx as u16)
+                        .unwrap_or(0),
+                    _ => 0,
+                };
+                let is_whitespace = Self::is_unit_slice_whitespace(cu, cl.u16_start, cl.u16_len);
+                let (rtl_word_start, rtl_word_end) = word_ranges[u_idx];
+                if !is_whitespace {
+                    unit_non_ws_refs[u_idx].push((cl.u16_start, ri, ci, cl.glyph_range.start));
+                }
+                row.push(ClusterUnitBinding {
+                    unit_idx: u_idx as u32,
+                    cell_idx,
+                    local_u: 0.5,
+                    non_ws_count: 0,
+                    is_whitespace,
+                    rtl_word_start,
+                    rtl_word_end,
+                });
+            }
+            out.push(row);
+        }
+
+        for refs in &mut unit_non_ws_refs {
+            if refs.is_empty() {
+                continue;
+            }
+            refs.sort_by_key(|&(u16s, ri, _, gs)| (u16s, ri, gs));
+            let total = refs.len().min(u16::MAX as usize) as u16;
+            let total_f = total as f32;
+            for (k, &(_, ri, ci, _)) in refs.iter().enumerate() {
+                let b = &mut out[ri][ci];
+                b.local_u = (k as f32 + 0.5) / total_f;
+                b.non_ws_count = total;
+            }
+        }
+        out
+    }
+
+    /// Lazily shapes the line once and measures `HitTestTextRange` sweep bounds ONLY for the
+    /// active mode (`by_word` OR `char`) when a word-synced line is actually visible/active.
     fn ensure_line_cells_measured(
         cl: &mut CachedLyricLineLayout,
         line: &crate::lyrics::LyricLine,
         by_word: bool,
+        dwrite: &windows::Win32::Graphics::DirectWrite::IDWriteFactory,
     ) {
+        if !cl.shaped_built {
+            cl.shaped_built = true;
+            if line.has_word_sync {
+                cl.main_shaped = shape_text_layout(&cl.main_layout, Some(dwrite));
+            }
+            if let Some(ref bg_lay) = cl.bg_layout {
+                if !line.bg_syllables.is_empty() {
+                    cl.bg_shaped = shape_text_layout(bg_lay, Some(dwrite));
+                }
+            }
+        }
         if by_word {
             if cl.word_cells_measured {
                 return;
@@ -4408,8 +4498,8 @@ impl LyricsViewState {
             if line.has_word_sync {
                 cl.word_cjk_cells =
                     Self::query_unit_cells_for_layout(&cl.main_layout, &line.word_cjk_units);
-                cl.word_cjk_sub_glyphs = Self::query_sub_glyphs_for_layout(
-                    &cl.main_layout,
+                cl.main_word_bindings = Self::bind_clusters_to_units(
+                    cl.main_shaped.as_ref(),
                     &line.word_cjk_units,
                     &cl.word_cjk_cells,
                 );
@@ -4418,8 +4508,8 @@ impl LyricsViewState {
                 if !line.bg_word_cjk_units.is_empty() {
                     cl.bg_word_cjk_cells =
                         Self::query_unit_cells_for_layout(bg_lay, &line.bg_word_cjk_units);
-                    cl.bg_word_cjk_sub_glyphs = Self::query_sub_glyphs_for_layout(
-                        bg_lay,
+                    cl.bg_word_bindings = Self::bind_clusters_to_units(
+                        cl.bg_shaped.as_ref(),
                         &line.bg_word_cjk_units,
                         &cl.bg_word_cjk_cells,
                     );
@@ -4432,10 +4522,20 @@ impl LyricsViewState {
             cl.char_cells_measured = true;
             if line.has_word_sync {
                 cl.char_cells = Self::query_unit_cells_for_layout(&cl.main_layout, &line.char_units);
+                cl.main_char_bindings = Self::bind_clusters_to_units(
+                    cl.main_shaped.as_ref(),
+                    &line.char_units,
+                    &cl.char_cells,
+                );
             }
             if let Some(ref bg_lay) = cl.bg_layout {
                 if !line.bg_char_units.is_empty() {
                     cl.bg_char_cells = Self::query_unit_cells_for_layout(bg_lay, &line.bg_char_units);
+                    cl.bg_char_bindings = Self::bind_clusters_to_units(
+                        cl.bg_shaped.as_ref(),
+                        &line.bg_char_units,
+                        &cl.bg_char_cells,
+                    );
                 }
             }
         }
@@ -4602,8 +4702,13 @@ impl LyricsViewState {
                 char_cells: Vec::new(),
                 bg_word_cjk_cells: Vec::new(),
                 bg_char_cells: Vec::new(),
-                word_cjk_sub_glyphs: Vec::new(),
-                bg_word_cjk_sub_glyphs: Vec::new(),
+                shaped_built: false,
+                main_shaped: None,
+                bg_shaped: None,
+                main_word_bindings: Vec::new(),
+                main_char_bindings: Vec::new(),
+                bg_word_bindings: Vec::new(),
+                bg_char_bindings: Vec::new(),
             });
         }
         // III.4: Silently snap `y_spring` on first-frame multi-line height backfill OR live lyrics
@@ -4701,9 +4806,14 @@ impl LyricsViewState {
             {
                 continue;
             }
-            // Lazily measure DirectWrite unit cells ONLY for visible word-synced lines in the active mode!
+            // Lazily shape and measure DirectWrite unit sweep rects ONLY for visible word-synced lines!
             if line.has_word_sync || !line.bg_syllables.is_empty() {
-                Self::ensure_line_cells_measured(&mut self.cached_line_layouts[i], line, by_word);
+                Self::ensure_line_cells_measured(
+                    &mut self.cached_line_layouts[i],
+                    line,
+                    by_word,
+                    &r.dwrite,
+                );
             }
             let cl = &self.cached_line_layouts[i];
 
@@ -4855,10 +4965,10 @@ impl LyricsViewState {
                         } else {
                             &cl.char_cells
                         };
-                        let sub_glyphs: &[Vec<SubGlyphCell>] = if by_word {
-                            &cl.word_cjk_sub_glyphs
+                        let main_bindings = if by_word {
+                            &cl.main_word_bindings
                         } else {
-                            &[]
+                            &cl.main_char_bindings
                         };
                         let font_sz = cl.main_font_sz;
                         if let Some(pad_dip) =
@@ -4867,10 +4977,12 @@ impl LyricsViewState {
                             let (peak, has_glow, cjk_frac) = Self::bake_active_line_glyph_emission(
                                 r,
                                 &cl.main_layout,
+                                cl.main_shaped.as_ref(),
+                                main_bindings,
+                                by_word,
                                 font_sz,
                                 units,
                                 unit_cells,
-                                sub_glyphs,
                                 &st.char_lifts,
                                 pad_dip,
                                 pad_dip,
@@ -5223,18 +5335,20 @@ impl LyricsViewState {
                 let main_font_sz = cl.main_font_sz;
 
                 if line.has_word_sync && !main_units.is_empty() {
-                    let main_sub_glyphs: &[Vec<SubGlyphCell>] = if by_word {
-                        &cl.word_cjk_sub_glyphs
+                    let main_bindings = if by_word {
+                        &cl.main_word_bindings
                     } else {
-                        &[]
+                        &cl.main_char_bindings
                     };
                     Self::draw_char_sequence(
                         r,
                         &cl.main_layout,
+                        cl.main_shaped.as_ref(),
+                        main_bindings,
+                        by_word,
                         main_font_sz,
                         main_units,
                         main_cells,
-                        main_sub_glyphs,
                         &st.char_lifts,
                         pl.origin_x,
                         pl.screen_y,
@@ -5277,20 +5391,22 @@ impl LyricsViewState {
                     } else {
                         &cl.bg_char_cells
                     };
-                    let bg_sub_glyphs: &[Vec<SubGlyphCell>] = if by_word {
-                        &cl.bg_word_cjk_sub_glyphs
+                    let bg_bindings = if by_word {
+                        &cl.bg_word_bindings
                     } else {
-                        &[]
+                        &cl.bg_char_bindings
                     };
                     let bg_font_sz = cl.bg_font_sz;
                     if !line.bg_syllables.is_empty() && !bg_units.is_empty() {
                         Self::draw_char_sequence(
                             r,
                             bg_lay,
+                            cl.bg_shaped.as_ref(),
+                            bg_bindings,
+                            by_word,
                             bg_font_sz,
                             bg_units,
                             bg_cells,
-                            bg_sub_glyphs,
                             &st.bg_char_lifts,
                             pl.origin_x,
                             bg_y,
@@ -5402,16 +5518,119 @@ impl LyricsViewState {
     }
 
     /// Renders per-character (`字`) / per-word glyph-exact emissive light into `active_glow_slots[slot]`.
-    /// Default: only explicitly marked / sustained emphasized units glow; non-emphasized units respect
-    /// `non_emph_fx`. Scaled units render via isolated single-unit layouts so neighbors never bleed or clip!
+    #[inline]
+    fn shared_rtl_word_lift(lifts: &[Spring1D], start: u32, end: u32, reduce_motion: bool) -> f32 {
+        if reduce_motion {
+            return 0.0;
+        }
+        let s = start as usize;
+        let e = (end as usize).min(lifts.len());
+        if s >= e {
+            return 0.0;
+        }
+        let mut best = lifts[s].value;
+        for sp in &lifts[s + 1..e] {
+            if sp.value.abs() > best.abs() {
+                best = sp.value;
+            }
+        }
+        best
+    }
+
+    #[inline]
+    fn rtl_word_rect(
+        unit_cells: &[Vec<DisjointUnitCell>],
+        start: u32,
+        end: u32,
+        origin_x: f32,
+        origin_y: f32,
+    ) -> Option<RectF> {
+        let s = start as usize;
+        let e = (end as usize).min(unit_cells.len());
+        let mut lo_x = f32::INFINITY;
+        let mut hi_x = f32::NEG_INFINITY;
+        let mut lo_y = f32::INFINITY;
+        let mut hi_y = f32::NEG_INFINITY;
+        for cells in &unit_cells[s..e] {
+            for c in cells {
+                lo_x = lo_x.min(c.raw_rect.x);
+                hi_x = hi_x.max(c.raw_rect.right());
+                lo_y = lo_y.min(c.raw_rect.y);
+                hi_y = hi_y.max(c.raw_rect.bottom());
+            }
+        }
+        if lo_x.is_finite() && hi_x > lo_x {
+            Some(RectF::new(
+                origin_x + lo_x,
+                origin_y + lo_y,
+                (hi_x - lo_x).max(1.0),
+                (hi_y - lo_y).max(1.0),
+            ))
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    fn rtl_word_sweep_progress(
+        char_units: &[LyricCharUnit],
+        start: u32,
+        end: u32,
+        t_headstart: f64,
+    ) -> f32 {
+        let s = start as usize;
+        let e = (end as usize).min(char_units.len());
+        if s >= e {
+            return 0.0;
+        }
+        let mut w_start = f64::INFINITY;
+        let mut w_end = f64::NEG_INFINITY;
+        for cu in &char_units[s..e] {
+            if cu.end_sec > cu.start_sec {
+                w_start = w_start.min(cu.start_sec);
+                w_end = w_end.max(cu.end_sec);
+            }
+        }
+        if !w_start.is_finite() || w_end <= w_start {
+            return char_units[s].sweep_progress(t_headstart);
+        }
+        ((t_headstart - w_start) / (w_end - w_start)).clamp(0.0, 1.0) as f32
+    }
+
+    #[inline]
+    fn unit_cell_sub_prog(cells: &[DisjointUnitCell], cell_idx: usize, prog: f32) -> f32 {
+        if prog <= 0.001 {
+            return 0.0;
+        }
+        if prog >= 0.996 || cells.len() <= 1 {
+            return prog.clamp(0.0, 1.0);
+        }
+        let sum_w: f32 = cells.iter().map(|c| c.raw_rect.w.max(1.0)).sum::<f32>().max(1.0);
+        let acc_w: f32 = cells[..cell_idx.min(cells.len())]
+            .iter()
+            .map(|c| c.raw_rect.w.max(1.0))
+            .sum();
+        let seg_w = cells
+            .get(cell_idx)
+            .map(|c| c.raw_rect.w.max(1.0))
+            .unwrap_or(1.0);
+        ((prog * sum_w - acc_w) / seg_w).clamp(0.0, 1.0)
+    }
+
+    /// Bakes active-line glyph emission into the active offscreen glow slot using the cached
+    /// whole-line [`ShapedLyricLine`] and zero-clip `draw_glyph_span` submission (no per-character
+    /// `PushAxisAlignedClip` slicing, so negative-kerned/italic overhangs glow seamlessly and
+    /// align 1:1 with [`draw_char_sequence`]).
     #[allow(clippy::too_many_arguments)]
     fn bake_active_line_glyph_emission(
         r: &mut D2DRenderer,
         layout: &windows::Win32::Graphics::DirectWrite::IDWriteTextLayout,
+        shaped: Option<&ShapedLyricLine>,
+        bindings: &[Vec<ClusterUnitBinding>],
+        by_word: bool,
         _font_sz: f32,
         char_units: &[LyricCharUnit],
         unit_cells: &[Vec<DisjointUnitCell>],
-        sub_glyphs: &[Vec<SubGlyphCell>],
         lifts: &[Spring1D],
         local_x: f32,
         local_y: f32,
@@ -5440,14 +5659,38 @@ impl LyricsViewState {
             }
             return (0.0, false, 0.0);
         }
+        let Some(shaped) = shaped else {
+            return (0.0, false, 0.0);
+        };
+        if bindings.len() != shaped.runs.len() {
+            return (0.0, false, 0.0);
+        }
+
+        #[derive(Clone, Copy)]
+        struct UnitGlowEval {
+            prog: f32,
+            body_a: f32,
+            peak_a: f32,
+            lift_y: f32,
+            max_scale_delta: f32,
+            is_cjk: bool,
+            word_dur: f64,
+            latin_char_float_enabled: bool,
+            emph_float_enabled: bool,
+            single_char_float_active: bool,
+            eff_lift_y: f32,
+            single_char_scale: f32,
+            use_cjk_wave: bool,
+        }
 
         let mut peak_emphasis = 0.0f32;
-        let mut has_any_glow = false;
         let mut cjk_glow_weight = 0.0f32;
         let mut total_glow_units = 0usize;
+        let mut evals: Vec<Option<UnitGlowEval>> = Vec::with_capacity(char_units.len());
 
         for (c_idx, cu) in char_units.iter().enumerate() {
-            if cu.utf16_len == 0 {
+            if cu.utf16_len == 0 || unit_cells.get(c_idx).is_none_or(Vec::is_empty) {
+                evals.push(None);
                 continue;
             }
             let plan = eval_lyric_unit_visual_plan_with_fx(
@@ -5459,6 +5702,15 @@ impl LyricsViewState {
                 latin_float_on,
                 false,
             );
+            if !plan.glow_enabled {
+                evals.push(None);
+                continue;
+            }
+            let prog = cu.sweep_progress(t_headstart);
+            if prog <= 0.002 {
+                evals.push(None);
+                continue;
+            }
             let is_emph_glow = if cu.is_explicit_emphasis {
                 tagged_fx.glow
             } else if auto_emphasis && cu.is_sustained {
@@ -5466,14 +5718,6 @@ impl LyricsViewState {
             } else {
                 false
             };
-            if !plan.glow_enabled {
-                continue;
-            }
-            let prog = cu.sweep_progress(t_headstart);
-            if prog <= 0.002 {
-                continue;
-            }
-
             let next_boundary_sec = char_units[c_idx + 1..]
                 .iter()
                 .find(|ncu| ncu.utf16_len > 0 && !ncu.ch_str.trim().is_empty())
@@ -5495,7 +5739,6 @@ impl LyricsViewState {
             } else {
                 (t_headstart - cu.end_sec).max(0.0) as f32
             };
-
             let word_dur = cu.effective_word_dur_sec();
             let dur_factor = if cu.is_explicit_emphasis {
                 (((word_dur - 0.28) / 1.40).clamp(0.75, 1.0)) as f32
@@ -5515,6 +5758,7 @@ impl LyricsViewState {
             let body_a = raw_body_a * cjk_scale;
             let peak_a = raw_peak_a * cjk_scale;
             if body_a <= 0.01 && peak_a <= 0.015 {
+                evals.push(None);
                 continue;
             }
             if cjk_scale < 0.85 {
@@ -5529,161 +5773,11 @@ impl LyricsViewState {
                 },
             );
 
-            let Some(cells) = unit_cells.get(c_idx) else {
-                continue;
-            };
-            if cells.is_empty() {
-                continue;
-            }
             let lift_y = lifts.get(c_idx).map(|sp| sp.value).unwrap_or(0.0);
             let max_scale_delta = (plan.peak_scale - 1.0).max(0.0);
-            let scale_enabled = max_scale_delta > 0.0001;
-            let unit_w: f32 = cells
-                .iter()
-                .map(|c| c.raw_rect.w.max(1.0))
-                .sum::<f32>()
-                .max(1.0);
             let is_cjk = is_cjk_ideographic_unit(&cu.ch_str);
-            let has_sub_glyphs = sub_glyphs.get(c_idx).is_some_and(|v| v.len() > 1);
-            let use_latin_long_float = !is_cjk
-                && cells.len() == 1
-                && prog < 0.996
-                && plan.latin_char_float_enabled
-                && has_sub_glyphs;
-
-            if use_latin_long_float {
-                let cell = cells[0];
-                let gr = RectF::new(
-                    cell.raw_rect.x + local_x,
-                    cell.raw_rect.y + local_y,
-                    cell.raw_rect.w.max(1.0),
-                    cell.raw_rect.h.max(1.0),
-                );
-                let clip_r = RectF::new(
-                    cell.clip_rect.x + local_x,
-                    cell.clip_rect.y + local_y,
-                    cell.clip_rect.w,
-                    cell.clip_rect.h,
-                );
-                let sweep_rc = RectF::new(gr.x, clip_r.y, gr.w, clip_r.h);
-                let feather = (gr.w * 0.48).clamp(8.0, 34.0);
-                let sw = sweep_rc.w.max(2.0);
-                let back_px = (feather * 0.72).clamp(sw * 0.12, sw * 0.55);
-                let front_px = (feather * 0.34).clamp(sw * 0.06, sw * 0.32);
-                let frontier_x = if is_rtl {
-                    sweep_rc.right() - prog * sw
-                } else {
-                    sweep_rc.x + prog * sw
-                };
-                let sgs = &sub_glyphs[c_idx];
-                // Coalesce contiguous already-swept unscaled letters behind the glow frontier into ONE DrawTextLayout,
-                // and skip letters strictly ahead of the glow frontier (where emission alpha == 0.0)!
-                let mut settled_glow_run: Option<(RectF, f32)> = None;
-                let flush_settled_glow = |r: &D2DRenderer, run: &mut Option<(RectF, f32)>| {
-                    if let Some((rc, ly)) = run.take() {
-                        r.set_transform(&Matrix3x2::translation(0.0, ly));
-                        r.push_clip(rc);
-                        r.draw_text_layout_subpixel(
-                            layout,
-                            local_x,
-                            local_y,
-                            Color::rgba(255, 255, 255, body_a * active_w),
-                        );
-                        r.pop_clip();
-                    }
-                };
-                for sg in sgs {
-                    let wl = sg.clip_rect.x + local_x;
-                    let wr = sg.clip_rect.right() + local_x;
-                    let ahead_of_frontier = if is_rtl {
-                        wr <= frontier_x - front_px - 0.5
-                    } else {
-                        wl >= frontier_x + front_px + 0.5
-                    };
-                    if ahead_of_frontier {
-                        continue;
-                    }
-                    let g_lift = eval_latin_char_float_offset_with_scale(
-                        sg.local_u,
-                        prog,
-                        lift_y,
-                        word_dur,
-                        is_rtl,
-                        plan.emph_float_enabled,
-                        lift_scale,
-                    );
-                    let g_scale = if scale_enabled {
-                        1.0 + eval_frontier_scale_delta(sg.local_u, prog, max_scale_delta, is_rtl)
-                    } else {
-                        1.0
-                    };
-                    let behind_frontier = if is_rtl {
-                        wl >= frontier_x + back_px + 0.5
-                    } else {
-                        wr <= frontier_x - back_px - 0.5
-                    };
-                    if behind_frontier && (g_scale - 1.0).abs() < 0.002 {
-                        let sg_r = RectF::new(
-                            wl,
-                            sg.clip_rect.y + local_y,
-                            (wr - wl).max(0.25),
-                            sg.clip_rect.h,
-                        );
-                        if let Some((cur_r, cur_ly)) = settled_glow_run.as_mut() {
-                            if (g_lift - *cur_ly).abs() < 0.04 {
-                                let nx = cur_r.x.min(sg_r.x);
-                                let nr = cur_r.right().max(sg_r.right());
-                                let ny = cur_r.y.min(sg_r.y);
-                                let nb = cur_r.bottom().max(sg_r.bottom());
-                                *cur_r = RectF::new(nx, ny, nr - nx, nb - ny);
-                                has_any_glow = true;
-                                continue;
-                            }
-                        }
-                        flush_settled_glow(r, &mut settled_glow_run);
-                        settled_glow_run = Some((sg_r, g_lift));
-                        has_any_glow = true;
-                        continue;
-                    }
-                    flush_settled_glow(r, &mut settled_glow_run);
-                    let scx = sg.glyph_rect.center_x() + local_x;
-                    let scy = sg.glyph_rect.center_y() + local_y + g_lift;
-                    let xf = Matrix3x2 {
-                        M11: g_scale,
-                        M12: 0.0,
-                        M21: 0.0,
-                        M22: g_scale,
-                        M31: scx * (1.0 - g_scale),
-                        M32: scy * (1.0 - g_scale) + g_lift * g_scale,
-                    };
-                    let sg_clip = RectF::new(
-                        wl,
-                        sg.clip_rect.y + local_y,
-                        (wr - wl).max(0.25),
-                        sg.clip_rect.h,
-                    );
-                    r.set_transform(&xf);
-                    r.push_clip(sg_clip);
-                    r.draw_text_layout_frontier_glow_sweep(
-                        layout,
-                        local_x,
-                        local_y,
-                        sweep_rc,
-                        prog,
-                        feather,
-                        is_rtl,
-                        body_a * active_w,
-                        peak_a * active_w,
-                    );
-                    r.pop_clip();
-                    has_any_glow = true;
-                }
-                flush_settled_glow(r, &mut settled_glow_run);
-                continue;
-            }
-
-            let single_char_latin_float =
-                !is_cjk && !has_sub_glyphs && plan.latin_char_float_enabled;
+            let cells = &unit_cells[c_idx];
+            let single_char_latin_float = !is_cjk && !by_word && plan.latin_char_float_enabled;
             let single_char_word_prog = if single_char_latin_float {
                 cu.parent_word_sweep_progress(t_headstart)
             } else {
@@ -5705,7 +5799,7 @@ impl LyricsViewState {
             } else {
                 lift_y
             };
-            let single_char_scale = if single_char_float_active && scale_enabled {
+            let single_char_scale = if single_char_float_active && max_scale_delta > 0.0001 {
                 1.0 + eval_frontier_scale_delta(
                     cu.word_local_u(),
                     single_char_word_prog,
@@ -5715,87 +5809,366 @@ impl LyricsViewState {
             } else {
                 1.0
             };
-
             let cjk_char_dur = (cu.end_sec - cu.start_sec).max(0.0);
             let use_cjk_wave = is_cjk && frontier_wave && cjk_char_dur >= 0.16 && cells.len() == 1;
-            let mut acc_w = 0.0f32;
-            for cell in cells {
+            evals.push(Some(UnitGlowEval {
+                prog,
+                body_a,
+                peak_a,
+                lift_y,
+                max_scale_delta,
+                is_cjk,
+                word_dur,
+                latin_char_float_enabled: plan.latin_char_float_enabled,
+                emph_float_enabled: plan.emph_float_enabled,
+                single_char_float_active,
+                eff_lift_y,
+                single_char_scale,
+                use_cjk_wave,
+            }));
+        }
+
+        if total_glow_units == 0 {
+            return (0.0, false, 0.0);
+        }
+
+        #[derive(Clone, Copy)]
+        enum GlowBrush {
+            Solid(f32),
+            Frontier {
+                unit_idx: u32,
+                cell_idx: u16,
+                sweep_rc: RectF,
+                prog: f32,
+                feather: f32,
+                body_a: f32,
+                peak_a: f32,
+            },
+        }
+        impl GlowBrush {
+            #[inline]
+            fn same_as(self, other: Self) -> bool {
+                match (self, other) {
+                    (Self::Solid(a), Self::Solid(b)) => (a - b).abs() < 0.004,
+                    (
+                        Self::Frontier {
+                            unit_idx: ua,
+                            cell_idx: ca,
+                            ..
+                        },
+                        Self::Frontier {
+                            unit_idx: ub,
+                            cell_idx: cb,
+                            ..
+                        },
+                    ) => ua == ub && ca == cb,
+                    _ => false,
+                }
+            }
+        }
+        struct GlowBatch {
+            run_idx: usize,
+            glyph_range: std::ops::Range<usize>,
+            lift: f32,
+            brush: GlowBrush,
+        }
+        let flush_glow = |r: &D2DRenderer, batch: &mut Option<GlowBatch>| {
+            if let Some(b) = batch.take() {
+                let run = &shaped.runs[b.run_idx];
+                r.set_transform(&Matrix3x2::translation(0.0, b.lift));
+                match b.brush {
+                    GlowBrush::Solid(alpha) => {
+                        r.draw_glyph_span_solid(
+                            run,
+                            b.glyph_range,
+                            local_x,
+                            local_y,
+                            Color::rgba(255, 255, 255, alpha),
+                        );
+                    }
+                    GlowBrush::Frontier {
+                        sweep_rc,
+                        prog,
+                        feather,
+                        body_a,
+                        peak_a,
+                        ..
+                    } => {
+                        r.draw_glyph_span_frontier_glow_sweep(
+                            run,
+                            b.glyph_range,
+                            local_x,
+                            local_y,
+                            sweep_rc,
+                            prog,
+                            feather,
+                            is_rtl,
+                            body_a,
+                            peak_a,
+                        );
+                    }
+                }
+            }
+        };
+
+        let mut batch: Option<GlowBatch> = None;
+        let mut has_any_glow = false;
+
+        for (ri, run) in shaped.runs.iter().enumerate() {
+            let run_bindings = &bindings[ri];
+            let run_rtl = run.is_rtl();
+            let overhang = run.overhang_margin();
+            for (ci, cl) in run.clusters.iter().enumerate() {
+                let Some(&bind) = run_bindings.get(ci) else {
+                    flush_glow(r, &mut batch);
+                    continue;
+                };
+                let u_idx = bind.unit_idx as usize;
+                let Some(ev) = evals.get(u_idx).and_then(|e| *e) else {
+                    flush_glow(r, &mut batch);
+                    continue;
+                };
+                let cells = &unit_cells[u_idx];
+                let cell_idx = (bind.cell_idx as usize).min(cells.len() - 1);
+                let cell = cells[cell_idx];
                 let gr = RectF::new(
                     cell.raw_rect.x + local_x,
                     cell.raw_rect.y + local_y,
-                    cell.raw_rect.w,
-                    cell.raw_rect.h,
+                    cell.raw_rect.w.max(1.0),
+                    cell.raw_rect.h.max(1.0),
                 );
-                let clip_r = RectF::new(
-                    cell.clip_rect.x + local_x,
-                    cell.clip_rect.y + local_y,
-                    cell.clip_rect.w,
-                    cell.clip_rect.h,
-                );
-                let seg_w = gr.w.max(1.0);
-                let sub_prog = if prog >= 0.996 {
-                    1.0
+                let sweep_rc = RectF::new(gr.x, cell.clip_rect.y + local_y, gr.w, cell.clip_rect.h);
+                let feather = (gr.w * 0.48).clamp(8.0, 34.0);
+                let body_eff = ev.body_a * active_w;
+                let peak_eff = ev.peak_a * active_w;
+                let scale_enabled = ev.max_scale_delta > 0.0001;
+                let (cx0, cx1) = run.cluster_x_bounds(cl);
+                let wl = local_x + cx0;
+                let wr = local_x + cx1;
+
+                let use_latin_long_float = by_word
+                    && !ev.is_cjk
+                    && !run_rtl
+                    && cells.len() == 1
+                    && ev.prog < 0.996
+                    && ev.latin_char_float_enabled
+                    && bind.non_ws_count > 1;
+
+                let (g_lift, g_scale, g_shear, scx, scy, brush) = if use_latin_long_float {
+                    if bind.is_whitespace {
+                        flush_glow(r, &mut batch);
+                        continue;
+                    }
+                    let sw = sweep_rc.w.max(2.0);
+                    let back_px = (feather * 0.72).clamp(sw * 0.12, sw * 0.55);
+                    let front_px = (feather * 0.34).clamp(sw * 0.06, sw * 0.32);
+                    let frontier_x = if is_rtl {
+                        sweep_rc.right() - ev.prog * sw
+                    } else {
+                        sweep_rc.x + ev.prog * sw
+                    };
+                    let ahead = if is_rtl {
+                        wr <= frontier_x - front_px - overhang
+                    } else {
+                        wl >= frontier_x + front_px + overhang
+                    };
+                    if ahead {
+                        flush_glow(r, &mut batch);
+                        continue;
+                    }
+                    let g_lift = eval_latin_char_float_offset_with_scale(
+                        bind.local_u,
+                        ev.prog,
+                        ev.lift_y,
+                        ev.word_dur,
+                        is_rtl,
+                        ev.emph_float_enabled,
+                        lift_scale,
+                    );
+                    let g_scale = if scale_enabled {
+                        1.0 + eval_frontier_scale_delta(
+                            bind.local_u,
+                            ev.prog,
+                            ev.max_scale_delta,
+                            is_rtl,
+                        )
+                    } else {
+                        1.0
+                    };
+                    let behind = if is_rtl {
+                        wl >= frontier_x + back_px + overhang
+                    } else {
+                        wr <= frontier_x - back_px - overhang
+                    };
+                    let br = if behind {
+                        GlowBrush::Solid(body_eff)
+                    } else {
+                        GlowBrush::Frontier {
+                            unit_idx: bind.unit_idx,
+                            cell_idx: cell_idx as u16,
+                            sweep_rc,
+                            prog: ev.prog,
+                            feather,
+                            body_a: body_eff,
+                            peak_a: peak_eff,
+                        }
+                    };
+                    (g_lift, g_scale, 0.0, 0.5 * (wl + wr), gr.center_y(), br)
                 } else {
-                    ((prog * unit_w - acc_w) / seg_w).clamp(0.0, 1.0)
+                    let sub_prog = Self::unit_cell_sub_prog(cells, cell_idx, ev.prog);
+                    if sub_prog <= 0.002 {
+                        flush_glow(r, &mut batch);
+                        continue;
+                    }
+                    let (eff_lift, c_scale, c_shear, px, py) = if run_rtl && !by_word {
+                        let shared_lift = Self::shared_rtl_word_lift(
+                            lifts,
+                            bind.rtl_word_start,
+                            bind.rtl_word_end,
+                            false,
+                        );
+                        let wrc = Self::rtl_word_rect(
+                            unit_cells,
+                            bind.rtl_word_start,
+                            bind.rtl_word_end,
+                            local_x,
+                            local_y,
+                        )
+                        .unwrap_or(gr);
+                        let w_prog = Self::rtl_word_sweep_progress(
+                            char_units,
+                            bind.rtl_word_start,
+                            bind.rtl_word_end,
+                            t_headstart,
+                        );
+                        let w_scale = if scale_enabled && w_prog > 0.002 && w_prog < 0.996 {
+                            1.0 + eval_frontier_scale_delta(0.5, w_prog, ev.max_scale_delta, true)
+                        } else {
+                            1.0
+                        };
+                        (shared_lift, w_scale, 0.0, wrc.center_x(), wrc.center_y())
+                    } else {
+                        let c_scale = if ev.single_char_float_active && !run_rtl {
+                            ev.single_char_scale
+                        } else if scale_enabled && ev.prog < 0.996 && cells.len() == 1 {
+                            1.0 + eval_frontier_scale_delta(
+                                0.5,
+                                sub_prog,
+                                ev.max_scale_delta,
+                                is_rtl,
+                            )
+                        } else {
+                            1.0
+                        };
+                        let base_lift = if run_rtl { ev.lift_y } else { ev.eff_lift_y };
+                        let (c_lift, c_shear) = if ev.use_cjk_wave && ev.prog < 0.996 {
+                            eval_restrained_cjk_wave_motion(base_lift, gr.w, sub_prog, is_rtl, true)
+                        } else {
+                            (base_lift, 0.0)
+                        };
+                        (c_lift, c_scale, c_shear, gr.center_x(), gr.center_y())
+                    };
+                    let br = if sub_prog >= 0.996 && (peak_eff - body_eff).abs() <= 0.015 {
+                        GlowBrush::Solid(peak_eff)
+                    } else {
+                        GlowBrush::Frontier {
+                            unit_idx: bind.unit_idx,
+                            cell_idx: cell_idx as u16,
+                            sweep_rc,
+                            prog: sub_prog,
+                            feather,
+                            body_a: body_eff,
+                            peak_a: peak_eff,
+                        }
+                    };
+                    (eff_lift, c_scale, c_shear, px, py, br)
                 };
-                acc_w += seg_w;
-                if sub_prog <= 0.002 {
+
+                has_any_glow = true;
+                if !cl.is_color_glyph
+                    && (g_scale - 1.0).abs() < 0.002
+                    && g_shear.abs() < 0.0005
+                {
+                    if let Some(cur) = batch.as_mut() {
+                        if cur.run_idx == ri
+                            && cur.glyph_range.end == cl.glyph_range.start
+                            && (g_lift - cur.lift).abs() < 0.04
+                            && cur.brush.same_as(brush)
+                        {
+                            cur.glyph_range.end = cl.glyph_range.end;
+                            continue;
+                        }
+                    }
+                    flush_glow(r, &mut batch);
+                    batch = Some(GlowBatch {
+                        run_idx: ri,
+                        glyph_range: cl.glyph_range.clone(),
+                        lift: g_lift,
+                        brush,
+                    });
                     continue;
                 }
 
-                let c_scale = if single_char_float_active {
-                    single_char_scale
-                } else if scale_enabled && prog < 0.996 && cells.len() == 1 {
-                    1.0 + eval_frontier_scale_delta(0.5, sub_prog, max_scale_delta, is_rtl)
-                } else {
-                    1.0
-                };
-                // English/Latin words NEVER receive shear distortion; CJK applies restrained localized frontier wave ONLY when enabled!
-                let (c_lift, c_shear) = if use_cjk_wave && prog < 0.996 {
-                    eval_restrained_cjk_wave_motion(eff_lift_y, gr.w, sub_prog, is_rtl, true)
-                } else {
-                    (eff_lift_y, 0.0)
-                };
-                let scx = gr.center_x();
-                let scy = gr.center_y();
+                flush_glow(r, &mut batch);
                 r.set_transform(&Matrix3x2 {
-                    M11: c_scale,
-                    M12: c_shear,
+                    M11: g_scale,
+                    M12: g_shear,
                     M21: 0.0,
-                    M22: c_scale,
-                    M31: scx * (1.0 - c_scale),
-                    M32: scy * (1.0 - c_scale) + c_lift - scx * c_shear,
+                    M22: g_scale,
+                    M31: scx * (1.0 - g_scale),
+                    M32: scy * (1.0 - g_scale) + g_lift - scx * g_shear,
                 });
-                let adj_clip = RectF::new(
-                    clip_r.x,
-                    clip_r.y - 8.0,
-                    clip_r.w.max(0.25),
-                    clip_r.h + 16.0,
-                );
-                r.push_clip(adj_clip);
-                let sweep_rc = RectF::new(gr.x, clip_r.y, gr.w, clip_r.h);
-                let feather = (gr.w * 0.48).clamp(8.0, 34.0);
-                r.draw_text_layout_frontier_glow_sweep(
-                    layout,
-                    local_x,
-                    local_y,
-                    sweep_rc,
-                    sub_prog,
-                    feather,
-                    is_rtl,
-                    body_a * active_w,
-                    peak_a * active_w,
-                );
-                r.pop_clip();
-                has_any_glow = true;
+                if cl.is_color_glyph {
+                    let a = match brush {
+                        GlowBrush::Solid(v) => v,
+                        GlowBrush::Frontier { body_a, peak_a, .. } => body_a.max(peak_a),
+                    };
+                    r.draw_color_glyph_cluster_monochrome(
+                        run,
+                        cl,
+                        local_x,
+                        local_y,
+                        Color::rgba(255, 255, 255, a),
+                    );
+                } else {
+                    match brush {
+                        GlowBrush::Solid(alpha) => {
+                            r.draw_glyph_span_solid(
+                                run,
+                                cl.glyph_range.clone(),
+                                local_x,
+                                local_y,
+                                Color::rgba(255, 255, 255, alpha),
+                            );
+                        }
+                        GlowBrush::Frontier {
+                            sweep_rc,
+                            prog,
+                            feather,
+                            body_a,
+                            peak_a,
+                            ..
+                        } => {
+                            r.draw_glyph_span_frontier_glow_sweep(
+                                run,
+                                cl.glyph_range.clone(),
+                                local_x,
+                                local_y,
+                                sweep_rc,
+                                prog,
+                                feather,
+                                is_rtl,
+                                body_a,
+                                peak_a,
+                            );
+                        }
+                    }
+                }
             }
         }
+        flush_glow(r, &mut batch);
         r.reset_transform();
-        let cjk_frac = if total_glow_units == 0 {
-            0.0
-        } else {
-            (cjk_glow_weight / (total_glow_units as f32)).clamp(0.0, 1.0)
-        };
+        let cjk_frac = (cjk_glow_weight / (total_glow_units as f32)).clamp(0.0, 1.0);
         (peak_emphasis, has_any_glow, cjk_frac)
     }
 
@@ -5803,10 +6176,12 @@ impl LyricsViewState {
     fn draw_char_sequence(
         r: &mut D2DRenderer,
         layout: &windows::Win32::Graphics::DirectWrite::IDWriteTextLayout,
+        shaped: Option<&ShapedLyricLine>,
+        bindings: &[Vec<ClusterUnitBinding>],
+        by_word: bool,
         _font_sz: f32,
         char_units: &[LyricCharUnit],
         unit_cells: &[Vec<DisjointUnitCell>],
-        unit_sub_glyphs: &[Vec<SubGlyphCell>],
         lifts: &[Spring1D],
         origin_x: f32,
         origin_y: f32,
@@ -5827,44 +6202,40 @@ impl LyricsViewState {
         sung_col: Color,
         up_col: Color,
     ) {
-        // `(clip_rect, lift_y, is_sung)` batch for unscaled contiguous glyphs on the same visual row!
-        let mut solid_run: Option<(RectF, f32, bool)> = None;
-        let flush_run = |r: &D2DRenderer, run: &mut Option<(RectF, f32, bool)>| {
-            if let Some((clip_r, ly, is_sung)) = run.take() {
-                r.set_transform(&Matrix3x2 {
-                    M11: combined_scale,
-                    M12: 0.0,
-                    M21: 0.0,
-                    M22: combined_scale,
-                    M31: pivot_x * (1.0 - combined_scale),
-                    M32: pivot_y * (1.0 - combined_scale) + ly * combined_scale,
-                });
-                r.push_clip(clip_r);
-                r.draw_text_layout_subpixel(
-                    layout,
-                    origin_x,
-                    origin_y,
-                    if is_sung { sung_col } else { up_col },
-                );
-                r.pop_clip();
-            }
+        let Some(shaped) = shaped else {
+            r.draw_text_layout_subpixel(layout, origin_x, origin_y, sung_col);
+            return;
         };
+        if bindings.len() != shaped.runs.len() {
+            r.draw_text_layout_subpixel(layout, origin_x, origin_y, sung_col);
+            return;
+        }
 
+        #[derive(Clone, Copy)]
+        struct UnitDrawEval {
+            prog: f32,
+            lift_y: f32,
+            max_scale_delta: f32,
+            is_cjk: bool,
+            word_dur: f64,
+            latin_char_float_enabled: bool,
+            emph_float_enabled: bool,
+            single_char_float_active: bool,
+            eff_lift_y: f32,
+            single_char_scale: f32,
+            use_cjk_wave: bool,
+        }
+
+        let mut evals: Vec<Option<UnitDrawEval>> = Vec::with_capacity(char_units.len());
         for (c_idx, cu) in char_units.iter().enumerate() {
-            if cu.utf16_len == 0 {
-                continue;
-            }
-            let Some(cells) = unit_cells.get(c_idx) else {
-                continue;
-            };
-            if cells.is_empty() {
+            if cu.utf16_len == 0 || unit_cells.get(c_idx).is_none_or(Vec::is_empty) {
+                evals.push(None);
                 continue;
             }
             let lift_y = lifts
                 .get(c_idx)
                 .map(|sp| if reduce_motion { 0.0 } else { sp.value })
                 .unwrap_or(0.0);
-
             let prog = cu.sweep_progress(t_headstart);
             let plan = eval_lyric_unit_visual_plan_with_fx(
                 cu,
@@ -5880,12 +6251,9 @@ impl LyricsViewState {
             } else {
                 0.0
             };
-            let scale_enabled = max_scale_delta > 0.0001;
             let is_cjk = is_cjk_ideographic_unit(&cu.ch_str);
             let word_dur = cu.effective_word_dur_sec();
-            let has_sub_glyphs = unit_sub_glyphs.get(c_idx).is_some_and(|v| v.len() > 1);
-            let single_char_latin_float =
-                !is_cjk && !has_sub_glyphs && plan.latin_char_float_enabled;
+            let single_char_latin_float = !is_cjk && !by_word && plan.latin_char_float_enabled;
             let single_char_word_prog = if single_char_latin_float {
                 cu.parent_word_sweep_progress(t_headstart)
             } else {
@@ -5907,7 +6275,7 @@ impl LyricsViewState {
             } else {
                 lift_y
             };
-            let single_char_scale = if single_char_float_active && scale_enabled {
+            let single_char_scale = if single_char_float_active && max_scale_delta > 0.0001 {
                 1.0 + eval_frontier_scale_delta(
                     cu.word_local_u(),
                     single_char_word_prog,
@@ -5917,353 +6285,429 @@ impl LyricsViewState {
             } else {
                 1.0
             };
-
-            // Fast batch path for unscaled completely unsung/sung units using strictly disjoint clip cells
-            // (still applies parent-word weak/emphasis staggered vertical float when `lyrics_latin_by_word == false`!)
-            if prog <= 0.002 || prog >= 0.996 {
-                let is_sung = prog >= 0.996;
-                if (single_char_scale - 1.0).abs() < 0.002 {
-                    for cell in cells {
-                        let p_clip = RectF::new(
-                            cell.clip_rect.x + origin_x,
-                            cell.clip_rect.y + origin_y,
-                            cell.clip_rect.w,
-                            cell.clip_rect.h,
-                        );
-                        if let Some((cur, cur_ly, cur_sung)) = solid_run.as_mut() {
-                            if *cur_sung == is_sung
-                                && (p_clip.y - cur.y).abs() < 2.0
-                                && (eff_lift_y - *cur_ly).abs() < 0.002
-                            {
-                                let nx = cur.x.min(p_clip.x);
-                                let nr = cur.right().max(p_clip.right());
-                                let ny = cur.y.min(p_clip.y);
-                                let nb = cur.bottom().max(p_clip.bottom());
-                                *cur = RectF::new(nx, ny, nr - nx, nb - ny);
-                                continue;
-                            }
-                        }
-                        flush_run(r, &mut solid_run);
-                        solid_run = Some((p_clip, eff_lift_y, is_sung));
-                    }
-                } else {
-                    flush_run(r, &mut solid_run);
-                    let col = if is_sung { sung_col } else { up_col };
-                    for cell in cells {
-                        let gr = RectF::new(
-                            cell.raw_rect.x + origin_x,
-                            cell.raw_rect.y + origin_y,
-                            cell.raw_rect.w,
-                            cell.raw_rect.h,
-                        );
-                        let clip_r = RectF::new(
-                            cell.clip_rect.x + origin_x,
-                            cell.clip_rect.y + origin_y,
-                            cell.clip_rect.w,
-                            cell.clip_rect.h,
-                        );
-                        let scx = gr.center_x();
-                        let scy = gr.center_y();
-                        r.set_transform(&Matrix3x2 {
-                            M11: combined_scale * single_char_scale,
-                            M12: 0.0,
-                            M21: 0.0,
-                            M22: combined_scale * single_char_scale,
-                            M31: pivot_x * (1.0 - combined_scale)
-                                + scx * (1.0 - single_char_scale) * combined_scale,
-                            M32: pivot_y * (1.0 - combined_scale)
-                                + (scy * (1.0 - single_char_scale) + eff_lift_y) * combined_scale,
-                        });
-                        let adj_clip = RectF::new(
-                            clip_r.x,
-                            clip_r.y - 8.0,
-                            clip_r.w.max(0.25),
-                            clip_r.h + 16.0,
-                        );
-                        r.push_clip(adj_clip);
-                        r.draw_text_layout_subpixel(layout, origin_x, origin_y, col);
-                        r.pop_clip();
-                    }
-                }
-                continue;
-            }
-
-            flush_run(r, &mut solid_run);
-
-            let sum_w: f32 = cells
-                .iter()
-                .map(|c| c.raw_rect.w.max(1.0))
-                .sum::<f32>()
-                .max(1.0);
-            let use_latin_long_float = !is_cjk
-                && cells.len() == 1
-                && plan.latin_char_float_enabled
-                && has_sub_glyphs;
             let cjk_char_dur = (cu.end_sec - cu.start_sec).max(0.0);
-            let use_cjk_localized_wave =
-                is_cjk && frontier_wave && !reduce_motion && cjk_char_dur >= 0.16 && cells.len() == 1;
+            let use_cjk_wave = is_cjk
+                && frontier_wave
+                && !reduce_motion
+                && cjk_char_dur >= 0.16
+                && unit_cells[c_idx].len() == 1;
+            evals.push(Some(UnitDrawEval {
+                prog,
+                lift_y,
+                max_scale_delta,
+                is_cjk,
+                word_dur,
+                latin_char_float_enabled: plan.latin_char_float_enabled,
+                emph_float_enabled: plan.emph_float_enabled,
+                single_char_float_active,
+                eff_lift_y,
+                single_char_scale,
+                use_cjk_wave,
+            }));
+        }
 
-            if use_latin_long_float {
-                let cell = cells[0];
-                let gr = RectF::new(
-                    cell.raw_rect.x + origin_x,
-                    cell.raw_rect.y + origin_y,
-                    cell.raw_rect.w.max(1.0),
-                    cell.raw_rect.h.max(1.0),
-                );
-                let clip_r = RectF::new(
-                    cell.clip_rect.x + origin_x,
-                    cell.clip_rect.y + origin_y,
-                    cell.clip_rect.w,
-                    cell.clip_rect.h,
-                );
-                let word_sweep_rc = RectF::new(gr.x, clip_r.y, gr.w, clip_r.h);
-                let feather = (gr.w * 0.48).clamp(6.0, 34.0);
-                let sgs = &unit_sub_glyphs[c_idx];
-
-                // English/Latin word staggered per-character vertical float (ZERO shear/stretch):
-                // - Non-emphasized (>= 0.80s): subtle weak 1.1..=1.6 DIP, zero glow, 1.0× scale.
-                // - Emphasized: emphasis-tier 2.2..=2.8 DIP, paired with glow + 1.14× scale.
-                let eff_feather = feather.min(word_sweep_rc.w * 0.85).max(8.0);
-                let total_travel = word_sweep_rc.w + eff_feather;
-                let edge_center = if is_rtl {
-                    (word_sweep_rc.x + word_sweep_rc.w + eff_feather * 0.5) - prog * total_travel
-                } else {
-                    word_sweep_rc.x - eff_feather * 0.5 + prog * total_travel
-                };
-                let sweep_lo = edge_center - eff_feather * 0.5;
-                let sweep_hi = edge_center + eff_feather * 0.5;
-
-                for sg in sgs {
-                    let g_lift = eval_latin_char_float_offset_with_scale(
-                        sg.local_u,
-                        prog,
-                        lift_y,
-                        word_dur,
-                        is_rtl,
-                        plan.emph_float_enabled,
-                        lift_scale,
-                    );
-                    let g_scale = if scale_enabled {
-                        1.0 + eval_frontier_scale_delta(sg.local_u, prog, max_scale_delta, is_rtl)
-                    } else {
-                        1.0
-                    };
-                    let wl = sg.clip_rect.x + origin_x;
-                    let wr = sg.clip_rect.right() + origin_x;
-                    let solid_side = if (g_scale - 1.0).abs() < 0.002 {
-                        let is_fully_sung = if is_rtl {
-                            wl >= sweep_hi + 0.5
-                        } else {
-                            wr <= sweep_lo - 0.5
-                        };
-                        let is_fully_up = if is_rtl {
-                            wr <= sweep_lo - 0.5
-                        } else {
-                            wl >= sweep_hi + 0.5
-                        };
-                        if is_fully_sung {
-                            Some(true)
-                        } else if is_fully_up {
-                            Some(false)
-                        } else {
-                            None
-                        }
-                    } else {
-                        None
-                    };
-                    if let Some(is_sung) = solid_side {
-                        let p_clip = RectF::new(
-                            wl,
-                            sg.clip_rect.y + origin_y,
-                            (wr - wl).max(0.25),
-                            sg.clip_rect.h,
-                        );
-                        if let Some((cur, cur_ly, cur_sung)) = solid_run.as_mut() {
-                            if *cur_sung == is_sung
-                                && (p_clip.y - cur.y).abs() < 2.0
-                                && (g_lift - *cur_ly).abs() < 0.04
-                            {
-                                let nx = cur.x.min(p_clip.x);
-                                let nr = cur.right().max(p_clip.right());
-                                let ny = cur.y.min(p_clip.y);
-                                let nb = cur.bottom().max(p_clip.bottom());
-                                *cur = RectF::new(nx, ny, nr - nx, nb - ny);
-                                continue;
-                            }
-                        }
-                        flush_run(r, &mut solid_run);
-                        solid_run = Some((p_clip, g_lift, is_sung));
-                        continue;
-                    }
-                    flush_run(r, &mut solid_run);
-                    let scx = sg.glyph_rect.center_x() + origin_x;
-                    let scy = sg.glyph_rect.center_y() + origin_y;
-                    let xf = Matrix3x2 {
-                        M11: combined_scale * g_scale,
-                        M12: 0.0,
-                        M21: 0.0,
-                        M22: combined_scale * g_scale,
-                        M31: pivot_x * (1.0 - combined_scale)
-                            + scx * (1.0 - g_scale) * combined_scale,
-                        M32: pivot_y * (1.0 - combined_scale)
-                            + (scy * (1.0 - g_scale) + g_lift) * combined_scale,
-                    };
-                    let sg_clip = RectF::new(
-                        wl,
-                        sg.clip_rect.y + origin_y - 8.0,
-                        (wr - wl).max(0.25),
-                        sg.clip_rect.h + 16.0,
-                    );
-                    r.set_transform(&xf);
-                    r.push_clip(sg_clip);
-                    r.draw_text_layout_feathered_sweep(
-                        layout,
-                        origin_x,
-                        origin_y,
-                        word_sweep_rc,
-                        prog,
-                        feather,
-                        is_rtl,
-                        sung_col,
-                        up_col,
-                    );
-                    r.pop_clip();
+        #[derive(Clone, Copy)]
+        enum DrawBrush {
+            Solid(bool),
+            Sweep {
+                unit_idx: u32,
+                cell_idx: u16,
+                sweep_rc: RectF,
+                prog: f32,
+                feather: f32,
+            },
+        }
+        impl DrawBrush {
+            #[inline]
+            fn same_as(self, other: Self) -> bool {
+                match (self, other) {
+                    (Self::Solid(a), Self::Solid(b)) => a == b,
+                    (
+                        Self::Sweep {
+                            unit_idx: ua,
+                            cell_idx: ca,
+                            ..
+                        },
+                        Self::Sweep {
+                            unit_idx: ub,
+                            cell_idx: cb,
+                            ..
+                        },
+                    ) => ua == ub && ca == cb,
+                    _ => false,
                 }
-                continue;
-            }
-
-            if use_cjk_localized_wave {
-                let cell = cells[0];
-                let gr = RectF::new(
-                    cell.raw_rect.x + origin_x,
-                    cell.raw_rect.y + origin_y,
-                    cell.raw_rect.w.max(1.0),
-                    cell.raw_rect.h.max(1.0),
-                );
-                let clip_r = RectF::new(
-                    cell.clip_rect.x + origin_x,
-                    cell.clip_rect.y + origin_y,
-                    cell.clip_rect.w,
-                    cell.clip_rect.h,
-                );
-                let word_sweep_rc = RectF::new(gr.x, clip_r.y, gr.w, clip_r.h);
-                let feather = (gr.w * 0.48).clamp(6.0, 34.0);
-
-                // Single CJK / ideographic character crossing the active sweep frontier:
-                // subtle, tightly localized frontier wave (`|shear| <= 0.036`, zero glyph stretching)!
-                let (c_lift, c_shear) =
-                    eval_restrained_cjk_wave_motion(eff_lift_y, gr.w, prog, is_rtl, true);
-                let s_scale = if scale_enabled {
-                    1.0 + eval_frontier_scale_delta(0.5, prog, max_scale_delta, is_rtl)
-                } else {
-                    1.0
-                };
-                let scx = gr.center_x();
-                let scy = gr.center_y();
-                let xf = Matrix3x2 {
-                    M11: combined_scale * s_scale,
-                    M12: combined_scale * c_shear,
-                    M21: 0.0,
-                    M22: combined_scale * s_scale,
-                    M31: pivot_x * (1.0 - combined_scale)
-                        + scx * (1.0 - s_scale) * combined_scale,
-                    M32: pivot_y * (1.0 - combined_scale)
-                        + (scy * (1.0 - s_scale) + c_lift - scx * c_shear) * combined_scale,
-                };
-                let glyph_clip = RectF::new(
-                    clip_r.x,
-                    clip_r.y - 8.0,
-                    clip_r.w.max(0.25),
-                    clip_r.h + 16.0,
-                );
-                r.set_transform(&xf);
-                r.push_clip(glyph_clip);
-                r.draw_text_layout_feathered_sweep(
-                    layout,
-                    origin_x,
-                    origin_y,
-                    word_sweep_rc,
-                    prog,
-                    feather,
-                    is_rtl,
-                    sung_col,
-                    up_col,
-                );
-                r.pop_clip();
-                continue;
-            }
-
-            // Whole-unit zero-distortion path (short normal English words, single-char mode when
-            // `lyrics_latin_by_word == false`, CJK when `cjk_wave_shear` is OFF, or wrapped lines):
-            // zero shear & steady, with parent-word Latin float preserved via `eff_lift_y`!
-            let mut acc_w = 0.0f32;
-            for cell in cells {
-                let gr = RectF::new(
-                    cell.raw_rect.x + origin_x,
-                    cell.raw_rect.y + origin_y,
-                    cell.raw_rect.w,
-                    cell.raw_rect.h,
-                );
-                let clip_r = RectF::new(
-                    cell.clip_rect.x + origin_x,
-                    cell.clip_rect.y + origin_y,
-                    cell.clip_rect.w,
-                    cell.clip_rect.h,
-                );
-                let seg_w = gr.w.max(1.0);
-                let sub_prog = if prog <= 0.001 {
-                    0.0
-                } else if prog >= 0.999 {
-                    1.0
-                } else {
-                    ((prog * sum_w - acc_w) / seg_w).clamp(0.0, 1.0)
-                };
-                acc_w += seg_w;
-
-                let unit_scale = if single_char_float_active {
-                    single_char_scale
-                } else if scale_enabled && cells.len() == 1 {
-                    1.0 + eval_frontier_scale_delta(0.5, sub_prog, max_scale_delta, is_rtl)
-                } else {
-                    1.0
-                };
-                let scx = gr.center_x();
-                let scy = gr.center_y();
-                r.set_transform(&Matrix3x2 {
-                    M11: combined_scale * unit_scale,
-                    M12: 0.0,
-                    M21: 0.0,
-                    M22: combined_scale * unit_scale,
-                    M31: pivot_x * (1.0 - combined_scale)
-                        + scx * (1.0 - unit_scale) * combined_scale,
-                    M32: pivot_y * (1.0 - combined_scale)
-                        + (scy * (1.0 - unit_scale) + eff_lift_y) * combined_scale,
-                });
-                let adj_clip = RectF::new(
-                    clip_r.x,
-                    clip_r.y - 8.0,
-                    clip_r.w.max(0.25),
-                    clip_r.h + 16.0,
-                );
-                r.push_clip(adj_clip);
-                let sweep_rc = RectF::new(gr.x, clip_r.y, gr.w, clip_r.h);
-                let feather = (gr.w * 0.48).clamp(6.0, 34.0);
-                r.draw_text_layout_feathered_sweep(
-                    layout,
-                    origin_x,
-                    origin_y,
-                    sweep_rc,
-                    sub_prog,
-                    feather,
-                    is_rtl,
-                    sung_col,
-                    up_col,
-                );
-                r.pop_clip();
             }
         }
-        flush_run(r, &mut solid_run);
+        struct SpanBatch {
+            run_idx: usize,
+            glyph_range: std::ops::Range<usize>,
+            lift: f32,
+            scale: f32,
+            shear: f32,
+            scx: f32,
+            scy: f32,
+            brush: DrawBrush,
+        }
+        let flush_batch = |r: &D2DRenderer, batch: &mut Option<SpanBatch>| {
+            if let Some(b) = batch.take() {
+                let run = &shaped.runs[b.run_idx];
+                r.set_transform(&Matrix3x2 {
+                    M11: combined_scale * b.scale,
+                    M12: combined_scale * b.shear,
+                    M21: 0.0,
+                    M22: combined_scale * b.scale,
+                    M31: pivot_x * (1.0 - combined_scale)
+                        + b.scx * (1.0 - b.scale) * combined_scale,
+                    M32: pivot_y * (1.0 - combined_scale)
+                        + (b.scy * (1.0 - b.scale) + b.lift - b.scx * b.shear) * combined_scale,
+                });
+                match b.brush {
+                    DrawBrush::Solid(is_sung) => {
+                        r.draw_glyph_span_solid(
+                            run,
+                            b.glyph_range,
+                            origin_x,
+                            origin_y,
+                            if is_sung { sung_col } else { up_col },
+                        );
+                    }
+                    DrawBrush::Sweep {
+                        sweep_rc,
+                        prog,
+                        feather,
+                        ..
+                    } => {
+                        r.draw_glyph_span_feathered_sweep(
+                            run,
+                            b.glyph_range,
+                            origin_x,
+                            origin_y,
+                            sweep_rc,
+                            prog,
+                            feather,
+                            is_rtl,
+                            sung_col,
+                            up_col,
+                        );
+                    }
+                }
+            }
+        };
+
+        let mut batch: Option<SpanBatch> = None;
+
+        for (ri, run) in shaped.runs.iter().enumerate() {
+            let run_bindings = &bindings[ri];
+            let run_rtl = run.is_rtl();
+            let overhang = run.overhang_margin();
+            for (ci, cl) in run.clusters.iter().enumerate() {
+                let Some(&bind) = run_bindings.get(ci) else {
+                    flush_batch(r, &mut batch);
+                    continue;
+                };
+                let u_idx = bind.unit_idx as usize;
+                let Some(ev) = evals.get(u_idx).and_then(|e| *e) else {
+                    flush_batch(r, &mut batch);
+                    continue;
+                };
+                let cells = &unit_cells[u_idx];
+                let cell_idx = (bind.cell_idx as usize).min(cells.len() - 1);
+                let cell = cells[cell_idx];
+                let gr = RectF::new(
+                    cell.raw_rect.x + origin_x,
+                    cell.raw_rect.y + origin_y,
+                    cell.raw_rect.w.max(1.0),
+                    cell.raw_rect.h.max(1.0),
+                );
+                let sweep_rc = RectF::new(gr.x, cell.clip_rect.y + origin_y, gr.w, cell.clip_rect.h);
+                let feather = (gr.w * 0.48).clamp(6.0, 34.0);
+                let scale_enabled = ev.max_scale_delta > 0.0001;
+                let (cx0, cx1) = run.cluster_x_bounds(cl);
+                let wl = origin_x + cx0;
+                let wr = origin_x + cx1;
+
+                // Keep an entire RTL cursive word on one shared brush + transform even in
+                // `by_word == false` mode so adjacent letters coalesce into ONE `draw_glyph_span`
+                // and semi-transparent cursive joins never double-blend into a 1px seam.
+                let (g_lift, g_scale, g_shear, scx, scy, brush) =
+                    if run_rtl && !by_word && !bind.is_whitespace {
+                        let shared_lift = Self::shared_rtl_word_lift(
+                            lifts,
+                            bind.rtl_word_start,
+                            bind.rtl_word_end,
+                            reduce_motion,
+                        );
+                        let wrc = Self::rtl_word_rect(
+                            unit_cells,
+                            bind.rtl_word_start,
+                            bind.rtl_word_end,
+                            origin_x,
+                            origin_y,
+                        )
+                        .unwrap_or(gr);
+                        let w_prog = Self::rtl_word_sweep_progress(
+                            char_units,
+                            bind.rtl_word_start,
+                            bind.rtl_word_end,
+                            t_headstart,
+                        );
+                        let w_scale = if scale_enabled && w_prog > 0.002 && w_prog < 0.996 {
+                            1.0 + eval_frontier_scale_delta(0.5, w_prog, ev.max_scale_delta, true)
+                        } else {
+                            1.0
+                        };
+                        let w_br = if w_prog <= 0.002 {
+                            DrawBrush::Solid(false)
+                        } else if w_prog >= 0.996 {
+                            DrawBrush::Solid(true)
+                        } else {
+                            DrawBrush::Sweep {
+                                unit_idx: bind.rtl_word_start,
+                                cell_idx: 0,
+                                sweep_rc: RectF::new(
+                                    wrc.x,
+                                    sweep_rc.y,
+                                    wrc.w,
+                                    sweep_rc.h,
+                                ),
+                                prog: w_prog,
+                                feather: (wrc.w * 0.48).clamp(6.0, 34.0),
+                            }
+                        };
+                        (shared_lift, w_scale, 0.0, wrc.center_x(), wrc.center_y(), w_br)
+                    } else if ev.prog <= 0.002 || ev.prog >= 0.996 {
+                        let is_sung = ev.prog >= 0.996;
+                        if run_rtl {
+                            (ev.lift_y, 1.0, 0.0, gr.center_x(), gr.center_y(), DrawBrush::Solid(is_sung))
+                        } else {
+                            (
+                                ev.eff_lift_y,
+                                ev.single_char_scale,
+                                0.0,
+                                gr.center_x(),
+                                gr.center_y(),
+                                DrawBrush::Solid(is_sung),
+                            )
+                        }
+                    } else if by_word
+                        && !ev.is_cjk
+                        && !run_rtl
+                        && cells.len() == 1
+                        && ev.latin_char_float_enabled
+                        && bind.non_ws_count > 1
+                    {
+                        let (g_lift, g_scale) = if bind.is_whitespace {
+                            (ev.lift_y, 1.0)
+                        } else {
+                            let gl = eval_latin_char_float_offset_with_scale(
+                                bind.local_u,
+                                ev.prog,
+                                ev.lift_y,
+                                ev.word_dur,
+                                is_rtl,
+                                ev.emph_float_enabled,
+                                lift_scale,
+                            );
+                            let gs = if scale_enabled {
+                                1.0 + eval_frontier_scale_delta(
+                                    bind.local_u,
+                                    ev.prog,
+                                    ev.max_scale_delta,
+                                    is_rtl,
+                                )
+                            } else {
+                                1.0
+                            };
+                            (gl, gs)
+                        };
+                        let eff_feather = feather.min(sweep_rc.w * 0.85).max(8.0);
+                        let total_travel = sweep_rc.w + eff_feather;
+                        let edge_center = if is_rtl {
+                            (sweep_rc.x + sweep_rc.w + eff_feather * 0.5) - ev.prog * total_travel
+                        } else {
+                            sweep_rc.x - eff_feather * 0.5 + ev.prog * total_travel
+                        };
+                        let sweep_lo = edge_center - eff_feather * 0.5;
+                        let sweep_hi = edge_center + eff_feather * 0.5;
+                        let is_fully_sung = if is_rtl {
+                            wl >= sweep_hi + overhang
+                        } else {
+                            wr <= sweep_lo - overhang
+                        };
+                        let is_fully_up = if is_rtl {
+                            wr <= sweep_lo - overhang
+                        } else {
+                            wl >= sweep_hi + overhang
+                        };
+                        let br = if is_fully_sung {
+                            DrawBrush::Solid(true)
+                        } else if is_fully_up {
+                            DrawBrush::Solid(false)
+                        } else {
+                            DrawBrush::Sweep {
+                                unit_idx: bind.unit_idx,
+                                cell_idx: cell_idx as u16,
+                                sweep_rc,
+                                prog: ev.prog,
+                                feather,
+                            }
+                        };
+                        (g_lift, g_scale, 0.0, 0.5 * (wl + wr), gr.center_y(), br)
+                    } else if ev.use_cjk_wave {
+                        let (c_lift, c_shear) =
+                            eval_restrained_cjk_wave_motion(ev.eff_lift_y, gr.w, ev.prog, is_rtl, true);
+                        let s_scale = if scale_enabled {
+                            1.0 + eval_frontier_scale_delta(0.5, ev.prog, ev.max_scale_delta, is_rtl)
+                        } else {
+                            1.0
+                        };
+                        (
+                            c_lift,
+                            s_scale,
+                            c_shear,
+                            gr.center_x(),
+                            gr.center_y(),
+                            DrawBrush::Sweep {
+                                unit_idx: bind.unit_idx,
+                                cell_idx: cell_idx as u16,
+                                sweep_rc,
+                                prog: ev.prog,
+                                feather,
+                            },
+                        )
+                    } else {
+                        let sub_prog = Self::unit_cell_sub_prog(cells, cell_idx, ev.prog);
+                        let (c_lift, unit_scale, px, py) = {
+                            let us = if ev.single_char_float_active && !run_rtl {
+                                ev.single_char_scale
+                            } else if scale_enabled && cells.len() == 1 {
+                                1.0 + eval_frontier_scale_delta(
+                                    0.5,
+                                    sub_prog,
+                                    ev.max_scale_delta,
+                                    is_rtl,
+                                )
+                            } else {
+                                1.0
+                            };
+                            let bl = if run_rtl { ev.lift_y } else { ev.eff_lift_y };
+                            (bl, us, gr.center_x(), gr.center_y())
+                        };
+                        let br = if sub_prog <= 0.001 {
+                            DrawBrush::Solid(false)
+                        } else if sub_prog >= 0.999 {
+                            DrawBrush::Solid(true)
+                        } else {
+                            DrawBrush::Sweep {
+                                unit_idx: bind.unit_idx,
+                                cell_idx: cell_idx as u16,
+                                sweep_rc,
+                                prog: sub_prog,
+                                feather,
+                            }
+                        };
+                        (c_lift, unit_scale, 0.0, px, py, br)
+                    };
+
+                if !cl.is_color_glyph {
+                    let is_unit_xform = (g_scale - 1.0).abs() < 0.002 && g_shear.abs() < 0.0005;
+                    let (b_scale, b_shear, b_scx, b_scy) = if is_unit_xform {
+                        (1.0, 0.0, 0.0, 0.0)
+                    } else {
+                        (g_scale, g_shear, scx, scy)
+                    };
+                    if let Some(cur) = batch.as_mut() {
+                        if cur.run_idx == ri
+                            && cur.glyph_range.end == cl.glyph_range.start
+                            && (g_lift - cur.lift).abs() < 0.04
+                            && (b_scale - cur.scale).abs() < 0.0005
+                            && (b_shear - cur.shear).abs() < 0.0005
+                            && (b_scx - cur.scx).abs() < 0.05
+                            && (b_scy - cur.scy).abs() < 0.05
+                            && cur.brush.same_as(brush)
+                        {
+                            cur.glyph_range.end = cl.glyph_range.end;
+                            continue;
+                        }
+                    }
+                    flush_batch(r, &mut batch);
+                    batch = Some(SpanBatch {
+                        run_idx: ri,
+                        glyph_range: cl.glyph_range.clone(),
+                        lift: g_lift,
+                        scale: b_scale,
+                        shear: b_shear,
+                        scx: b_scx,
+                        scy: b_scy,
+                        brush,
+                    });
+                    continue;
+                }
+
+                flush_batch(r, &mut batch);
+                r.set_transform(&Matrix3x2 {
+                    M11: combined_scale * g_scale,
+                    M12: combined_scale * g_shear,
+                    M21: 0.0,
+                    M22: combined_scale * g_scale,
+                    M31: pivot_x * (1.0 - combined_scale)
+                        + scx * (1.0 - g_scale) * combined_scale,
+                    M32: pivot_y * (1.0 - combined_scale)
+                        + (scy * (1.0 - g_scale) + g_lift - scx * g_shear) * combined_scale,
+                });
+                if cl.is_color_glyph {
+                    let col = match brush {
+                        DrawBrush::Solid(is_sung) => {
+                            if is_sung {
+                                sung_col
+                            } else {
+                                up_col
+                            }
+                        }
+                        DrawBrush::Sweep { prog, .. } => {
+                            if prog >= 0.5 {
+                                sung_col
+                            } else {
+                                up_col
+                            }
+                        }
+                    };
+                    r.draw_color_glyph_cluster_solid(layout, run, cl, origin_x, origin_y, col);
+                } else {
+                    match brush {
+                        DrawBrush::Solid(is_sung) => {
+                            r.draw_glyph_span_solid(
+                                run,
+                                cl.glyph_range.clone(),
+                                origin_x,
+                                origin_y,
+                                if is_sung { sung_col } else { up_col },
+                            );
+                        }
+                        DrawBrush::Sweep {
+                            sweep_rc,
+                            prog,
+                            feather,
+                            ..
+                        } => {
+                            r.draw_glyph_span_feathered_sweep(
+                                run,
+                                cl.glyph_range.clone(),
+                                origin_x,
+                                origin_y,
+                                sweep_rc,
+                                prog,
+                                feather,
+                                is_rtl,
+                                sung_col,
+                                up_col,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        flush_batch(r, &mut batch);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -8242,5 +8686,678 @@ mod glow_tier_ttl_tests {
         let (vec_sharp, sigma_sharp) =
             eval_lyric_line_render_blur(false, false, true, false, 0.90, 0.08, false, false, false);
         assert!(vec_sharp && sigma_sharp == 0.0);
+    }
+
+    #[test]
+    fn lyrics_glyph_cluster_zero_clip_and_parity_proof() {
+        use crate::d2d_renderer::lyrics_glyphs::shape_text_layout;
+        use crate::d2d_renderer::LyricsFontStyle;
+        use windows::core::w;
+        use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, WS_EX_TOOLWINDOW, WS_POPUP,
+        };
+
+        let w_px = 960u32;
+        let h_px = 220u32;
+        let (hwnd, com_init) = unsafe {
+            let com_init = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
+            let hwnd = CreateWindowExW(
+                WS_EX_TOOLWINDOW,
+                w!("STATIC"),
+                w!("am_light_lyrics_glyph_proof"),
+                WS_POPUP,
+                -32000,
+                -32000,
+                w_px as i32,
+                h_px as i32,
+                None,
+                None,
+                None,
+                None,
+            )
+            .expect("CreateWindowExW");
+            (hwnd, com_init)
+        };
+        let mut r = D2DRenderer::new(hwnd, w_px, h_px, 1.0).expect("D2DRenderer::new");
+        let dump_dir = std::env::var_os("AM_LIGHT_LYRICS_GLYPH_PROOF_DIR")
+            .map(std::path::PathBuf::from);
+        if let Some(ref dir) = dump_dir {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let save = |r: &D2DRenderer, name: &str| {
+            if let Some(ref dir) = dump_dir {
+                r.save_backbuffer_to_png(&dir.join(name))
+                    .expect("save_backbuffer_to_png");
+            }
+        };
+        let bg = Color::rgba(14, 14, 18, 1.0);
+        let white = Color::rgba(255, 255, 255, 1.0);
+        let dim = Color::rgba(255, 255, 255, 0.36);
+        let ox = 36.0f32;
+        let oy = 56.0f32;
+        let font_sz = 72.0f32;
+        let max_w = (w_px as f32) - 72.0;
+        let all_fx = LyricsEmphasisEffectConfig {
+            glow: true,
+            scale: true,
+            float_lift: true,
+        };
+
+        let make_line = |yrc: &str, rtl: bool, emphasize_all: bool| -> crate::lyrics::LyricLine {
+            let parsed = crate::lyrics::parse_yrc_lyrics(yrc, None).expect("parse_yrc_lyrics");
+            let mut line = parsed.lines.into_iter().next().expect("line");
+            line.is_rtl = rtl;
+            if emphasize_all {
+                for u in &mut line.word_cjk_units {
+                    u.is_explicit_emphasis = true;
+                }
+                for u in &mut line.char_units {
+                    u.is_explicit_emphasis = true;
+                }
+            }
+            line
+        };
+
+        let render_mean_abs_diff = |a: &[u8], b: &[u8]| -> (f64, u8) {
+            assert_eq!(a.len(), b.len());
+            let mut sum = 0u64;
+            let mut max_d = 0u8;
+            let mut count = 0u64;
+            for (pa, pb) in a.chunks_exact(4).zip(b.chunks_exact(4)) {
+                for c in 0..3 {
+                    let d = pa[c].abs_diff(pb[c]);
+                    sum += d as u64;
+                    if d > max_d {
+                        max_d = d;
+                    }
+                    count += 1;
+                }
+            }
+            (sum as f64 / count.max(1) as f64, max_d)
+        };
+
+        let y_centroid = |px: &[u8], w: u32, h: u32| -> f64 {
+            let mut num = 0.0f64;
+            let mut den = 0.0f64;
+            for y in 0..h {
+                for x in 0..w {
+                    let i = ((y * w + x) * 4) as usize;
+                    let lum = (px[i] as f64 + px[i + 1] as f64 + px[i + 2] as f64) / 3.0;
+                    let wgt = (lum - 18.0).max(0.0);
+                    if wgt > 0.0 {
+                        num += wgt * (y as f64);
+                        den += wgt;
+                    }
+                }
+            }
+            assert!(den > 500.0, "expected visible glyph ink");
+            num / den
+        };
+
+        // 1. Static parity: DrawTextLayout vs ShapedLyricLine on "You 的 Tomorrow fi" (Compact)
+        {
+            let line = make_line(
+                "[0,4000](0,1000,0)You (1000,1000,0)的 (2000,1200,0)Tomorrow (3200,800,0)fi",
+                false,
+                false,
+            );
+            let (lay, _) = r
+                .create_lyrics_text_layout_with_spacing(
+                    &line.text,
+                    font_sz,
+                    LYRICS_LATIN_FONT_WEIGHT,
+                    max_w,
+                    TextAlign::Left,
+                    LyricsLatinLetterSpacing::Compact,
+                )
+                .expect("parity layout");
+            let shaped = shape_text_layout(&lay, Some(&r.dwrite)).expect("shape parity");
+            assert!(!shaped.runs.is_empty());
+            for run in &shaped.runs {
+                assert_eq!(run.x_offsets.len(), run.glyph_ids.len() + 1);
+            }
+            let cells = LyricsViewState::query_unit_cells_for_layout(&lay, &line.word_cjk_units);
+            let bindings =
+                LyricsViewState::bind_clusters_to_units(Some(&shaped), &line.word_cjk_units, &cells);
+
+            r.begin_draw(bg);
+            r.set_lyrics_subpixel_text_mode(true);
+            r.draw_text_layout_subpixel(&lay, ox, oy, white);
+            r.set_lyrics_subpixel_text_mode(false);
+            r.end_draw_and_present(false);
+            save(&r, "01_static_parity_layout.png");
+            let (_, _, px_layout) = r.readback_backbuffer_bgra().expect("readback layout");
+
+            r.begin_draw(bg);
+            r.set_lyrics_subpixel_text_mode(true);
+            LyricsViewState::draw_char_sequence(
+                &mut r,
+                &lay,
+                Some(&shaped),
+                &bindings,
+                true,
+                font_sz,
+                &line.word_cjk_units,
+                &cells,
+                &[],
+                ox,
+                oy,
+                0.0,
+                0.0,
+                1.0,
+                99.0,
+                false,
+                true,
+                false,
+                NonEmphasisLyricsEffect::None,
+                false,
+                all_fx,
+                all_fx,
+                false,
+                false,
+                1.0,
+                white,
+                dim,
+            );
+            r.reset_transform();
+            r.set_lyrics_subpixel_text_mode(false);
+            r.end_draw_and_present(false);
+            save(&r, "02_static_parity_glyphs.png");
+            let (_, _, px_glyphs) = r.readback_backbuffer_bgra().expect("readback glyphs");
+
+            let (mad, max_d) = render_mean_abs_diff(&px_layout, &px_glyphs);
+            let cy_diff = (y_centroid(&px_layout, w_px, h_px) - y_centroid(&px_glyphs, w_px, h_px)).abs();
+            eprintln!("static parity MAD={mad:.4} max_diff={max_d} cy_diff={cy_diff:.4}");
+            assert!(mad < 1.0, "static parity MAD too high: {mad}");
+            assert!(cy_diff < 0.25, "static parity vertical shift too high: {cy_diff}");
+        }
+
+        // 2. Kerning pairs "You To Wave fi" under Compact & Tighter x (by_word=true/false)
+        let kerning_yrc = "[0,6000](0,1600,0)You (1600,1400,0)To (3000,1600,0)Wave (4600,1400,0)fi";
+        for (spacing, s_tag) in [
+            (LyricsLatinLetterSpacing::Compact, "compact"),
+            (LyricsLatinLetterSpacing::Tighter, "tighter"),
+        ] {
+            for (by_word, m_tag) in [(true, "by_word"), (false, "by_char")] {
+                let line = make_line(kerning_yrc, false, true);
+                let (lay, _) = r
+                    .create_lyrics_text_layout_with_spacing(
+                        &line.text,
+                        font_sz,
+                        LYRICS_LATIN_FONT_WEIGHT,
+                        max_w,
+                        TextAlign::Left,
+                        spacing,
+                    )
+                    .expect("kerning layout");
+                let shaped = shape_text_layout(&lay, Some(&r.dwrite)).expect("shape kerning");
+                let units = line.units_for_mode(by_word);
+                let cells = LyricsViewState::query_unit_cells_for_layout(&lay, units);
+                let bindings = LyricsViewState::bind_clusters_to_units(Some(&shaped), units, &cells);
+                let mut lifts: Vec<Spring1D> = vec![Spring1D::char_lift(0.0); units.len()];
+                for (i, u) in units.iter().enumerate() {
+                    if u.ch_str.starts_with('Y') || u.ch_str.starts_with('T') || u.ch_str.starts_with('W') {
+                        lifts[i].value = -5.5;
+                    } else if u.ch_str.starts_with('o') || u.ch_str.starts_with('a') {
+                        lifts[i].value = 0.0;
+                    }
+                }
+                // t = 0.56s hits "You" right at peak Y vs o lift/scale divergence!
+                let t_mid = 0.56f64;
+                r.begin_draw(bg);
+                r.set_lyrics_subpixel_text_mode(true);
+                LyricsViewState::draw_char_sequence(
+                    &mut r,
+                    &lay,
+                    Some(&shaped),
+                    &bindings,
+                    by_word,
+                    font_sz,
+                    units,
+                    &cells,
+                    &lifts,
+                    ox,
+                    oy,
+                    0.0,
+                    0.0,
+                    1.0,
+                    t_mid,
+                    false,
+                    false,
+                    true,
+                    NonEmphasisLyricsEffect::Both,
+                    true,
+                    all_fx,
+                    all_fx,
+                    false,
+                    true,
+                    1.8,
+                    white,
+                    dim,
+                );
+                r.reset_transform();
+                r.set_lyrics_subpixel_text_mode(false);
+                r.end_draw_and_present(false);
+                save(&r, &format!("03_kerning_{s_tag}_{m_tag}.png"));
+            }
+        }
+
+        // 3. Glow pass + main pass alignment on emphasized "You Wave"
+        {
+            let line = make_line("[0,3200](0,1600,0)You (1600,1600,0)Wave", false, true);
+            let (lay, lay_h) = r
+                .create_lyrics_text_layout_with_spacing(
+                    &line.text,
+                    font_sz,
+                    LYRICS_LATIN_FONT_WEIGHT,
+                    max_w,
+                    TextAlign::Left,
+                    LyricsLatinLetterSpacing::Compact,
+                )
+                .expect("glow layout");
+            let shaped = shape_text_layout(&lay, Some(&r.dwrite)).expect("shape glow");
+            let units = &line.word_cjk_units;
+            let cells = LyricsViewState::query_unit_cells_for_layout(&lay, units);
+            let bindings = LyricsViewState::bind_clusters_to_units(Some(&shaped), units, &cells);
+            let mut lifts: Vec<Spring1D> = vec![Spring1D::char_lift(0.0); units.len()];
+            lifts[0].value = -4.0;
+            let t_mid = 0.62f64;
+
+            r.begin_draw(bg);
+            r.set_lyrics_subpixel_text_mode(true);
+            let mut baked = false;
+            if let Some(pad) = r.begin_active_lyrics_glow_slot(0, max_w, lay_h.max(96.0)) {
+                let (peak, has_glow, _) = LyricsViewState::bake_active_line_glyph_emission(
+                    &mut r,
+                    &lay,
+                    Some(&shaped),
+                    &bindings,
+                    true,
+                    font_sz,
+                    units,
+                    &cells,
+                    &lifts,
+                    pad,
+                    pad,
+                    t_mid,
+                    3.2,
+                    false,
+                    1.0,
+                    NonEmphasisLyricsEffect::Both,
+                    true,
+                    all_fx,
+                    all_fx,
+                    false,
+                    true,
+                    1.6,
+                    false,
+                );
+                assert!(has_glow && peak > 0.05, "expected active glow emission");
+                r.finish_and_bake_active_lyrics_glow_slot(0, 4.5, 0.72, 11.0, 0.65);
+                baked = true;
+            }
+            if baked {
+                r.composite_active_lyrics_glow_slot(0, ox, oy, 4.5, 0.72, 11.0, 0.65);
+            }
+            LyricsViewState::draw_char_sequence(
+                &mut r,
+                &lay,
+                Some(&shaped),
+                &bindings,
+                true,
+                font_sz,
+                units,
+                &cells,
+                &lifts,
+                ox,
+                oy,
+                0.0,
+                0.0,
+                1.0,
+                t_mid,
+                false,
+                false,
+                true,
+                NonEmphasisLyricsEffect::Both,
+                true,
+                all_fx,
+                all_fx,
+                false,
+                true,
+                1.6,
+                white,
+                dim,
+            );
+            r.reset_transform();
+            r.set_lyrics_subpixel_text_mode(false);
+            r.end_draw_and_present(false);
+            save(&r, "07_glow_and_main_aligned.png");
+        }
+
+        // 4. Italic overflow "You Wave fi"
+        {
+            let _ = r.set_lyrics_font_style(&LyricsFontStyle {
+                lyrics_font_scale: 1.0,
+                lyrics_font_weight: 700,
+                lyrics_font_italic: true,
+                lyrics_custom_font_path: String::new(),
+                lyrics_custom_font_family: String::new(),
+            });
+            let line = make_line("[0,4200](0,1600,0)You (1600,1600,0)Wave (3200,1000,0)fi", false, true);
+            let (lay, _) = r
+                .create_lyrics_text_layout_with_spacing(
+                    &line.text,
+                    font_sz,
+                    LYRICS_LATIN_FONT_WEIGHT,
+                    max_w,
+                    TextAlign::Left,
+                    LyricsLatinLetterSpacing::Compact,
+                )
+                .expect("italic layout");
+            let shaped = shape_text_layout(&lay, Some(&r.dwrite)).expect("shape italic");
+            let units = &line.word_cjk_units;
+            let cells = LyricsViewState::query_unit_cells_for_layout(&lay, units);
+            let bindings = LyricsViewState::bind_clusters_to_units(Some(&shaped), units, &cells);
+            r.begin_draw(bg);
+            r.set_lyrics_subpixel_text_mode(true);
+            LyricsViewState::draw_char_sequence(
+                &mut r,
+                &lay,
+                Some(&shaped),
+                &bindings,
+                true,
+                font_sz,
+                units,
+                &cells,
+                &[],
+                ox,
+                oy,
+                0.0,
+                0.0,
+                1.0,
+                0.56,
+                false,
+                false,
+                true,
+                NonEmphasisLyricsEffect::Both,
+                true,
+                all_fx,
+                all_fx,
+                false,
+                true,
+                1.8,
+                white,
+                dim,
+            );
+            r.reset_transform();
+            r.set_lyrics_subpixel_text_mode(false);
+            r.end_draw_and_present(false);
+            save(&r, "08_italic_overflow.png");
+            let _ = r.set_lyrics_font_style(&LyricsFontStyle {
+                lyrics_font_scale: 1.0,
+                lyrics_font_weight: 700,
+                lyrics_font_italic: false,
+                lyrics_custom_font_path: String::new(),
+                lyrics_custom_font_family: String::new(),
+            });
+        }
+
+        // 5. Color Emoji line "Hello 🎵🔥 World"
+        {
+            let line = make_line("[0,3600](0,1000,0)Hello (1000,1400,0)🎵🔥 (2400,1200,0)World", false, true);
+            let (lay, _) = r
+                .create_lyrics_text_layout_with_spacing(
+                    &line.text,
+                    font_sz,
+                    LYRICS_LATIN_FONT_WEIGHT,
+                    max_w,
+                    TextAlign::Left,
+                    LyricsLatinLetterSpacing::Compact,
+                )
+                .expect("emoji layout");
+            let shaped = shape_text_layout(&lay, Some(&r.dwrite)).expect("shape emoji");
+            let has_color_cluster = shaped
+                .runs
+                .iter()
+                .flat_map(|run| run.clusters.iter())
+                .any(|c| c.is_color_glyph);
+            assert!(has_color_cluster, "expected at least one is_color_glyph cluster for 🎵🔥");
+            let units = &line.word_cjk_units;
+            let cells = LyricsViewState::query_unit_cells_for_layout(&lay, units);
+            let bindings = LyricsViewState::bind_clusters_to_units(Some(&shaped), units, &cells);
+            r.begin_draw(bg);
+            r.set_lyrics_subpixel_text_mode(true);
+            LyricsViewState::draw_char_sequence(
+                &mut r,
+                &lay,
+                Some(&shaped),
+                &bindings,
+                true,
+                font_sz,
+                units,
+                &cells,
+                &[],
+                ox,
+                oy,
+                0.0,
+                0.0,
+                1.0,
+                1.7,
+                false,
+                false,
+                true,
+                NonEmphasisLyricsEffect::Both,
+                true,
+                all_fx,
+                all_fx,
+                false,
+                true,
+                1.4,
+                white,
+                dim,
+            );
+            r.reset_transform();
+            r.set_lyrics_subpixel_text_mode(false);
+            r.end_draw_and_present(false);
+            save(&r, "09_emoji_line.png");
+            let (_, _, px_emoji) = r.readback_backbuffer_bgra().expect("readback emoji");
+            let colorful_px = px_emoji
+                .chunks_exact(4)
+                .filter(|p| {
+                    let mx = p[0].max(p[1]).max(p[2]);
+                    let mn = p[0].min(p[1]).min(p[2]);
+                    mx.saturating_sub(mn) > 28
+                })
+                .count();
+            eprintln!("emoji colorful_px={colorful_px}");
+            assert!(colorful_px > 40, "expected saturated color emoji pixels, got {colorful_px}");
+        }
+
+        // 6. RTL Arabic line "مرحبا بالعالم": bidi_level odd, static parity, and cursive-locked float
+        {
+            let line = make_line("[0,3200](0,1600,0)مرحبا (1600,1600,0)بالعالم", true, true);
+            let (lay, _) = r
+                .create_lyrics_text_layout_with_spacing(
+                    &line.text,
+                    font_sz,
+                    LYRICS_LATIN_FONT_WEIGHT,
+                    max_w,
+                    TextAlign::Right,
+                    LyricsLatinLetterSpacing::Compact,
+                )
+                .expect("rtl layout");
+            let shaped = shape_text_layout(&lay, Some(&r.dwrite)).expect("shape rtl");
+            let rtl_run = shaped.runs.iter().find(|run| run.is_rtl()).expect("expected RTL run");
+            assert!(*rtl_run.x_offsets.last().unwrap_or(&0.0) < 0.0, "RTL x_offsets must be negative");
+            let cells = LyricsViewState::query_unit_cells_for_layout(&lay, &line.word_cjk_units);
+            let bindings =
+                LyricsViewState::bind_clusters_to_units(Some(&shaped), &line.word_cjk_units, &cells);
+
+            r.begin_draw(bg);
+            r.set_lyrics_subpixel_text_mode(true);
+            r.draw_text_layout_subpixel(&lay, ox, oy, white);
+            r.set_lyrics_subpixel_text_mode(false);
+            r.end_draw_and_present(false);
+            let (_, _, rtl_layout_px) = r.readback_backbuffer_bgra().expect("readback rtl layout");
+
+            r.begin_draw(bg);
+            r.set_lyrics_subpixel_text_mode(true);
+            LyricsViewState::draw_char_sequence(
+                &mut r,
+                &lay,
+                Some(&shaped),
+                &bindings,
+                true,
+                font_sz,
+                &line.word_cjk_units,
+                &cells,
+                &[],
+                ox,
+                oy,
+                0.0,
+                0.0,
+                1.0,
+                99.0,
+                true,
+                true,
+                false,
+                NonEmphasisLyricsEffect::None,
+                false,
+                all_fx,
+                all_fx,
+                false,
+                false,
+                1.0,
+                white,
+                dim,
+            );
+            r.reset_transform();
+            r.set_lyrics_subpixel_text_mode(false);
+            r.end_draw_and_present(false);
+            let (_, _, rtl_glyph_px) = r.readback_backbuffer_bgra().expect("readback rtl glyphs");
+            let (rtl_mad, _) = render_mean_abs_diff(&rtl_layout_px, &rtl_glyph_px);
+            eprintln!("rtl static parity MAD={rtl_mad:.4}");
+            assert!(rtl_mad < 1.0, "RTL static parity MAD too high: {rtl_mad}");
+
+            // Floating RTL in by_word=false with mismatched per-char lifts -> must share one word lift!
+            let char_cells = LyricsViewState::query_unit_cells_for_layout(&lay, &line.char_units);
+            let char_bindings =
+                LyricsViewState::bind_clusters_to_units(Some(&shaped), &line.char_units, &char_cells);
+            let mut char_lifts: Vec<Spring1D> = vec![Spring1D::char_lift(0.0); line.char_units.len()];
+            if !char_lifts.is_empty() {
+                char_lifts[0].value = -6.0;
+            }
+            r.begin_draw(bg);
+            r.set_lyrics_subpixel_text_mode(true);
+            LyricsViewState::draw_char_sequence(
+                &mut r,
+                &lay,
+                Some(&shaped),
+                &char_bindings,
+                false,
+                font_sz,
+                &line.char_units,
+                &char_cells,
+                &char_lifts,
+                ox,
+                oy,
+                0.0,
+                0.0,
+                1.0,
+                0.8,
+                true,
+                false,
+                true,
+                NonEmphasisLyricsEffect::Both,
+                true,
+                all_fx,
+                all_fx,
+                false,
+                true,
+                1.4,
+                white,
+                dim,
+            );
+            r.reset_transform();
+            r.set_lyrics_subpixel_text_mode(false);
+            r.end_draw_and_present(false);
+            save(&r, "10_rtl_arabic.png");
+        }
+
+        // 7. Subpixel vertical motion continuity (zero 1px stair-step snapping)
+        {
+            let line = make_line("[0,2000](0,2000,0)You", false, false);
+            let (lay, _) = r
+                .create_lyrics_text_layout_with_spacing(
+                    &line.text,
+                    font_sz,
+                    LYRICS_LATIN_FONT_WEIGHT,
+                    max_w,
+                    TextAlign::Left,
+                    LyricsLatinLetterSpacing::Compact,
+                )
+                .expect("subpixel layout");
+            let shaped = shape_text_layout(&lay, Some(&r.dwrite)).expect("shape subpixel");
+            let cells = LyricsViewState::query_unit_cells_for_layout(&lay, &line.word_cjk_units);
+            let bindings =
+                LyricsViewState::bind_clusters_to_units(Some(&shaped), &line.word_cjk_units, &cells);
+            let mut prev_cy = f64::INFINITY;
+            for step in 0..=4 {
+                let lift = -(step as f32) * 0.25;
+                let mut lifts = vec![Spring1D::char_lift(0.0); line.word_cjk_units.len()];
+                lifts[0].value = lift;
+                r.begin_draw(bg);
+                r.set_lyrics_subpixel_text_mode(true);
+                LyricsViewState::draw_char_sequence(
+                    &mut r,
+                    &lay,
+                    Some(&shaped),
+                    &bindings,
+                    true,
+                    font_sz,
+                    &line.word_cjk_units,
+                    &cells,
+                    &lifts,
+                    ox,
+                    oy,
+                    0.0,
+                    0.0,
+                    1.0,
+                    99.0,
+                    false,
+                    false,
+                    false,
+                    NonEmphasisLyricsEffect::None,
+                    false,
+                    all_fx,
+                    all_fx,
+                    false,
+                    false,
+                    1.0,
+                    white,
+                    dim,
+                );
+                r.reset_transform();
+                r.set_lyrics_subpixel_text_mode(false);
+                r.end_draw_and_present(false);
+                let (_, _, px) = r.readback_backbuffer_bgra().expect("readback subpixel");
+                let cy = y_centroid(&px, w_px, h_px);
+                assert!(
+                    cy < prev_cy - 0.05,
+                    "subpixel lift {lift} did not advance smoothly: prev={prev_cy:.4}, cur={cy:.4}"
+                );
+                prev_cy = cy;
+            }
+        }
+
+        assert_eq!(r.total_d2d_end_draw_errors(), 0, "zero D2D EndDraw errors");
+        drop(r);
+        unsafe {
+            let _ = DestroyWindow(hwnd);
+            if com_init {
+                CoUninitialize();
+            }
+        }
     }
 }
