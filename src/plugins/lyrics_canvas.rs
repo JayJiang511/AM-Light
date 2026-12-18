@@ -3751,12 +3751,30 @@ mod tests {
             ui.step_and_render_ex(&mut r, 0.016, false);
         }
         assert_eq!(r.total_d2d_end_draw_errors(), 0);
+        // Hover the cascading "显示与外观选项" row to open its floating appearance submenu.
+        let display_row = ui
+            .context_menu
+            .as_ref()
+            .map(|c| c.display_row_rect)
+            .unwrap_or_default();
+        assert!(
+            display_row.w > 10.0 && display_row.h > 10.0,
+            "Lyrics ••• menu must expose Display & Appearance submenu row"
+        );
+        ui.on_mouse_move(
+            display_row.x + display_row.w * 0.5,
+            display_row.y + display_row.h * 0.5,
+        );
+        for _ in 0..2 {
+            ui.step_and_render_ex(&mut r, 0.016, false);
+        }
+        assert_eq!(r.total_d2d_end_draw_errors(), 0);
         assert!(
             ui.hit_regions.iter().any(|h| matches!(
                 h.action,
                 crate::app_ui::UiAction::SetLyricsViewEngine(LyricsViewEngine::Builtin)
             )),
-            "Lyrics ••• menu must expose Builtin engine option"
+            "Lyrics ••• Display & Appearance submenu must expose Builtin engine option"
         );
         if let Some(ref dir) = proof_dir {
             r.save_backbuffer_to_png(&dir.join("p4_lyrics_canvas_menu_1280x820.png"))
