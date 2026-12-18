@@ -2729,7 +2729,7 @@ fn test_audit_part3_hardening_cleanup_throttle_height_snap_and_dirty_rects() {
 
     let c1 = shared_http_client().expect("shared client 1");
     let c2 = shared_http_client().expect("shared client 2");
-    assert!(std::ptr::eq(c1, c2), "updater must reuse a single shared reqwest::Client");
+    assert!(std::sync::Arc::ptr_eq(&c1, &c2), "updater must reuse a single shared reqwest::Client");
 
     // ---- III.2: Installer UAC --silent-update --elevated fallback contract check ----
     let inst_src = include_str!("../../installer/src/main.rs");
@@ -4255,11 +4255,20 @@ fn test_v040_release_metadata_tray_tooltip_and_app_defaults() {
     use am_light_lib::updater::{embedded_changelog_summary, is_newer_version};
     use am_light_lib::{encode_tray_tip_utf16, format_tray_tooltip};
 
-    assert_eq!(APP_VERSION, "0.4.0");
+    assert_eq!(APP_VERSION, "0.4.1");
+    assert!(is_newer_version("0.4.0", "v0.4.1"));
+    assert!(!is_newer_version("0.4.1", "v0.4.1"));
     assert!(is_newer_version("0.3.1", "v0.4.0"));
-    assert!(!is_newer_version("0.4.0", "v0.4.0"));
     assert!(is_newer_version("0.3.0", "v0.3.1"));
     assert!(is_newer_version("0.2.17", "v0.3.0"));
+
+    let notes41 = embedded_changelog_summary("0.4.1");
+    assert!(notes41.contains("新增内容"));
+    assert!(notes41.contains("Bug 修复"));
+    assert!(notes41.contains("其他改动"));
+    assert!(notes41.contains("酷狗音乐"));
+    assert!(notes41.contains("独立无边框设置窗口"));
+    assert!(notes41.contains("翻译浮窗"));
 
     let notes40 = embedded_changelog_summary("0.4.0");
     assert!(notes40.contains("新增内容"));

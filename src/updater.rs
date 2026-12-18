@@ -545,7 +545,7 @@ impl Drop for DownloadInProgressGuard {
 }
 
 /// Returns a single process-wide shared `reqwest::Client` reused across all updater HTTP calls.
-pub fn shared_http_client() -> Result<&'static reqwest::Client, String> {
+pub fn shared_http_client() -> Result<std::sync::Arc<reqwest::Client>, String> {
     crate::http_client::updater_client()
 }
 
@@ -1257,7 +1257,7 @@ pub fn embedded_changelog_summary(version: &str) -> String {
              • 优化安装器压缩与内置资源体积，减小安装包大小\n\
              • 调整详情页切换动效、浅色模式液态玻璃阴影与歌词动效解耦，并在关于页补充 AMExclusive 开源致谢"
         ),
-        "0.4.0" | _ => format!(
+        "0.4.0" => format!(
             "AM Light v{ver} 更新概要 / What's New:\n\
              【新增内容】\n\
              • 新增桌面悬浮歌词，支持自由拖动、穿透锁定、逐字上浮发光、多声部与置顶任务栏上方\n\
@@ -1279,6 +1279,23 @@ pub fn embedded_changelog_summary(version: &str) -> String {
              • 将 B 站侧栏播放列表改为收藏夹，并新增独立可折叠「订阅的合集」（至少 2 集视频）\n\
              • 调整网易云心动模式至右上顶栏一起听左侧，迷你模式改为环形进度悬浮胶囊，统一 Hi-Res 单色标\n\
              • 调整本地音乐排序与液态玻璃控件、歌单详情播放居中与静默刷新动效，并移除 Cover Flow 彩蛋通知"
+        ),
+        "0.4.1" | _ => format!(
+            "AM Light v{ver} 更新概要 / What's New:\n\
+             【新增内容】\n\
+             • 新增酷狗音乐原生后端，支持扫码与 Cookie 登录、每日推荐、VIP 流回退与 KRC 逐字歌词\n\
+             • 新增插件系统与插件中心，支持 QuickJS 扩展、主题与歌词预设包、.amviz 着色器、自定义歌词舞台（Direct2D Canvas 与按需 WebView2）、伴侣网关与 AutoEQ/CLAP DSP\n\
+             • 新增独立无边框设置窗口，支持预热与隐藏复用、打开淡入过渡、分类切换过渡与惯性滚动\n\
+             • 新增歌词页右下角翻译浮窗，提供开关翻译、开关发音与前往设置三项快捷操作\n\
+             • 新增可选歌词音质标识（默认关闭），支持编码/规格/码率开关、图标样式、金色或单色图标与可选边框填充\n\
+             • 新增按语言自定义歌词字体与详情页排序及浮层式级联子菜单\n\
+             【Bug 修复】\n\
+             • 修复独立设置窗口在 Windows 11 下的圆角异常与打开白边闪烁问题\n\
+             • 修复侧栏毛玻璃竖条纹（FP16 + 空间抖动）、宽窄切换与近方形窗口封面过小问题\n\
+             • 修复本地搜索、评论性能、托盘图标注册与 DIB 兼容应用图标显示问题\n\
+             【其他改动】\n\
+             • 统一歌词页宽模式与窄模式的顶栏和右下角扁平图标样式，移除多余玻璃边框与填充\n\
+             • 重构逐字上浮缩放为无裁剪 DrawGlyphRun，统一全局液态玻璃方向性高光与三点浮窗展开节奏"
         ),
     }
 }
@@ -1491,5 +1508,19 @@ mod tests {
         assert!(s40.contains("OGG"));
         assert!(s40.contains("订阅的合集"));
         assert!(s40.contains("Cover Flow"));
+    }
+
+    #[test]
+    fn embedded_changelog_summary_v041_covers_key_features() {
+        let s41 = embedded_changelog_summary("v0.4.1");
+        assert!(s41.contains("v0.4.1"));
+        assert!(s41.contains("新增内容"));
+        assert!(s41.contains("Bug 修复"));
+        assert!(s41.contains("其他改动"));
+        assert!(s41.contains("酷狗音乐"));
+        assert!(s41.contains("插件系统"));
+        assert!(s41.contains("独立无边框设置窗口"));
+        assert!(s41.contains("翻译浮窗"));
+        assert!(s41.contains("默认关闭"));
     }
 }
