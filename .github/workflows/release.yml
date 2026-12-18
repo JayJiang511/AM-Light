@@ -1,0 +1,218 @@
+name: Release
+
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'LICENSE'
+      - '.github/workflows/ci.yml'
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+-*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'dev' }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-and-publish:
+    name: Build & Publish Windows x64 (${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'dev' }})
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache root Cargo build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: release-root-windows
+
+      - name: Cache installer Cargo build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: installer
+          key: release-installer-windows
+
+      - name: Build AM-Light (Release)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo build --release --bin AM-Light
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build AM-Light-Setup installer (Release)
+        shell: pwsh
+        env:
+          AM_LIGHT_BIN_PATH: ${{ github.workspace }}\target\release\AM-Light.exe
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo build --release --manifest-path installer/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Stage release artifacts and compute SHA-256
+        id: stage
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $isTag = "${{ github.ref }}".StartsWith("refs/tags/")
+          $shortSha = "${{ github.sha }}".Substring(0, 7)
+
+          if ($isTag) {
+            $tag = "${{ github.ref_name }}"
+            $isPrerelease = $tag.Contains("-")
+            $label = $tag
+          } else {
+            $tag = "dev"
+            $isPrerelease = $true
+            $label = "dev"
+          }
+
+          $outDir = Join-Path "${{ github.workspace }}" "release-artifacts"
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+
+          $exeName = "AM-Light-$label-x64.exe"
+          $setupName = "AM-Light-Setup-$label-x64.exe"
+          $exePath = Join-Path $outDir $exeName
+          $setupPath = Join-Path $outDir $setupName
+
+          Copy-Item "target\release\AM-Light.exe" $exePath -Force
+          Copy-Item "installer\target\release\AM-Light-Setup.exe" $setupPath -Force
+
+          $exeHash = (Get-FileHash -Algorithm SHA256 $exePath).Hash.ToLowerInvariant()
+          $setupHash = (Get-FileHash -Algorithm SHA256 $setupPath).Hash.ToLowerInvariant()
+          $exeSize = (Get-Item $exePath).Length
+          $setupSize = (Get-Item $setupPath).Length
+
+          "is_tag=$($isTag.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "is_prerelease=$($isPrerelease.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "short_sha=$shortSha" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "exe_name=$exeName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "setup_name=$setupName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "exe_path=$exePath" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "setup_path=$setupPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "exe_hash=$exeHash" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "setup_hash=$setupHash" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "exe_size=$exeSize" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "setup_size=$setupSize" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $isTag = "${{ steps.stage.outputs.is_tag }}" -eq "true"
+          $isPrerelease = "${{ steps.stage.outputs.is_prerelease }}" -eq "true"
+          $tag = "${{ steps.stage.outputs.tag }}"
+          $shortSha = "${{ steps.stage.outputs.short_sha }}"
+          $exeName = "${{ steps.stage.outputs.exe_name }}"
+          $setupName = "${{ steps.stage.outputs.setup_name }}"
+          $exePath = "${{ steps.stage.outputs.exe_path }}"
+          $setupPath = "${{ steps.stage.outputs.setup_path }}"
+          $exeHash = "${{ steps.stage.outputs.exe_hash }}"
+          $setupHash = "${{ steps.stage.outputs.setup_hash }}"
+          $notesPath = Join-Path "${{ runner.temp }}" "release-notes.md"
+
+          $checksumBlock = @(
+            "**Windows x64 安装包校验（SHA-256）**"
+            "- ``$setupName``: ``$setupHash``"
+            "- ``$exeName``: ``$exeHash``"
+          ) -join "`n"
+
+          if (-not $isTag) {
+            # Rolling dev pre-release: never marked Latest so stable stays pinned and
+            # older clients querying /releases/latest never auto-update to dev builds.
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -f dev "${{ github.sha }}"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            git push -f origin refs/tags/dev
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+            $utcNow = (Get-Date).ToUniversalTime().ToString("yyyy-MM-dd HH:mm 'UTC'")
+            $commitMsg = (git log -1 --pretty=%s "${{ github.sha }}")
+            $devNotes = @(
+              "自动构建的开发测试版（Rolling Pre-release），仅用于抢先体验与问题验证。"
+              "稳定版自动更新不会推送此版本，稳定版用户请下载标记为 **Latest** 的正式版。"
+              ""
+              "- Commit: ``$shortSha`` ($commitMsg)"
+              "- Build Time: $utcNow"
+              ""
+              $checksumBlock
+            ) -join "`n"
+            [System.IO.File]::WriteAllText($notesPath, $devNotes, (New-Object System.Text.UTF8Encoding($false)))
+
+            $title = "AM Light Dev (Rolling)"
+            $prevEap = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            gh release view dev 2>$null | Out-Null
+            $exists = ($LASTEXITCODE -eq 0)
+            $ErrorActionPreference = $prevEap
+
+            if ($exists) {
+              gh release upload dev $setupPath $exePath --clobber
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              gh release edit dev --prerelease --latest=false --target "${{ github.sha }}" --title $title --notes-file $notesPath
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            } else {
+              gh release create dev $setupPath $exePath --prerelease --latest=false --target "${{ github.sha }}" --title $title --notes-file $notesPath
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+          } else {
+            $generated = ""
+            $prevEap = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            $genOut = gh api "repos/${{ github.repository }}/releases/generate-notes" -f "tag_name=$tag" --jq ".body" 2>$null
+            if ($LASTEXITCODE -eq 0 -and $genOut) {
+              $generated = ($genOut -join "`n").Trim()
+            }
+            $ErrorActionPreference = $prevEap
+
+            $body = if ($generated) {
+              "$generated`n`n---`n`n$checksumBlock"
+            } else {
+              $checksumBlock
+            }
+            [System.IO.File]::WriteAllText($notesPath, $body, (New-Object System.Text.UTF8Encoding($false)))
+
+            $title = "AM Light $tag"
+            $prevEap = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            gh release view $tag 2>$null | Out-Null
+            $exists = ($LASTEXITCODE -eq 0)
+            $ErrorActionPreference = $prevEap
+
+            if ($isPrerelease) {
+              $preFlag = "--prerelease"
+              $latestFlag = "--latest=false"
+            } else {
+              $preFlag = "--prerelease=false"
+              $latestFlag = "--latest"
+            }
+
+            if ($exists) {
+              gh release upload $tag $setupPath $exePath --clobber
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              gh release edit $tag $preFlag $latestFlag --title $title --notes-file $notesPath
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            } else {
+              gh release create $tag $setupPath $exePath $preFlag $latestFlag --title $title --notes-file $notesPath
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+          }
