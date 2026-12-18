@@ -339,6 +339,13 @@ impl AppUi {
                     return self.lyrics_view.last_draw_dots_btn_rect;
                 }
             }
+            ContextMenuTarget::LyricsTranslate => {
+                if self.lyrics_view.last_draw_translate_btn_rect.w > 4.0
+                    && self.lyrics_view.last_draw_translate_btn_rect.h > 4.0
+                {
+                    return self.lyrics_view.last_draw_translate_btn_rect;
+                }
+            }
             ContextMenuTarget::Container { id, .. } => {
                 if let Some((ref det_id, rect)) = self.last_detail_dots_btn_rect {
                     if det_id == id && rect.w > 4.0 && rect.h > 4.0 {
@@ -731,121 +738,9 @@ impl AppUi {
         if layout.sidebar.hide_search {
             self.search_box_rect = RectF::default();
         } else {
-        let sbox = RectF::new(x0 + pad_x, y, sb.w - pad_x * 2.0, 36.0);
-        self.search_box_rect = sbox;
-        r.fill_rounded_rect(sbox, 18.0, Theme::sidebar_pill());
-        if self.search_focused {
-            r.stroke_rounded_rect(sbox, 18.0, Theme::accent().with_alpha(0.70), 1.2);
-        }
-        r.draw_icon(
-            SfIcon::Search,
-            RectF::new(sbox.x + 12.0, sbox.y + 9.5, 17.0, 17.0),
-            Theme::accent(),
-        );
-
-        let text_vp = RectF::new(sbox.x + 36.0, sbox.y, (sbox.w - 64.0).max(24.0), sbox.h);
-        self.search_cursor = self.clamp_search_byte_idx(self.search_cursor);
-        if self.search_char_xs_query != self.search_query {
-            self.search_char_xs = r.compute_single_line_char_xs(&self.search_query, 14.0, 400);
-            self.search_char_xs_query = self.search_query.clone();
-        }
-        let total_text_w = self.search_char_xs.last().map(|&(_, x)| x).unwrap_or(0.0);
-        let caret_rel_x = self.search_byte_to_x(self.search_cursor);
-
-        // Keep horizontal scroll tracking caret cleanly inside text viewport
-        let max_scroll = (total_text_w - text_vp.w + 6.0).max(0.0);
-        if total_text_w <= text_vp.w - 4.0 {
-            self.search_scroll_x = 0.0;
-        } else {
-            if caret_rel_x - self.search_scroll_x > text_vp.w - 6.0 {
-                self.search_scroll_x = caret_rel_x - (text_vp.w - 6.0);
-            } else if caret_rel_x - self.search_scroll_x < 2.0 {
-                self.search_scroll_x = (caret_rel_x - 2.0).max(0.0);
-            }
-            self.search_scroll_x = self.search_scroll_x.clamp(0.0, max_scroll);
-        }
-
-        r.push_clip(text_vp);
-        if self.search_query.is_empty() {
-            r.draw_text(
-                "搜索",
-                text_vp,
-                14.0,
-                400,
-                if self.search_focused {
-                    Theme::text_muted()
-                } else {
-                    Theme::text_secondary()
-                },
-                TextAlign::Left,
-                true,
-                false,
-            );
-        } else {
-            if self.search_focused {
-                if let Some((s0, s1)) = self.search_selection_range() {
-                    let sx0 = text_vp.x + self.search_byte_to_x(s0) - self.search_scroll_x;
-                    let sx1 = text_vp.x + self.search_byte_to_x(s1) - self.search_scroll_x;
-                    let sel_h = 20.0;
-                    let sel_y = sbox.y + (sbox.h - sel_h) * 0.5;
-                    r.fill_rounded_rect(
-                        RectF::new(sx0, sel_y, (sx1 - sx0).max(2.0), sel_h),
-                        4.0,
-                        Theme::accent().with_alpha(0.38),
-                    );
-                }
-            }
-            let draw_w = total_text_w.max(text_vp.w) + 12.0;
-            r.draw_text(
-                &self.search_query,
-                RectF::new(text_vp.x - self.search_scroll_x, text_vp.y, draw_w, text_vp.h),
-                14.0,
-                400,
-                Theme::text_primary(),
-                TextAlign::Left,
-                true,
-                false,
-            );
-        }
-
-        // Crisp vertically centered geometric caret bar (never uses off-baseline ASCII `|`!)
-        if self.search_focused {
-            let caret_h = 17.0f32;
-            let caret_y = sbox.y + (sbox.h - caret_h) * 0.5;
-            let caret_x = (text_vp.x + caret_rel_x - self.search_scroll_x)
-                .clamp(text_vp.x, text_vp.right() - 1.6);
-            self.search_caret_screen_x = caret_x;
-            r.fill_rounded_rect(
-                RectF::new(caret_x, caret_y, 1.6, caret_h),
-                0.8,
-                Theme::accent(),
-            );
-        }
-        r.pop_clip();
-
-        self.hit_regions.push(HitRegion {
-            rect: sbox,
-            action: UiAction::FocusSearch,
-        });
-        if !self.search_query.is_empty() {
-            let clr = RectF::new(sbox.right() - 28.0, sbox.y + 6.0, 22.0, 24.0);
-            r.draw_text(
-                "×",
-                clr,
-                15.0,
-                600,
-                Theme::text_secondary(),
-                TextAlign::Center,
-                true,
-                false,
-            );
-            self.hit_regions.push(HitRegion {
-                rect: clr,
-                action: UiAction::ClearSearch,
-            });
-        }
-
-        y += 46.0;
+            let sbox = RectF::new(x0 + pad_x, y, sb.w - pad_x * 2.0, 36.0);
+            self.draw_music_search_box(r, sbox);
+            y += 46.0;
         }
 
         // Scrollable Sidebar Navigation Items (reserve 58px at bottom for user/settings bar)
@@ -1906,6 +1801,122 @@ impl AppUi {
             }
             _ => "AM Light".to_string(),
         }
+    }
+
+    pub(in crate::app_ui) fn draw_music_search_box(&mut self, r: &mut D2DRenderer, sbox: RectF) {
+        self.search_box_rect = sbox;
+        r.fill_rounded_rect(sbox, 18.0, Theme::sidebar_pill());
+        if self.search_focused {
+            r.stroke_rounded_rect(sbox, 18.0, Theme::accent().with_alpha(0.70), 1.2);
+        }
+        r.draw_icon(
+            SfIcon::Search,
+            RectF::new(sbox.x + 12.0, sbox.y + 9.5, 17.0, 17.0),
+            Theme::accent(),
+        );
+
+        let text_vp = RectF::new(sbox.x + 36.0, sbox.y, (sbox.w - 64.0).max(24.0), sbox.h);
+        self.search_cursor = self.clamp_search_byte_idx(self.search_cursor);
+        if self.search_char_xs_query != self.search_query {
+            self.search_char_xs = r.compute_single_line_char_xs(&self.search_query, 14.0, 400);
+            self.search_char_xs_query = self.search_query.clone();
+        }
+        let total_text_w = self.search_char_xs.last().map(|&(_, x)| x).unwrap_or(0.0);
+        let caret_rel_x = self.search_byte_to_x(self.search_cursor);
+
+        // Keep horizontal scroll tracking caret cleanly inside text viewport
+        let max_scroll = (total_text_w - text_vp.w + 6.0).max(0.0);
+        if total_text_w <= text_vp.w - 4.0 {
+            self.search_scroll_x = 0.0;
+        } else {
+            if caret_rel_x - self.search_scroll_x > text_vp.w - 6.0 {
+                self.search_scroll_x = caret_rel_x - (text_vp.w - 6.0);
+            } else if caret_rel_x - self.search_scroll_x < 2.0 {
+                self.search_scroll_x = (caret_rel_x - 2.0).max(0.0);
+            }
+            self.search_scroll_x = self.search_scroll_x.clamp(0.0, max_scroll);
+        }
+
+        r.push_clip(text_vp);
+        if self.search_query.is_empty() {
+            r.draw_text(
+                "搜索",
+                text_vp,
+                14.0,
+                400,
+                if self.search_focused {
+                    Theme::text_muted()
+                } else {
+                    Theme::text_secondary()
+                },
+                TextAlign::Left,
+                true,
+                false,
+            );
+        } else {
+            if self.search_focused {
+                if let Some((s0, s1)) = self.search_selection_range() {
+                    let sx0 = text_vp.x + self.search_byte_to_x(s0) - self.search_scroll_x;
+                    let sx1 = text_vp.x + self.search_byte_to_x(s1) - self.search_scroll_x;
+                    let sel_h = 20.0;
+                    let sel_y = sbox.y + (sbox.h - sel_h) * 0.5;
+                    r.fill_rounded_rect(
+                        RectF::new(sx0, sel_y, (sx1 - sx0).max(2.0), sel_h),
+                        4.0,
+                        Theme::accent().with_alpha(0.38),
+                    );
+                }
+            }
+            let draw_w = total_text_w.max(text_vp.w) + 12.0;
+            r.draw_text(
+                &self.search_query,
+                RectF::new(text_vp.x - self.search_scroll_x, text_vp.y, draw_w, text_vp.h),
+                14.0,
+                400,
+                Theme::text_primary(),
+                TextAlign::Left,
+                true,
+                false,
+            );
+        }
+
+        // Crisp vertically centered geometric caret bar (never uses off-baseline ASCII `|`!)
+        if self.search_focused {
+            let caret_h = 17.0f32;
+            let caret_y = sbox.y + (sbox.h - caret_h) * 0.5;
+            let caret_x = (text_vp.x + caret_rel_x - self.search_scroll_x)
+                .clamp(text_vp.x, text_vp.right() - 1.6);
+            self.search_caret_screen_x = caret_x;
+            r.fill_rounded_rect(
+                RectF::new(caret_x, caret_y, 1.6, caret_h),
+                0.8,
+                Theme::accent(),
+            );
+        }
+        r.pop_clip();
+
+        self.hit_regions.push(HitRegion {
+            rect: sbox,
+            action: UiAction::FocusSearch,
+        });
+        if !self.search_query.is_empty() {
+            let clr = RectF::new(sbox.right() - 28.0, sbox.y + 6.0, 22.0, 24.0);
+            r.draw_text(
+                "×",
+                clr,
+                15.0,
+                600,
+                Theme::text_secondary(),
+                TextAlign::Center,
+                true,
+                false,
+            );
+            self.hit_regions.push(HitRegion {
+                rect: clr,
+                action: UiAction::ClearSearch,
+            });
+        }
+
     }
 
     pub(in crate::app_ui) fn draw_minimal_mode_window(&mut self, r: &mut D2DRenderer, win: RectF) {

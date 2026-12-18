@@ -208,7 +208,10 @@ impl AppUi {
             }
             return;
         }
-        if self.route == PageRoute::LibAlbums && self.albums_cover_flow {
+        if self.last_win_w >= Theme::COMPACT_WIDTH
+            && self.route == PageRoute::LibAlbums
+            && self.albums_cover_flow
+        {
             if self.mouse_pos.0 > 0.0 && self.mouse_pos.0 < self.last_sb_right_x {
                 return;
             }
@@ -223,7 +226,10 @@ impl AppUi {
             }
             return;
         }
-        if self.route == PageRoute::LibPlaylists && self.playlists_cover_flow {
+        if self.last_win_w >= Theme::COMPACT_WIDTH
+            && self.route == PageRoute::LibPlaylists
+            && self.playlists_cover_flow
+        {
             if self.mouse_pos.0 > 0.0 && self.mouse_pos.0 < self.last_sb_right_x {
                 return;
             }
@@ -539,8 +545,34 @@ impl AppUi {
 
     pub fn on_char_input(&mut self, ch: char) -> bool {
         self.note_user_interaction();
+        if self.language_picker_focused() {
+            self.language_picker_input(ch);
+            return true;
+        }
         if self.handle_plugin_char_input(ch) {
             return true;
+        }
+        if let Some((target, _)) = self.network_proxy_editor.as_ref() {
+            if ch == '\u{1b}' {
+                self.network_proxy_editor = None;
+                return true;
+            }
+            if ch == '\r' || ch == '\n' {
+                let target = *target;
+                self.execute_action(UiAction::SaveNetworkProxyUrl(target));
+                return true;
+            }
+        }
+        if let Some((_, url)) = self.network_proxy_editor.as_mut() {
+            if ch == '\u{08}' {
+                url.pop();
+                return true;
+            }
+            if !ch.is_control() && url.len() < 512 {
+                url.push(ch);
+                return true;
+            }
+            return false;
         }
         if self.custom_source_ui.url_focused {
             if ch == '\u{1b}' {
@@ -710,6 +742,11 @@ impl AppUi {
 
     pub fn on_paste_text(&mut self, pasted: &str) -> bool {
         self.note_user_interaction();
+        if self.language_picker_focused() {
+            self.settings_nav.lyrics_font_language_query = pasted.trim().chars()
+                .filter(|c| !c.is_control()).take(24).collect();
+            return true;
+        }
         if self.listen_together.modal_open && !self.listen_together.in_room {
             if self.join_listen_together_from_text(pasted) {
                 return true;
@@ -761,6 +798,14 @@ impl AppUi {
             return true;
         }
         if self.handle_plugin_paste_text(&clean) {
+            return true;
+        }
+        if let Some((_, url)) = self.network_proxy_editor.as_mut() {
+            let trimmed = clean.trim();
+            if !trimmed.is_empty() && trimmed.len() <= 512 {
+                url.clear();
+                url.push_str(trimmed);
+            }
             return true;
         }
         if self.custom_source_ui.url_focused {
@@ -1024,6 +1069,9 @@ impl AppUi {
     }
 
     pub fn on_mouse_down(&mut self, x: f32, y: f32) -> bool {
+        if self.language_picker_focused() {
+            self.settings_nav.lyrics_font_language_search_focused = false;
+        }
         self.mouse_pos = (x, y);
         let now = Instant::now();
         self.last_mouse_move_at = now;
@@ -1937,6 +1985,10 @@ impl AppUi {
     }
 
     pub fn handle_escape_key(&mut self) -> bool {
+        if self.route == PageRoute::Settings && self.settings_nav.lyrics_font_language_picker_open {
+            self.execute_action(UiAction::ToggleLyricsLanguageFontPicker);
+            return true;
+        }
         if self.recording_global_hotkey.is_some() {
             self.recording_global_hotkey = None;
             if self.wake_hwnd != 0 {
@@ -1968,10 +2020,11 @@ impl AppUi {
             self.execute_action(UiAction::CloseArtistPicker);
             return true;
         }
-        if let Some(ref mut cm) = self.context_menu {
+        if let Some(cm) = &mut self.context_menu {
             if cm.has_floating_submenu() {
                 cm.show_sort_submenu = false;
                 cm.show_artist_submenu = false;
+                cm.show_display_submenu = false;
                 return true;
             }
             self.execute_action(UiAction::CloseContextMenu);
@@ -2013,6 +2066,10 @@ impl AppUi {
             self.show_queue_popover = false;
             self.show_more_popover = false;
             self.more_popover_artist_submenu_open = false;
+            return true;
+        }
+        if self.network_proxy_editor.is_some() {
+            self.network_proxy_editor = None;
             return true;
         }
         if self.search_focused {
@@ -2166,6 +2223,26 @@ impl AppUi {
                     }
                 }
             }
+            LyricsHitAction::OpenTranslationMenu(anchor) => {
+                if matches!(
+                    self.context_menu.as_ref().map(|m| &m.target),
+                    Some(ContextMenuTarget::LyricsTranslate)
+                ) {
+                    self.context_menu = None;
+                } else {
+                    self.context_menu = Some(ContextMenuState::new(
+                        anchor,
+                        ContextMenuTarget::LyricsTranslate,
+                        true,
+                    ));
+                    self.context_submenu_open_spring.snap(0.0);
+                    self.context_menu_anim_t = if self.settings.reduce_motion { 1.0 } else { 0.0 };
+                    Self::trigger_open_spring(
+                        &mut self.context_menu_open_spring,
+                        self.settings.reduce_motion,
+                    );
+                }
+            }
             LyricsHitAction::ToggleFreeBlur => {
                 self.lyrics_view.music_free_blur = !self.lyrics_view.music_free_blur;
                 self.settings.lyrics_free_blur = self.lyrics_view.music_free_blur;
@@ -2184,6 +2261,7 @@ impl AppUi {
                         true,
                     ));
                     self.context_submenu_open_spring.snap(0.0);
+                    self.context_menu_anim_t = if self.settings.reduce_motion { 1.0 } else { 0.0 };
                     Self::trigger_open_spring(
                         &mut self.context_menu_open_spring,
                         self.settings.reduce_motion,

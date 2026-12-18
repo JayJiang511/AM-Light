@@ -2470,6 +2470,9 @@ impl AppUi {
 
     pub(in crate::app_ui) fn navigate_to_internal(&mut self, next: PageRoute, record_history: bool) {
         self.narrow_sidebar_overlay_open = false;
+        if next == PageRoute::Settings && self.request_settings_window(None) {
+            return;
+        }
         if self.route == next {
             // Clicking sidebar `设置` while inside a Settings sub-page cleanly pops back to Settings Home.
             if record_history && !self.minimal_mode && next == PageRoute::Settings {
@@ -2613,14 +2616,14 @@ impl AppUi {
         if next != PageRoute::LibPlaylists {
             self.playlists_cover_flow = false;
         }
-        if next != PageRoute::Settings {
+        if next != PageRoute::Settings && self.settings_hwnd == 0 {
             self.settings_scroll_to_compat_diag = false;
             self.settings_scroll_to_local_nas = false;
             if self.recording_global_hotkey.take().is_some() && self.wake_hwnd != 0 {
                 Self::post_win_msg(self.wake_hwnd, WM_APP_SYNC_GLOBAL_HOTKEYS);
             }
             self.settings_nav.on_leave_settings();
-        } else if record_history {
+        } else if record_history && next == PageRoute::Settings {
             self.settings_nav.reset_to_root_instant();
         }
         if next != PageRoute::LocalMusic {

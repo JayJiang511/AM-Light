@@ -13,6 +13,16 @@ impl AppUi {
                 am_api::OfficialClientAccountInfo::default(),
             )
         };
+        if wake_hwnd != 0 {
+            let _ = crate::http_client::configure_network_proxies(
+                crate::http_client::NetworkProxySettings {
+                    playback_enabled: settings.playback_proxy_enabled,
+                    playback_url: settings.playback_proxy_url.clone(),
+                    update_enabled: settings.update_proxy_enabled,
+                    update_url: settings.update_proxy_url.clone(),
+                },
+            );
+        }
         // Avoid auto-connecting AMPLibraryAgent on External SMTC lookups unless built-in playback is active/loading
         lyrics::set_builtin_agent_lyrics_enabled(false);
         // 4-worker + max-32 blocking pool with 2 MB virtual stacks (Windows lazily commits stack pages
@@ -44,11 +54,13 @@ impl AppUi {
         lyrics_view.latin_letter_spacing = settings.lyrics_latin_letter_spacing;
         lyrics_view.lift_distance = settings.lyrics_lift_distance;
         lyrics_view.tagged_emphasis_fx = settings.lyrics_tagged_emphasis_fx;
+        lyrics_view.audio_quality_badge_cfg = settings.lyrics_audio_quality_badge;
         lyrics_view.auto_emphasis_fx = settings.lyrics_auto_emphasis_fx;
         lyrics_view.animator.lift_distance_scale = settings.lyrics_lift_distance.scale();
         lyrics_view.animator.latin_by_word = settings.lyrics_latin_by_word;
         lyrics_view.auto_hide_trad_zh_translation = settings.lyrics_auto_hide_trad_zh_translation;
         lyrics_view.show_translation = settings.lyrics_show_translation;
+        lyrics_view.show_romaji = settings.lyrics_show_romaji;
 
         let init_sb = if settings.sidebar_collapsed { 0.0 } else { 1.0 };
         let now = Instant::now();
@@ -602,6 +614,10 @@ impl AppUi {
             settings_scroll_to_compat_diag: false,
             settings_scroll_to_local_nas: false,
             settings_nav: settings_nav::SettingsNavState::new(),
+            settings_window_view: false,
+            settings_locating: false,
+            settings_hwnd: 0,
+            pending_settings_section: None,
             detail_req_seq: 0,
             detail_desc_scroll_y: 0.0,
             detail_desc_scroll_target_y: 0.0,
@@ -685,6 +701,8 @@ impl AppUi {
             queue_popover_open_spring: lyrics::Spring1D::new(0.0, 1.0, 280.0, 23.0),
             more_popover_open_spring: lyrics::Spring1D::new(0.0, 1.0, 280.0, 23.0),
             more_popover_submenu_open_spring: lyrics::Spring1D::new(0.0, 1.0, 380.0, 29.0),
+            more_popover_anim_t: 0.0,
+            context_menu_anim_t: 0.0,
             lt_modal_open_spring: lyrics::Spring1D::new(0.0, 1.0, 300.0, 26.0),
             transfer_modal_open_spring: lyrics::Spring1D::new(0.0, 1.0, 300.0, 26.0),
             update_modal_open_spring: lyrics::Spring1D::new(0.0, 1.0, 300.0, 26.0),
@@ -743,6 +761,7 @@ impl AppUi {
                 },
                 ..Default::default()
             },
+            network_proxy_editor: None,
             plugins_ui: page_plugins::PluginsUiState::new(),
             ui_layout: crate::plugins::ui_layout::UiLayoutManager::new_in_memory(),
             lyrics_canvas_host: crate::plugins::lyrics_canvas::LyricsCanvasHost::new(),
@@ -1799,6 +1818,16 @@ impl AppUi {
         if self.wake_hwnd == 0 {
             return;
         }
+        if let Err(error) = crate::http_client::configure_network_proxies(
+            crate::http_client::NetworkProxySettings {
+                playback_enabled: self.settings.playback_proxy_enabled,
+                playback_url: self.settings.playback_proxy_url.clone(),
+                update_enabled: self.settings.update_proxy_enabled,
+                update_url: self.settings.update_proxy_url.clone(),
+            },
+        ) {
+            crate::logger::warn("NetworkProxy", &error);
+        }
         let gen = self
             .settings_save_gen
             .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
@@ -1832,6 +1861,20 @@ impl AppUi {
                 .await;
             }
         });
+    }
+
+    pub(in crate::app_ui) fn apply_network_proxy_settings(&self) -> Result<(), String> {
+        let settings = crate::http_client::NetworkProxySettings {
+            playback_enabled: self.settings.playback_proxy_enabled,
+            playback_url: self.settings.playback_proxy_url.clone(),
+            update_enabled: self.settings.update_proxy_enabled,
+            update_url: self.settings.update_proxy_url.clone(),
+        };
+        if self.wake_hwnd == 0 {
+            crate::http_client::validate_network_proxies(&settings)
+        } else {
+            crate::http_client::configure_network_proxies(settings)
+        }
     }
 
     pub(in crate::app_ui) fn settings_have_sidebar_playlist_credentials(
@@ -3464,6 +3507,19 @@ impl AppUi {
             .lyrics_font_style
             .lyrics_custom_font_family
             .hash(&mut ch);
+        self.settings
+            .lyrics_font_style
+            .lyrics_latin_custom_font_path
+            .hash(&mut ch);
+        self.settings
+            .lyrics_font_style
+            .lyrics_latin_custom_font_family
+            .hash(&mut ch);
+        for profile in &self.settings.lyrics_font_style.language_fonts {
+            profile.language_tag.hash(&mut ch);
+            profile.font_path.hash(&mut ch);
+            profile.font_family.hash(&mut ch);
+        }
         self.settings.motion_artwork_enabled.hash(&mut ch);
         self.surface_style().as_u8().hash(&mut ch);
         (self.settings.frosted_glass_resolution * 100.0)
@@ -3781,12 +3837,27 @@ impl AppUi {
 
     pub(in crate::app_ui) fn has_active_overlay_motion(&self) -> bool {
         let rm = self.settings.reduce_motion;
-        Self::overlay_spring_is_animating(
-            &self.context_menu_open_spring,
-            self.context_menu.is_some(),
-            self.closing_context_menu.is_some(),
-            rm,
-        ) || Self::overlay_spring_is_animating(
+        let ctx_linear_active = !rm
+            && if self.context_menu.is_some() {
+                self.context_menu_anim_t < 0.996
+            } else {
+                self.closing_context_menu.is_some() && self.context_menu_anim_t > 0.004
+            };
+        let more_linear_active = !rm
+            && if self.show_more_popover {
+                self.more_popover_anim_t < 0.996
+            } else {
+                self.more_popover_anim_t > 0.004
+            };
+        ctx_linear_active
+            || more_linear_active
+            || Self::overlay_spring_is_animating(
+                &self.context_menu_open_spring,
+                self.context_menu.is_some(),
+                self.closing_context_menu.is_some(),
+                rm,
+            )
+            || Self::overlay_spring_is_animating(
             &self.context_submenu_open_spring,
             self.context_menu
                 .as_ref()
@@ -3933,6 +4004,42 @@ impl AppUi {
                 M12: 0.0,
                 M21: 0.0,
                 M22: my,
+                M31: tx,
+                M32: ty,
+            });
+            true
+        } else {
+            false
+        };
+        (pushed_layer, applied_xform)
+    }
+
+    /// Clips menu content to the LiquidGlassDeliverable animated rounded frame while applying
+    /// the independent content zoom + vertical shift (`content_scale` + `content_ty`) so labels
+    /// gently bulge and clip at the curved glass edge during open/close transitions.
+    pub(in crate::app_ui) fn begin_liquid_glass_more_content(
+        &self,
+        r: &D2DRenderer,
+        target: RectF,
+        pose: &LiquidGlassMorePose,
+    ) -> (bool, bool) {
+        if pose.is_settled {
+            return (false, false);
+        }
+        let pushed_layer = r.push_rounded_opacity_layer(
+            pose.rect,
+            pose.radius,
+            pose.alpha.clamp(0.0, 1.0),
+        );
+        let applied_xform = if target.w > 1.0 && target.h > 1.0 {
+            let s = pose.content_scale.clamp(0.5, 2.5);
+            let tx = target.center_x() * (1.0 - s);
+            let ty = target.center_y() * (1.0 - s) + pose.content_ty;
+            r.set_transform(&windows_numerics::Matrix3x2 {
+                M11: s,
+                M12: 0.0,
+                M21: 0.0,
+                M22: s,
                 M31: tx,
                 M32: ty,
             });
@@ -5407,6 +5514,11 @@ impl AppUi {
 
     /// Returns true if `(lx, ly)` hovers the editable text area of the search box or NAS editor (`IDC_IBEAM`).
     pub fn is_text_cursor_at(&self, lx: f32, ly: f32) -> bool {
+        if self.route == PageRoute::Settings && self.hit_regions.iter().any(|hit| {
+            matches!(hit.action, UiAction::FocusLyricsLanguageSearch) && hit.rect.contains(lx, ly)
+        }) {
+            return true;
+        }
         if self.show_lyrics_overlay
             || self.close_prompt_open
             || self.artist_picker_modal.is_some()

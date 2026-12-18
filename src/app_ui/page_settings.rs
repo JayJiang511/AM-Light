@@ -1,5 +1,7 @@
 use super::settings_widgets::SettingsToggleId;
 use super::*;
+const PROXY_HINT: &str = "播放代理仅用于音乐源请求和音频流。更新代理仅用于检查、下载更新。输入代理地址后按 Enter 保存。";
+
 
 impl AppUi {
     pub(in crate::app_ui) fn draw_settings_page(
@@ -17,7 +19,11 @@ impl AppUi {
             (1.0 - trans_t) * 20.0 * self.settings_nav.subpage_trans_dir
         };
         let cx = x0 + ((w - cw) * 0.5).max(0.0) + slide_dx;
-        let view_h = r.logical_height();
+        let view_h = if self.settings_window_view && self.settings_locating {
+            f32::MAX
+        } else {
+            r.logical_height()
+        };
         self.token_box_rect = RectF::default();
         self.nas_editor.field_rects = [RectF::default(); 3];
 
@@ -64,8 +70,15 @@ impl AppUi {
         view_h: f32,
     ) -> f32 {
         use settings_nav::SettingsSectionId;
-        y = self.draw_settings_subpage_header(r, subpage, cx, y, cw, view_h);
+        if !self.settings_window_view {
+            y = self.draw_settings_subpage_header(r, subpage, cx, y, cw, view_h);
+        } else if subpage == SettingsSectionId::Sources {
+            y = self.draw_settings_home_backend_card(r, cx, y, cw, view_h);
+        }
         match subpage {
+            SettingsSectionId::General => {
+                self.draw_settings_subpage_general(r, cx, y, cw, view_h)
+            }
             SettingsSectionId::Sources => self.draw_settings_subpage_sources(r, cx, y, cw, view_h),
             SettingsSectionId::Appearance => {
                 self.draw_settings_subpage_appearance(r, cx, y, cw, view_h)
@@ -81,6 +94,348 @@ impl AppUi {
             SettingsSectionId::Plugins => self.draw_settings_subpage_plugins(r, cx, y, cw, view_h),
             SettingsSectionId::About => self.draw_settings_subpage_about(r, cx, y, cw, view_h),
         }
+    }
+
+    fn draw_settings_subpage_general(
+        &mut self,
+        r: &mut D2DRenderer,
+        cx: f32,
+        mut y: f32,
+        cw: f32,
+        view_h: f32,
+    ) -> f32 {
+        let card_h = 54.0 + 52.0;
+        let section_h = 27.0 + card_h + 20.0;
+        if y + section_h >= -60.0 && y <= view_h + 60.0 {
+            let cy = Self::draw_ipad_section_header(r, cx, y, cw, "语言与窗口");
+            Self::draw_ipad_card_box(r, RectF::new(cx, cy, cw, card_h), false);
+            let mut row_y = cy;
+            r.draw_text(
+                "界面语言",
+                RectF::new(cx + 18.0, row_y, 104.0, 54.0),
+                14.2,
+                400,
+                Theme::text_primary(),
+                TextAlign::Left,
+                true,
+                false,
+            );
+            let languages: [(&str, bool, UiAction); 6] = std::array::from_fn(|index| {
+                let language = AppLanguage::ALL[index];
+                (
+                    language.autonym(),
+                    self.settings.language == language,
+                    UiAction::SetAppLanguage(language),
+                )
+            });
+            self.draw_ipad_segmented(
+                r,
+                RectF::new(cx + 128.0, row_y + 10.0, (cw - 146.0).max(180.0), 34.0),
+                languages,
+                11.8,
+                false,
+            );
+            row_y += 54.0;
+            Self::draw_ipad_divider(r, cx, cw, row_y);
+            r.draw_text(
+                "关闭主窗口",
+                RectF::new(cx + 18.0, row_y, 148.0, 52.0),
+                14.2,
+                400,
+                Theme::text_primary(),
+                TextAlign::Left,
+                true,
+                false,
+            );
+            self.draw_ipad_segmented(
+                r,
+                RectF::new(cx + 172.0, row_y + 10.0, (cw - 190.0).max(180.0), 32.0),
+                [
+                    (
+                        "每次询问",
+                        self.settings.close_window_action == CloseWindowAction::Ask,
+                        UiAction::SetCloseWindowAction(CloseWindowAction::Ask),
+                    ),
+                    (
+                        "最小化到托盘",
+                        self.settings.close_window_action == CloseWindowAction::MinimizeToTray,
+                        UiAction::SetCloseWindowAction(CloseWindowAction::MinimizeToTray),
+                    ),
+                    (
+                        "直接退出",
+                        self.settings.close_window_action == CloseWindowAction::Exit,
+                        UiAction::SetCloseWindowAction(CloseWindowAction::Exit),
+                    ),
+                ],
+                11.5,
+                false,
+            );
+        }
+        y += section_h;
+        let cy=Self::draw_ipad_section_header(r,cx,y,cw,"快捷键");
+        let hotkeys_h=if self.settings.global_hotkeys_enabled {228.0} else {54.0};
+        Self::draw_ipad_card_box(r, RectF::new(cx,cy,cw,hotkeys_h),false);
+        y=self.draw_hotkeys(r,cx,cy,cw)+22.0;
+        let cy=Self::draw_ipad_section_header(r,cx,y,cw,"网络代理");
+        Self::draw_ipad_card_box(r,RectF::new(cx,cy,cw,192.0),false);
+        self.draw_proxy_rows(r,cx,cy,cw);
+        Self::draw_ipad_section_footer(r,cx,cy+192.0,cw,PROXY_HINT,44.0);
+        cy+252.0
+    }
+
+    fn draw_hotkeys(&mut self,r:&mut D2DRenderer,cx:f32,mut ry:f32,cw:f32)->f32 {
+        let is_light = Theme::is_light();
+        // Row 7: System-Wide Global Media Hotkeys (independent of Windows SMTC, default OFF)
+        self.draw_ipad_toggle_row(
+            r,
+            RectF::new(cx, ry, cw, 54.0),
+            SettingsToggleId::AudioGlobalHotkeys,
+            "全局媒体快捷键",
+            "独立于 Windows 媒体键，后台或托盘时直接控制播放",
+            self.settings.global_hotkeys_enabled,
+            UiAction::ToggleGlobalHotkeys,
+        );
+        ry += 54.0;
+        if self.settings.global_hotkeys_enabled {
+            for slot in GlobalHotkeySlot::ALL {
+                Self::draw_ipad_divider(r, cx, cw, ry);
+                let row_r = RectF::new(cx, ry, cw, 44.0);
+                let is_recording = self.recording_global_hotkey == Some(slot);
+                let has_conflict = self.global_hotkey_conflicts[slot.index()];
+                let is_compat_fallback =
+                    !has_conflict && self.global_hotkey_fallback_active[slot.index()];
+                let binding = self.settings.global_hotkey_for(slot);
+
+                r.draw_text(
+                    slot.label(),
+                    RectF::new(cx + 32.0, ry, 180.0, 44.0),
+                    13.8,
+                    400,
+                    Theme::text_primary(),
+                    TextAlign::Left,
+                    true,
+                    false,
+                );
+
+                let pill_w = 172.0f32.min((cw - 210.0).max(118.0));
+                let pill_r = RectF::new(cx + cw - 18.0 - pill_w, ry + 7.0, pill_w, 30.0);
+
+                if has_conflict && !is_recording {
+                    r.draw_text(
+                        "已被占用",
+                        RectF::new(pill_r.x - 80.0, ry, 72.0, 44.0),
+                        11.4,
+                        500,
+                        Theme::signal_amber(),
+                        TextAlign::Right,
+                        true,
+                        false,
+                    );
+                } else if is_compat_fallback && !is_recording {
+                    let badge_w = 112.0f32.min((pill_r.x - (cx + 150.0) - 8.0).max(72.0));
+                    r.draw_text(
+                        "兼容模式已生效",
+                        RectF::new(pill_r.x - 8.0 - badge_w, ry, badge_w, 44.0),
+                        11.4,
+                        500,
+                        Theme::signal_green(),
+                        TextAlign::Right,
+                        true,
+                        false,
+                    );
+                }
+                let pill_hov = self.mouse_pos.1 >= self.settings_top_guard_y()
+                    && pill_r.contains(self.mouse_pos.0, self.mouse_pos.1);
+                let (pill_bg, pill_border, pill_fg) = if is_recording {
+                    (
+                        Theme::accent().with_alpha(if is_light { 0.14 } else { 0.22 }),
+                        Theme::accent().with_alpha(0.75),
+                        Theme::accent(),
+                    )
+                } else if has_conflict {
+                    (
+                        Theme::signal_amber().with_alpha(if is_light { 0.12 } else { 0.18 }),
+                        Theme::signal_amber().with_alpha(0.60),
+                        Theme::signal_amber(),
+                    )
+                } else {
+                    (
+                        Theme::ink(if pill_hov { 0.11 } else { 0.065 }),
+                        Theme::ink(if pill_hov { 0.20 } else { 0.12 }),
+                        if binding.is_bound() {
+                            Theme::text_primary()
+                        } else {
+                            Theme::text_muted()
+                        },
+                    )
+                };
+                r.fill_rounded_rect(pill_r, 8.0, pill_bg);
+                r.stroke_rounded_rect(pill_r, 8.0, pill_border, 1.0);
+                if is_recording {
+                    r.draw_text(
+                        "请按下快捷键…",
+                        pill_r,
+                        12.0,
+                        500,
+                        pill_fg,
+                        TextAlign::Center,
+                        true,
+                        false,
+                    );
+                } else if !binding.is_bound() {
+                    r.draw_text(
+                        "未设置",
+                        pill_r,
+                        12.0,
+                        400,
+                        pill_fg,
+                        TextAlign::Center,
+                        true,
+                        false,
+                    );
+                } else {
+                    let label = binding.display_label();
+                    r.draw_mono_text(
+                        &label,
+                        pill_r,
+                        12.0,
+                        500,
+                        pill_fg,
+                        TextAlign::Center,
+                        true,
+                    );
+                }
+                self.hit_regions.push(HitRegion {
+                    rect: pill_r,
+                    action: UiAction::StartRecordGlobalHotkey(slot),
+                });
+                let _ = row_r;
+                ry += 44.0;
+            }
+
+            Self::draw_ipad_divider(r, cx, cw, ry);
+            let any_conflict = self.global_hotkey_conflicts.iter().any(|&c| c);
+            let any_compat = !any_conflict
+                && self.global_hotkey_fallback_active.iter().any(|&c| c);
+            let hint_txt = if any_conflict {
+                "部分快捷键被其他程序占用，请点击按键框更换组合键"
+            } else if any_compat {
+                "兼容模式已生效：部分快捷键已自动通过兼容模式接管"
+            } else {
+                "点击按键框自定义，Esc 取消，Backspace 清除单个键位"
+            };
+            r.draw_text(
+                hint_txt,
+                RectF::new(cx + 32.0, ry, (cw - 168.0).max(120.0), 42.0),
+                11.6,
+                400,
+                if any_conflict {
+                    Theme::signal_amber()
+                } else if any_compat {
+                    Theme::signal_green()
+                } else {
+                    Theme::text_muted()
+                },
+                TextAlign::Left,
+                true,
+                false,
+            );
+            let rst_r = RectF::new(cx + cw - 18.0 - 108.0, ry + 7.0, 108.0, 28.0);
+            let rst_hov = self.mouse_pos.1 >= self.settings_top_guard_y()
+                && rst_r.contains(self.mouse_pos.0, self.mouse_pos.1);
+            if rst_hov {
+                r.fill_rounded_rect(rst_r, 8.0, Theme::ink(0.08));
+            }
+            r.draw_text(
+                "恢复默认",
+                rst_r,
+                12.4,
+                500,
+                Theme::accent(),
+                TextAlign::Center,
+                true,
+                false,
+            );
+            self.hit_regions.push(HitRegion {
+                rect: rst_r,
+                action: UiAction::ResetGlobalHotkeys,
+            });
+            ry += 42.0;
+        }
+        ry
+    }
+
+    fn draw_proxy_rows(&mut self,r:&mut D2DRenderer,cx:f32,mut ay:f32,cw:f32) {
+        let ios_blue=if Theme::is_light(){Color::rgb(0,113,227)} else {Color::rgb(10,132,255)};
+        self.draw_ipad_toggle_row(
+            r,
+            RectF::new(cx, ay, cw, 48.0),
+            SettingsToggleId::PlaybackProxy,
+            "播放代理服务器",
+            "",
+            self.settings.playback_proxy_enabled,
+            UiAction::TogglePlaybackProxy,
+        );
+        ay += 48.0;
+        Self::draw_ipad_divider(r, cx, cw, ay);
+
+        let playback_url = self
+            .network_proxy_editor
+            .as_ref()
+            .filter(|(target, _)| *target == NetworkProxyTarget::Playback)
+            .map(|(_, url)| format!("{url}▏"))
+            .unwrap_or_else(|| {
+                if self.settings.playback_proxy_url.is_empty() {
+                    "点击编辑，支持 HTTP 或 HTTPS".to_string()
+                } else {
+                    self.settings.playback_proxy_url.clone()
+                }
+            });
+        self.draw_ipad_action_link_row(
+            r,
+            RectF::new(cx, ay, cw, 48.0),
+            "播放代理地址",
+            &playback_url,
+            ios_blue,
+            false,
+            Some(UiAction::FocusNetworkProxyUrl(NetworkProxyTarget::Playback)),
+        );
+        ay += 48.0;
+        Self::draw_ipad_divider(r, cx, cw, ay);
+
+        self.draw_ipad_toggle_row(
+            r,
+            RectF::new(cx, ay, cw, 48.0),
+            SettingsToggleId::UpdateProxy,
+            "检查更新使用代理",
+            "",
+            self.settings.update_proxy_enabled,
+            UiAction::ToggleUpdateProxy,
+        );
+        ay += 48.0;
+        Self::draw_ipad_divider(r, cx, cw, ay);
+
+        let update_url = self
+            .network_proxy_editor
+            .as_ref()
+            .filter(|(target, _)| *target == NetworkProxyTarget::Updates)
+            .map(|(_, url)| format!("{url}▏"))
+            .unwrap_or_else(|| {
+                if self.settings.update_proxy_url.is_empty() {
+                    "点击编辑，支持 HTTP 或 HTTPS".to_string()
+                } else {
+                    self.settings.update_proxy_url.clone()
+                }
+            });
+        self.draw_ipad_action_link_row(
+            r,
+            RectF::new(cx, ay, cw, 48.0),
+            "更新代理地址",
+            &update_url,
+            ios_blue,
+            false,
+            Some(UiAction::FocusNetworkProxyUrl(NetworkProxyTarget::Updates)),
+        );
     }
 
     fn draw_settings_subpage_sources(
@@ -2329,12 +2684,13 @@ impl AppUi {
             } else {
                 0.0
             };
-            let global_hotkey_rows_h = 54.0
-                + if self.settings.global_hotkeys_enabled {
-                    44.0 * 3.0 + 42.0
-                } else {
-                    0.0
-                };
+            let global_hotkey_rows_h = if self.settings_window_view {
+                0.0
+            } else if self.settings.global_hotkeys_enabled {
+                228.0
+            } else {
+                54.0
+            };
             let card_h =
                 52.0 + 48.0 + 54.0 + exclusive_rows_h + 48.0 + 48.0 + 48.0 + global_hotkey_rows_h;
             let foot_h = 32.0f32;
@@ -2571,182 +2927,8 @@ impl AppUi {
                 ry += 48.0;
                 Self::draw_ipad_divider(r, cx, cw, ry);
 
-                // Row 7: System-Wide Global Media Hotkeys (independent of Windows SMTC, default OFF)
-                self.draw_ipad_toggle_row(
-                    r,
-                    RectF::new(cx, ry, cw, 54.0),
-                    SettingsToggleId::AudioGlobalHotkeys,
-                    "全局媒体快捷键",
-                    "独立于 Windows 媒体键，后台或托盘时直接控制播放",
-                    self.settings.global_hotkeys_enabled,
-                    UiAction::ToggleGlobalHotkeys,
-                );
-                ry += 54.0;
-                if self.settings.global_hotkeys_enabled {
-                    for slot in GlobalHotkeySlot::ALL {
-                        Self::draw_ipad_divider(r, cx, cw, ry);
-                        let row_r = RectF::new(cx, ry, cw, 44.0);
-                        let is_recording = self.recording_global_hotkey == Some(slot);
-                        let has_conflict = self.global_hotkey_conflicts[slot.index()];
-                        let is_compat_fallback =
-                            !has_conflict && self.global_hotkey_fallback_active[slot.index()];
-                        let binding = self.settings.global_hotkey_for(slot);
-
-                        r.draw_text(
-                            slot.label(),
-                            RectF::new(cx + 32.0, ry, 180.0, 44.0),
-                            13.8,
-                            400,
-                            Theme::text_primary(),
-                            TextAlign::Left,
-                            true,
-                            false,
-                        );
-
-                        let pill_w = 172.0f32.min((cw - 210.0).max(118.0));
-                        let pill_r = RectF::new(cx + cw - 18.0 - pill_w, ry + 7.0, pill_w, 30.0);
-
-                        if has_conflict && !is_recording {
-                            r.draw_text(
-                                "已被占用",
-                                RectF::new(pill_r.x - 80.0, ry, 72.0, 44.0),
-                                11.4,
-                                500,
-                                Theme::signal_amber(),
-                                TextAlign::Right,
-                                true,
-                                false,
-                            );
-                        } else if is_compat_fallback && !is_recording {
-                            let badge_w = 112.0f32.min((pill_r.x - (cx + 150.0) - 8.0).max(72.0));
-                            r.draw_text(
-                                "兼容模式已生效",
-                                RectF::new(pill_r.x - 8.0 - badge_w, ry, badge_w, 44.0),
-                                11.4,
-                                500,
-                                Theme::signal_green(),
-                                TextAlign::Right,
-                                true,
-                                false,
-                            );
-                        }
-                        let pill_hov = self.mouse_pos.1 >= self.settings_top_guard_y()
-                            && pill_r.contains(self.mouse_pos.0, self.mouse_pos.1);
-                        let (pill_bg, pill_border, pill_fg) = if is_recording {
-                            (
-                                Theme::accent().with_alpha(if is_light { 0.14 } else { 0.22 }),
-                                Theme::accent().with_alpha(0.75),
-                                Theme::accent(),
-                            )
-                        } else if has_conflict {
-                            (
-                                Theme::signal_amber().with_alpha(if is_light { 0.12 } else { 0.18 }),
-                                Theme::signal_amber().with_alpha(0.60),
-                                Theme::signal_amber(),
-                            )
-                        } else {
-                            (
-                                Theme::ink(if pill_hov { 0.11 } else { 0.065 }),
-                                Theme::ink(if pill_hov { 0.20 } else { 0.12 }),
-                                if binding.is_bound() {
-                                    Theme::text_primary()
-                                } else {
-                                    Theme::text_muted()
-                                },
-                            )
-                        };
-                        r.fill_rounded_rect(pill_r, 8.0, pill_bg);
-                        r.stroke_rounded_rect(pill_r, 8.0, pill_border, 1.0);
-                        if is_recording {
-                            r.draw_text(
-                                "请按下快捷键…",
-                                pill_r,
-                                12.0,
-                                500,
-                                pill_fg,
-                                TextAlign::Center,
-                                true,
-                                false,
-                            );
-                        } else if !binding.is_bound() {
-                            r.draw_text(
-                                "未设置",
-                                pill_r,
-                                12.0,
-                                400,
-                                pill_fg,
-                                TextAlign::Center,
-                                true,
-                                false,
-                            );
-                        } else {
-                            let label = binding.display_label();
-                            r.draw_mono_text(
-                                &label,
-                                pill_r,
-                                12.0,
-                                500,
-                                pill_fg,
-                                TextAlign::Center,
-                                true,
-                            );
-                        }
-                        self.hit_regions.push(HitRegion {
-                            rect: pill_r,
-                            action: UiAction::StartRecordGlobalHotkey(slot),
-                        });
-                        let _ = row_r;
-                        ry += 44.0;
-                    }
-
-                    Self::draw_ipad_divider(r, cx, cw, ry);
-                    let any_conflict = self.global_hotkey_conflicts.iter().any(|&c| c);
-                    let any_compat = !any_conflict
-                        && self.global_hotkey_fallback_active.iter().any(|&c| c);
-                    let hint_txt = if any_conflict {
-                        "部分快捷键被其他程序占用，请点击按键框更换组合键"
-                    } else if any_compat {
-                        "兼容模式已生效：部分快捷键已自动通过兼容模式接管"
-                    } else {
-                        "点击按键框自定义，Esc 取消，Backspace 清除单个键位"
-                    };
-                    r.draw_text(
-                        hint_txt,
-                        RectF::new(cx + 32.0, ry, (cw - 168.0).max(120.0), 42.0),
-                        11.6,
-                        400,
-                        if any_conflict {
-                            Theme::signal_amber()
-                        } else if any_compat {
-                            Theme::signal_green()
-                        } else {
-                            Theme::text_muted()
-                        },
-                        TextAlign::Left,
-                        true,
-                        false,
-                    );
-                    let rst_r = RectF::new(cx + cw - 18.0 - 108.0, ry + 7.0, 108.0, 28.0);
-                    let rst_hov = self.mouse_pos.1 >= self.settings_top_guard_y()
-                        && rst_r.contains(self.mouse_pos.0, self.mouse_pos.1);
-                    if rst_hov {
-                        r.fill_rounded_rect(rst_r, 8.0, Theme::ink(0.08));
-                    }
-                    r.draw_text(
-                        "恢复默认",
-                        rst_r,
-                        12.4,
-                        500,
-                        Theme::accent(),
-                        TextAlign::Center,
-                        true,
-                        false,
-                    );
-                    self.hit_regions.push(HitRegion {
-                        rect: rst_r,
-                        action: UiAction::ResetGlobalHotkeys,
-                    });
-                    ry += 42.0;
+                if !self.settings_window_view {
+                    ry = self.draw_hotkeys(r, cx, ry, cw);
                 }
                 debug_assert!((ry - (cy + card_h)).abs() < 0.01);
 
@@ -2867,13 +3049,13 @@ impl AppUi {
                 0.0
             };
             let card_h = 56.0
-                + 54.0
+                + if self.settings_window_view { 0.0 } else { 54.0 }
                 + custom_theme_h
                 + 56.0
                 + frosted_opacity_h
                 + glass_tint_h
                 + custom_bg_h
-                + 52.0
+                + if self.settings_window_view { 0.0 } else { 52.0 }
                 + 48.0
                 + adv_expanded_h;
             let foot_h = 34.0f32;
@@ -2927,36 +3109,38 @@ impl AppUi {
                 Self::draw_ipad_divider(r, cx, cw, py);
 
                 // Row 0b: Interface Language (`界面语言` 6-segment pill bar)
-                let lbl_w = 104.0f32;
-                r.draw_text(
-                    "界面语言",
-                    RectF::new(cx + 18.0, py, lbl_w, 54.0),
-                    14.2,
-                    400,
-                    Theme::text_primary(),
-                    TextAlign::Left,
-                    true,
-                    false,
-                );
-                let lang_items: [(&str, bool, UiAction); 6] = std::array::from_fn(|i| {
-                    let lang = AppLanguage::ALL[i];
-                    (
-                        lang.autonym(),
-                        self.settings.language == lang,
-                        UiAction::SetAppLanguage(lang),
-                    )
-                });
-                let lang_seg_x = cx + 18.0 + lbl_w + 8.0;
-                let lang_seg_w = (cx + cw - 18.0 - lang_seg_x).max(260.0);
-                self.draw_ipad_segmented(
-                    r,
-                    RectF::new(lang_seg_x, py + 10.0, lang_seg_w, 34.0),
-                    lang_items,
-                    11.8,
-                    false,
-                );
-                py += 54.0;
-                Self::draw_ipad_divider(r, cx, cw, py);
+                if !self.settings_window_view {
+                    let lbl_w = 104.0f32;
+                    r.draw_text(
+                        "界面语言",
+                        RectF::new(cx + 18.0, py, lbl_w, 54.0),
+                        14.2,
+                        400,
+                        Theme::text_primary(),
+                        TextAlign::Left,
+                        true,
+                        false,
+                    );
+                    let lang_items: [(&str, bool, UiAction); 6] = std::array::from_fn(|i| {
+                        let lang = AppLanguage::ALL[i];
+                        (
+                            lang.autonym(),
+                            self.settings.language == lang,
+                            UiAction::SetAppLanguage(lang),
+                        )
+                    });
+                    let lang_seg_x = cx + 18.0 + lbl_w + 8.0;
+                    let lang_seg_w = (cx + cw - 18.0 - lang_seg_x).max(260.0);
+                    self.draw_ipad_segmented(
+                        r,
+                        RectF::new(lang_seg_x, py + 10.0, lang_seg_w, 34.0),
+                        lang_items,
+                        11.8,
+                        false,
+                    );
+                    py += 54.0;
+                    Self::draw_ipad_divider(r, cx, cw, py);
+                }
 
                 // Row 1a: Curated 1-Click Theme Presets (`主题预设`: 6 presets + 1-click Reset) — 74px
                 let active_pal = *self.settings.theme_palette(is_light);
@@ -4009,42 +4193,44 @@ impl AppUi {
                 }
 
                 // Row 3: Close Window Behavior (`关闭窗口时`: 每次询问 / 最小化到托盘 / 直接退出)
-                r.draw_text(
-                    "关闭窗口时",
-                    RectF::new(cx + 18.0, py, 148.0, 52.0),
-                    14.2,
-                    400,
-                    Theme::text_primary(),
-                    TextAlign::Left,
-                    true,
-                    false,
-                );
-                let close_seg_w = (cw - 184.0).clamp(220.0, 326.0);
-                self.draw_ipad_segmented(
-                    r,
-                    RectF::new(cx + cw - 18.0 - close_seg_w, py + 10.0, close_seg_w, 32.0),
-                    [
-                        (
-                            "每次询问",
-                            self.settings.close_window_action == CloseWindowAction::Ask,
-                            UiAction::SetCloseWindowAction(CloseWindowAction::Ask),
-                        ),
-                        (
-                            "最小化到托盘",
-                            self.settings.close_window_action == CloseWindowAction::MinimizeToTray,
-                            UiAction::SetCloseWindowAction(CloseWindowAction::MinimizeToTray),
-                        ),
-                        (
-                            "直接退出",
-                            self.settings.close_window_action == CloseWindowAction::Exit,
-                            UiAction::SetCloseWindowAction(CloseWindowAction::Exit),
-                        ),
-                    ],
-                    11.8,
-                    false,
-                );
-                py += 52.0;
-                Self::draw_ipad_divider(r, cx, cw, py);
+                if !self.settings_window_view {
+                    r.draw_text(
+                        "关闭窗口时",
+                        RectF::new(cx + 18.0, py, 148.0, 52.0),
+                        14.2,
+                        400,
+                        Theme::text_primary(),
+                        TextAlign::Left,
+                        true,
+                        false,
+                    );
+                    let close_seg_w = (cw - 184.0).clamp(220.0, 326.0);
+                    self.draw_ipad_segmented(
+                        r,
+                        RectF::new(cx + cw - 18.0 - close_seg_w, py + 10.0, close_seg_w, 32.0),
+                        [
+                            (
+                                "每次询问",
+                                self.settings.close_window_action == CloseWindowAction::Ask,
+                                UiAction::SetCloseWindowAction(CloseWindowAction::Ask),
+                            ),
+                            (
+                                "最小化到托盘",
+                                self.settings.close_window_action == CloseWindowAction::MinimizeToTray,
+                                UiAction::SetCloseWindowAction(CloseWindowAction::MinimizeToTray),
+                            ),
+                            (
+                                "直接退出",
+                                self.settings.close_window_action == CloseWindowAction::Exit,
+                                UiAction::SetCloseWindowAction(CloseWindowAction::Exit),
+                            ),
+                        ],
+                        11.8,
+                        false,
+                    );
+                    py += 52.0;
+                    Self::draw_ipad_divider(r, cx, cw, py);
+                }
 
                 // Row 4: Progressive Disclosure (`高级显示与动效`)
                 let cur_rad = self.settings.window_corner_radius.clamp(0.0, 28.0);
@@ -4925,7 +5111,7 @@ impl AppUi {
                 0.0
             };
             let typo_expanded_h = if typo_open {
-                78.0 + 48.0 + 54.0 + 52.0 + 48.0
+                78.0 + 48.0 + 54.0 * 2.0 + self.language_font_height(cw) + 52.0 + 48.0
             } else {
                 0.0
             };
@@ -5004,9 +5190,11 @@ impl AppUi {
                     34.0
                 };
             let desktop_lyrics_h = 54.0 * 3.0 + 48.0 * 3.0 + dl_style_expanded_h;
+            let quality_badge_h = 48.0 * 9.0;
             let card_h = engine_switcher_h
                 + lyrics_preset_h
                 + desktop_lyrics_h
+                + quality_badge_h
                 + 48.0 * 4.0
                 + 56.0
                 + 48.0 * 2.0
@@ -5671,6 +5859,320 @@ impl AppUi {
                     UiAction::ToggleLyricsImmersiveMode,
                 );
                 ry += 48.0;
+                // Audio Quality Badge section (unified normal & narrow lyrics display)
+                {
+                    let qcfg = self.settings.lyrics_audio_quality_badge;
+                    Self::draw_ipad_divider(r, cx, cw, ry);
+                    self.draw_ipad_toggle_row(
+                        r,
+                        RectF::new(cx, ry, cw, 48.0),
+                        SettingsToggleId::LyricsAudioQualityBadge,
+                        "显示音质标识",
+                        "",
+                        qcfg.enabled,
+                        UiAction::ToggleLyricsAudioQualityBadge,
+                    );
+                    ry += 48.0;
+
+                    let q_dimmed = !qcfg.enabled;
+                    let q_lbl_col = if q_dimmed { muted_46 } else { Theme::ink(0.86) };
+                    let q_accent = if q_dimmed {
+                        Color::rgb(46, 84, 134)
+                    } else {
+                        ios_blue
+                    };
+
+                    // Individual field toggles: [显示编码] [编码规格] [码率]
+                    Self::draw_ipad_divider(r, cx, cw, ry);
+                    let f_pill_w = 78.0f32;
+                    let f_pill_gap = 8.0f32;
+                    let f_total_w = f_pill_w * 3.0 + f_pill_gap * 2.0;
+                    r.draw_text(
+                        "音质显示内容",
+                        RectF::new(
+                            cx + 28.0,
+                            ry,
+                            (cw - 46.0 - f_total_w - 12.0).max(120.0),
+                            48.0,
+                        ),
+                        13.4,
+                        400,
+                        q_lbl_col,
+                        TextAlign::Left,
+                        true,
+                        false,
+                    );
+                    let mut fpx = cx + cw - 18.0 - f_total_w;
+                    for (idx, lbl, is_on) in [
+                        (0u8, "显示编码", qcfg.show_codec),
+                        (1u8, "编码规格", qcfg.show_spec),
+                        (2u8, "码率", qcfg.show_bitrate),
+                    ] {
+                        self.draw_ipad_pill_btn(
+                            r,
+                            RectF::new(fpx, ry + 11.0, f_pill_w, 26.0),
+                            lbl,
+                            is_on.then_some(q_accent),
+                            false,
+                            Some(UiAction::ToggleLyricsQualityField(idx)),
+                        );
+                        fpx += f_pill_w + f_pill_gap;
+                    }
+                    ry += 48.0;
+
+                    // Selectable icon styles for Lossless & Hi-Res Lossless with live vector preview
+                    let st_pill_w = 74.0f32;
+                    let st_pill_gap = 6.0f32;
+                    let st_total_w = st_pill_w * 4.0 + st_pill_gap * 3.0;
+                    for (row_lbl, tier, current_style, is_hires) in [
+                        (
+                            "无损图标样式",
+                            d2d_renderer::AudioQualityTier::Lossless,
+                            qcfg.lossless_icon_style,
+                            false,
+                        ),
+                        (
+                            "高解析度无损图标",
+                            d2d_renderer::AudioQualityTier::HiResLossless,
+                            qcfg.hires_icon_style,
+                            true,
+                        ),
+                    ] {
+                        Self::draw_ipad_divider(r, cx, cw, ry);
+                        r.draw_text(
+                            row_lbl,
+                            RectF::new(
+                                cx + 28.0,
+                                ry,
+                                (cw - 46.0 - st_total_w - 10.0).max(110.0),
+                                48.0,
+                            ),
+                            13.4,
+                            400,
+                            q_lbl_col,
+                            TextAlign::Left,
+                            true,
+                            false,
+                        );
+                        let mut sx = cx + cw - 18.0 - st_total_w;
+                        for style in d2d_renderer::QualityIconStyle::ALL {
+                            let selected = current_style == style;
+                            let pr = RectF::new(sx, ry + 10.0, st_pill_w, 28.0);
+                            let hov = pr.contains(self.mouse_pos.0, self.mouse_pos.1);
+                            let bg = if selected {
+                                q_accent.with_alpha(if is_light { 0.16 } else { 0.28 })
+                            } else if hov {
+                                Theme::control_fill_hover()
+                            } else {
+                                Theme::control_fill()
+                            };
+                            let border = if selected {
+                                q_accent.with_alpha(0.75)
+                            } else {
+                                Theme::control_border()
+                            };
+                            r.fill_rounded_rect(pr, 9.0, bg);
+                            r.stroke_rounded_rect(pr, 9.0, border, 1.0);
+                            let icon_col = if selected {
+                                if is_light {
+                                    q_accent
+                                } else {
+                                    Color::rgb(255, 255, 255)
+                                }
+                            } else {
+                                q_lbl_col
+                            };
+                            let icon_w = match style {
+                                d2d_renderer::QualityIconStyle::Wave
+                                | d2d_renderer::QualityIconStyle::Badge => 19.0,
+                                _ => 14.0,
+                            };
+                            r.draw_quality_tier_icon(
+                                RectF::new(pr.x + 7.0, pr.center_y() - 6.5, icon_w, 13.0),
+                                tier,
+                                style,
+                                icon_col,
+                                qcfg.hires_icon_gold,
+                            );
+                            let tx = pr.x + 7.0 + icon_w + 4.0;
+                            r.draw_text(
+                                style.label(),
+                                RectF::new(tx, pr.y, (pr.right() - 5.0 - tx).max(20.0), pr.h),
+                                11.4,
+                                if selected { 600 } else { 500 },
+                                if selected {
+                                    if is_light { q_accent } else { Color::rgb(255, 255, 255) }
+                                } else {
+                                    q_lbl_col
+                                },
+                                TextAlign::Left,
+                                true,
+                                false,
+                            );
+                            let act = if is_hires {
+                                UiAction::SetLyricsHiResIconStyle(style)
+                            } else {
+                                UiAction::SetLyricsLosslessIconStyle(style)
+                            };
+                            self.hit_regions.push(HitRegion {
+                                rect: pr,
+                                action: act,
+                            });
+                            sx += st_pill_w + st_pill_gap;
+                        }
+                        ry += 48.0;
+                    }
+
+                    // Show icon toggle
+                    Self::draw_ipad_divider(r, cx, cw, ry);
+                    self.draw_ipad_toggle_row(
+                        r,
+                        RectF::new(cx, ry, cw, 48.0),
+                        SettingsToggleId::LyricsQualityShowIcon,
+                        "显示音质图标",
+                        "",
+                        qcfg.show_icon,
+                        UiAction::ToggleLyricsQualityShowIcon,
+                    );
+                    ry += 48.0;
+
+                    // Gold vs monochrome toggle for Hi-Res Lossless icon
+                    Self::draw_ipad_divider(r, cx, cw, ry);
+                    self.draw_ipad_toggle_row(
+                        r,
+                        RectF::new(cx, ry, cw, 48.0),
+                        SettingsToggleId::LyricsHiResIconGold,
+                        "高解析度无损图标使用金色",
+                        "",
+                        qcfg.hires_icon_gold,
+                        UiAction::ToggleLyricsHiResIconGold,
+                    );
+                    ry += 48.0;
+
+                    // Show border toggle (default OFF: borderless)
+                    Self::draw_ipad_divider(r, cx, cw, ry);
+                    self.draw_ipad_toggle_row(
+                        r,
+                        RectF::new(cx, ry, cw, 48.0),
+                        SettingsToggleId::LyricsQualityShowBorder,
+                        "显示音质标识边框",
+                        "",
+                        qcfg.show_border,
+                        UiAction::ToggleLyricsQualityShowBorder,
+                    );
+                    ry += 48.0;
+
+                    // Translucent fill opacity presets
+                    Self::draw_ipad_divider(r, cx, cw, ry);
+                    let op_specs: [(&str, u8); 4] = [
+                        ("无填充", 0),
+                        ("轻透", 10),
+                        ("半透明", 20),
+                        ("浓郁", 36),
+                    ];
+                    let op_w = 64.0f32;
+                    let op_gap = 6.0f32;
+                    let op_total = op_w * 4.0 + op_gap * 3.0;
+                    r.draw_text(
+                        "边框填充透明度",
+                        RectF::new(
+                            cx + 28.0,
+                            ry,
+                            (cw - 46.0 - op_total - 10.0).max(110.0),
+                            48.0,
+                        ),
+                        13.4,
+                        400,
+                        q_lbl_col,
+                        TextAlign::Left,
+                        true,
+                        false,
+                    );
+                    let mut opx = cx + cw - 18.0 - op_total;
+                    for (lbl, pct) in op_specs {
+                        let active = qcfg.fill_opacity_pct == pct;
+                        self.draw_ipad_pill_btn(
+                            r,
+                            RectF::new(opx, ry + 11.0, op_w, 26.0),
+                            lbl,
+                            active.then_some(q_accent),
+                            false,
+                            Some(UiAction::SetLyricsQualityFillOpacity(pct)),
+                        );
+                        opx += op_w + op_gap;
+                    }
+                    ry += 48.0;
+
+                    // Fill & border color presets with live color swatch dot
+                    Self::draw_ipad_divider(r, cx, cw, ry);
+                    let col_w = 56.0f32;
+                    let col_gap = 5.0f32;
+                    let col_total = col_w * 6.0 + col_gap * 5.0;
+                    r.draw_text(
+                        "边框与填充颜色",
+                        RectF::new(
+                            cx + 28.0,
+                            ry,
+                            (cw - 46.0 - col_total - 10.0).max(100.0),
+                            48.0,
+                        ),
+                        13.4,
+                        400,
+                        q_lbl_col,
+                        TextAlign::Left,
+                        true,
+                        false,
+                    );
+                    let mut cpx = cx + cw - 18.0 - col_total;
+                    for fcol in d2d_renderer::QualityBadgeFillColor::ALL {
+                        let selected = qcfg.fill_color == fcol;
+                        let pr = RectF::new(cpx, ry + 11.0, col_w, 26.0);
+                        let hov = pr.contains(self.mouse_pos.0, self.mouse_pos.1);
+                        let bg = if selected {
+                            q_accent.with_alpha(if is_light { 0.16 } else { 0.28 })
+                        } else if hov {
+                            Theme::control_fill_hover()
+                        } else {
+                            Theme::control_fill()
+                        };
+                        let border = if selected {
+                            q_accent.with_alpha(0.78)
+                        } else {
+                            Theme::control_border()
+                        };
+                        r.fill_rounded_rect(pr, 9.0, bg);
+                        r.stroke_rounded_rect(pr, 9.0, border, 1.0);
+                        let sw_col = fcol.swatch_color();
+                        r.fill_circle(pr.x + 10.0, pr.center_y(), 4.2, sw_col);
+                        r.stroke_circle(
+                            pr.x + 10.0,
+                            pr.center_y(),
+                            4.2,
+                            Theme::ink(0.28),
+                            0.7,
+                        );
+                        r.draw_text(
+                            fcol.label(),
+                            RectF::new(pr.x + 17.0, pr.y, pr.w - 19.0, pr.h),
+                            10.6,
+                            if selected { 600 } else { 500 },
+                            if selected {
+                                if is_light { q_accent } else { Color::rgb(255, 255, 255) }
+                            } else {
+                                q_lbl_col
+                            },
+                            TextAlign::Left,
+                            true,
+                            false,
+                        );
+                        self.hit_regions.push(HitRegion {
+                            rect: pr,
+                            action: UiAction::SetLyricsQualityFillColor(fcol),
+                        });
+                        cpx += col_w + col_gap;
+                    }
+                    ry += 48.0;
+                }
 
                 // Row 2: Auto-detect lyrics emphasis toggle (always visible)
                 Self::draw_ipad_divider(r, cx, cw, ry);
@@ -5824,34 +6326,47 @@ impl AppUi {
                 Self::draw_ipad_divider(r, cx, cw, ry);
                 let cur_weight = self.settings.lyrics_font_style.weight_preset();
                 let has_custom_font = self.settings.lyrics_font_style.has_custom_font();
-                let custom_font_lbl = if has_custom_font {
-                    if self
+                let has_latin_custom_font =
+                    self.settings.lyrics_font_style.has_latin_custom_font();
+                let font_display_label =
+                    |has_custom: bool, family: &str, path: &str| -> String {
+                        if has_custom {
+                            if family.trim().is_empty() {
+                                std::path::Path::new(path)
+                                    .file_stem()
+                                    .and_then(|s| s.to_str())
+                                    .map(|s| s.to_string())
+                                    .unwrap_or_else(|| {
+                                        i18n::translate_ui_text("自定义字体").into_owned()
+                                    })
+                            } else {
+                                family.trim().to_string()
+                            }
+                        } else {
+                            i18n::translate_ui_text("系统默认").into_owned()
+                        }
+                    };
+                let custom_font_lbl = font_display_label(
+                    has_custom_font,
+                    &self.settings.lyrics_font_style.lyrics_custom_font_family,
+                    &self.settings.lyrics_font_style.lyrics_custom_font_path,
+                );
+                let latin_font_lbl = font_display_label(
+                    has_latin_custom_font,
+                    &self
                         .settings
                         .lyrics_font_style
-                        .lyrics_custom_font_family
-                        .trim()
-                        .is_empty()
-                    {
-                        std::path::Path::new(
-                            &self.settings.lyrics_font_style.lyrics_custom_font_path,
-                        )
-                        .file_stem()
-                        .and_then(|s| s.to_str())
-                        .map(|s| s.to_string())
-                        .unwrap_or_else(|| i18n::translate_ui_text("自定义字体").into_owned())
-                    } else {
-                        self.settings
-                            .lyrics_font_style
-                            .lyrics_custom_font_family
-                            .clone()
-                    }
-                } else {
-                    i18n::translate_ui_text("系统默认").into_owned()
-                };
+                        .lyrics_latin_custom_font_family,
+                    &self
+                        .settings
+                        .lyrics_font_style
+                        .lyrics_latin_custom_font_path,
+                );
                 let typo_summary = format!(
-                    "{} · {}",
+                    "{} · {} / {}",
                     i18n::translate_ui_text(cur_weight.label_zh()),
-                    custom_font_lbl
+                    custom_font_lbl,
+                    latin_font_lbl
                 );
                 self.draw_ipad_value_row(
                     r,
@@ -5921,60 +6436,95 @@ impl AppUi {
                     );
                     ry += 48.0;
 
-                    // Custom Lyrics Font Import & Reset
-                    Self::draw_ipad_divider(r, cx, cw, ry);
-                    let reset_w = if has_custom_font { 82.0f32 } else { 0.0f32 };
-                    let import_w = 96.0f32;
-                    let btns_total_w = import_w + if has_custom_font { reset_w + 8.0 } else { 0.0 };
-                    r.draw_text(
-                        "自定义歌词字体",
-                        RectF::new(cx + 18.0, ry + 7.0, (cw - btns_total_w - 48.0).max(120.0), 22.0),
-                        14.2,
-                        400,
-                        Theme::text_primary(),
-                        TextAlign::Left,
-                        true,
-                        false,
-                    );
-                    r.draw_text(
-                        &custom_font_lbl,
-                        RectF::new(
-                            cx + 18.0,
-                            ry + 29.0,
-                            (cw - btns_total_w - 48.0).max(120.0),
-                            18.0,
+                    // Independent Chinese (base) and Western/Latin custom lyrics fonts
+                    for (font_title, has_font, font_label, is_latin) in [
+                        (
+                            "中文歌词字体",
+                            has_custom_font,
+                            custom_font_lbl.as_str(),
+                            false,
                         ),
-                        11.8,
-                        500,
-                        if has_custom_font {
-                            Theme::accent().with_alpha(0.92)
+                        (
+                            "西文歌词字体",
+                            has_latin_custom_font,
+                            latin_font_lbl.as_str(),
+                            true,
+                        ),
+                    ] {
+                        Self::draw_ipad_divider(r, cx, cw, ry);
+                        let reset_w = if has_font { 82.0f32 } else { 0.0f32 };
+                        let import_w = 96.0f32;
+                        let btns_total_w =
+                            import_w + if has_font { reset_w + 8.0 } else { 0.0 };
+                        r.draw_text(
+                            font_title,
+                            RectF::new(
+                                cx + 18.0,
+                                ry + 7.0,
+                                (cw - btns_total_w - 48.0).max(120.0),
+                                22.0,
+                            ),
+                            14.2,
+                            400,
+                            Theme::text_primary(),
+                            TextAlign::Left,
+                            true,
+                            false,
+                        );
+                        r.draw_text(
+                            font_label,
+                            RectF::new(
+                                cx + 18.0,
+                                ry + 29.0,
+                                (cw - btns_total_w - 48.0).max(120.0),
+                                18.0,
+                            ),
+                            11.8,
+                            500,
+                            if has_font {
+                                Theme::accent().with_alpha(0.92)
+                            } else {
+                                Theme::text_secondary()
+                            },
+                            TextAlign::Left,
+                            true,
+                            false,
+                        );
+                        let import_x = cx + cw - 18.0 - btns_total_w;
+                        let import_action = if is_latin {
+                            UiAction::ImportLyricsLatinCustomFont
                         } else {
-                            Theme::text_secondary()
-                        },
-                        TextAlign::Left,
-                        true,
-                        false,
-                    );
-                    let import_x = cx + cw - 18.0 - btns_total_w;
-                    self.draw_ipad_pill_btn(
-                        r,
-                        RectF::new(import_x, ry + 12.0, import_w, 30.0),
-                        "导入字体...",
-                        None,
-                        false,
-                        Some(UiAction::ImportLyricsCustomFont),
-                    );
-                    if has_custom_font {
+                            UiAction::ImportLyricsCustomFont
+                        };
                         self.draw_ipad_pill_btn(
                             r,
-                            RectF::new(import_x + import_w + 8.0, ry + 12.0, reset_w, 30.0),
-                            "恢复默认",
+                            RectF::new(import_x, ry + 12.0, import_w, 30.0),
+                            "导入字体...",
                             None,
                             false,
-                            Some(UiAction::ResetLyricsCustomFont),
+                            Some(import_action),
                         );
+                        if has_font {
+                            let reset_action = if is_latin {
+                                UiAction::ResetLyricsLatinCustomFont
+                            } else {
+                                UiAction::ResetLyricsCustomFont
+                            };
+                            self.draw_ipad_pill_btn(
+                                r,
+                                RectF::new(import_x + import_w + 8.0, ry + 12.0, reset_w, 30.0),
+                                "恢复默认",
+                                None,
+                                false,
+                                Some(reset_action),
+                            );
+                        }
+                        ry += 54.0;
                     }
-                    ry += 54.0;
+
+                    Self::draw_ipad_divider(r, cx, cw, ry);
+                    self.draw_language_font_settings(r, cx, ry, cw);
+                    ry += self.language_font_height(cw);
 
                     // Latin lyrics letter spacing
                     Self::draw_ipad_divider(r, cx, cw, ry);
@@ -6790,7 +7340,7 @@ impl AppUi {
         // --------------------------------------------------------------------
         {
             let has_dl = self.latest_release_info.is_some() || self.update_latest_url.is_some();
-            let row_count = 7 + usize::from(has_dl);
+            let row_count = (if self.settings_window_view { 7 } else { 11 }) + usize::from(has_dl);
             let card_h = 48.0 * (row_count as f32);
             let foot_h = 42.0f32;
             let sec_h = 27.0 + card_h + 6.0 + foot_h + 14.0;
@@ -6811,6 +7361,10 @@ impl AppUi {
                 ay += 48.0;
                 Self::draw_ipad_divider(r, cx, cw, ay);
 
+                if !self.settings_window_view {
+                    self.draw_proxy_rows(r, cx, ay, cw);
+                    ay += 192.0;
+                }
                 self.draw_ipad_toggle_row(
                     r,
                     RectF::new(cx, ay, cw, 48.0),
@@ -6942,7 +7496,7 @@ impl AppUi {
                     cx,
                     cy + card_h,
                     cw,
-                    "开启自动静默更新后，检测到新版本将在后台下载并校验安装包，下次启动时自动完成安装；歌词动效参考了 LyricsBlossom，WASAPI 独占输出集成自开源项目 AMExclusive (MIT)。",
+                    if self.settings_window_view { "" } else { PROXY_HINT },
                     foot_h,
                 );
             }

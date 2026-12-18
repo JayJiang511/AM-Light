@@ -485,6 +485,12 @@ pub struct LyricLine {
     pub start_sec: f64,
     pub end_sec: f64,
     pub text: String,
+    /// BCP-47 language for this line when supplied by TTML.
+    #[serde(default)]
+    pub language: Option<String>,
+    /// Sorted UTF-16 start, length and language of inline TTML spans in the final text.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub language_spans: Vec<(u32, u32, String)>,
     pub syllables: Vec<LyricSyllable>,
     /// CJK per-character (`字`) + Latin/English per-word (`word`) units (default mode!)
     #[serde(default)]
@@ -500,6 +506,9 @@ pub struct LyricLine {
     #[serde(default)]
     pub bg_char_units: Vec<LyricCharUnit>,
     pub translation: Option<String>,
+    /// BCP-47 language for the translation when supplied by the source.
+    #[serde(default)]
+    pub translation_language: Option<String>,
     #[serde(default)]
     pub romaji: Option<String>,
     pub is_duet_secondary: bool,
@@ -655,6 +664,18 @@ impl ParsedLyrics {
                 | ((line.is_rtl as u64) << 2);
             mix_u64(&mut h, flags);
             mix_bytes(&mut h, line.text.as_bytes());
+            if let Some(tag) = &line.language {
+                mix_bytes(&mut h, tag.as_bytes());
+            }
+            if let Some(tag) = &line.translation_language {
+                mix_bytes(&mut h, b"tr-lang");
+                mix_bytes(&mut h, tag.as_bytes());
+            }
+            for (start, len, tag) in &line.language_spans {
+                mix_u64(&mut h, *start as u64);
+                mix_u64(&mut h, *len as u64);
+                mix_bytes(&mut h, tag.as_bytes());
+            }
             if let Some(ref bg) = line.bg_text {
                 mix_bytes(&mut h, bg.as_bytes());
             }
@@ -1845,6 +1866,55 @@ fn extract_xml_attr<'a>(tag_head: &'a str, attr_name: &str) -> Option<&'a str> {
     None
 }
 
+fn ttml_language(attrs: &str) -> Option<&str> {
+    extract_xml_attr(attrs, "xml:lang")
+        .or_else(|| extract_xml_attr(attrs, "lang"))
+        .map(str::trim)
+        .filter(|tag| !tag.is_empty())
+}
+
+/// Match decoded text to the finalized lyric, which may omit inter-span indentation or
+/// untimed tokens. XML offsets are different from UTF-16 DirectWrite offsets.
+fn ttml_language_spans(body: &str, text: &str) -> Vec<(u32, u32, String)> {
+    if !body.contains("lang") {
+        return Vec::new();
+    }
+    let mut stack: Vec<Option<String>> = Vec::new();
+    let mut spans = Vec::new();
+    let mut offset = 0;
+    let mut utf16 = 0;
+    let mut rest = body;
+    while !rest.is_empty() {
+        if rest.starts_with('<') {
+            let Some(end) = rest.find('>') else { break };
+            let head = &rest[..=end];
+            if is_ttml_span_open_tag(head) && !is_self_closing_xml_tag(head) {
+                stack.push(ttml_language(head).map(str::to_owned).or_else(|| stack.last().cloned().flatten()));
+            } else if is_ttml_span_close_tag(head) {
+                stack.pop();
+            }
+            rest = &rest[end + 1..];
+            continue;
+        }
+        let end = rest.find('<').unwrap_or(rest.len());
+        let decoded = unescape_xml_entities(&rest[..end]);
+        rest = &rest[end..];
+        let token = decoded.trim();
+        if token.is_empty() {
+            continue;
+        }
+        let Some(gap) = text[offset..].find(token) else { continue };
+        utf16 += text[offset..offset + gap].encode_utf16().count() as u32;
+        let length = token.encode_utf16().count() as u32;
+        if let Some(Some(tag)) = stack.last() {
+            spans.push((utf16, length, tag.clone()));
+        }
+        utf16 += length;
+        offset += gap + token.len();
+    }
+    spans
+}
+
 fn strip_all_xml_tags(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut in_tag = false;
@@ -2642,8 +2712,8 @@ pub fn parse_ttml_lyrics(ttml: &str, source_label: &str) -> Option<ParsedLyrics>
     // Header `<translations><translation><text for="L1">...` map by `itunes:key`:
     // STRICTLY scoped inside `<translations>...</translations>` so `<transliterations>` Romaji
     // (`muteki no egao de...`) NEVER leaks into `header_translations`!
-    let mut zh_header_translations: HashMap<String, String> = HashMap::new();
-    let mut any_header_translations: HashMap<String, String> = HashMap::new();
+    let mut zh_header_translations = HashMap::new();
+    let mut any_header_translations = HashMap::new();
     for c_cap in TRANSLATIONS_CONTAINER_RE.captures_iter(ttml) {
         let tr_container = &c_cap[1];
         let mut had_lang_blocks = false;
@@ -2651,17 +2721,17 @@ pub fn parse_ttml_lyrics(ttml: &str, source_label: &str) -> Option<ParsedLyrics>
             had_lang_blocks = true;
             let t_attrs = t_cap.get(1).map(|m| m.as_str()).unwrap_or("");
             let t_body = &t_cap[2];
-            let is_zh = extract_xml_attr(t_attrs, "xml:lang")
-                .or_else(|| extract_xml_attr(t_attrs, "lang"))
-                .is_some_and(|l| l.trim().to_ascii_lowercase().starts_with("zh"));
+            let language = ttml_language(t_attrs);
+            let is_zh = language.is_some_and(|l| l.to_ascii_lowercase().starts_with("zh"));
             for cap in TRANS_BLOCK_RE.captures_iter(t_body) {
                 let key = cap[1].trim().to_string();
                 let val = strip_all_xml_tags(&cap[2]).trim().to_string();
                 if !key.is_empty() && !val.is_empty() {
+                    let translation = (val, language.map(str::to_owned));
                     if is_zh {
-                        zh_header_translations.entry(key.clone()).or_insert(val.clone());
+                        zh_header_translations.entry(key.clone()).or_insert_with(|| translation.clone());
                     }
-                    any_header_translations.entry(key).or_insert(val);
+                    any_header_translations.entry(key).or_insert(translation);
                 }
             }
         }
@@ -2670,7 +2740,7 @@ pub fn parse_ttml_lyrics(ttml: &str, source_label: &str) -> Option<ParsedLyrics>
                 let key = cap[1].trim().to_string();
                 let val = strip_all_xml_tags(&cap[2]).trim().to_string();
                 if !key.is_empty() && !val.is_empty() {
-                    any_header_translations.entry(key).or_insert(val);
+                    any_header_translations.entry(key).or_insert((val, None));
                 }
             }
         }
@@ -2713,6 +2783,7 @@ pub fn parse_ttml_lyrics(ttml: &str, source_label: &str) -> Option<ParsedLyrics>
         let p_outer_emph = attrs_have_explicit_emphasis(p_attrs, &emph_style_ids);
 
         let mut inline_translation: Option<String> = None;
+        let mut inline_translation_language: Option<String> = None;
         let mut bg_syllables: Vec<LyricSyllable> = Vec::new();
         let mut bg_open_end_indices: Vec<usize> = Vec::new();
         let mut bg_untimed_parts: Vec<String> = Vec::new();
@@ -2788,6 +2859,7 @@ pub fn parse_ttml_lyrics(ttml: &str, source_label: &str) -> Option<ParsedLyrics>
                         let tr = strip_all_xml_tags(inner).trim().to_string();
                         if !tr.is_empty() {
                             inline_translation = Some(tr);
+                            inline_translation_language = ttml_language(head).map(str::to_owned);
                         }
                     } else if role == "x-bg" {
                         let inherited_bg_emph = p_outer_emph
@@ -3004,11 +3076,15 @@ pub fn parse_ttml_lyrics(ttml: &str, source_label: &str) -> Option<ParsedLyrics>
             continue;
         }
 
-        let translation = inline_translation.or_else(|| {
-            itunes_key
-                .as_ref()
-                .and_then(|k| header_translations.get(k).cloned())
-        });
+        let (translation, translation_language) = if inline_translation.is_some() {
+            (inline_translation, inline_translation_language)
+        } else if let Some((text, tag)) = itunes_key.as_ref().and_then(|k| header_translations.get(k)) {
+            (Some(text.clone()), tag.clone())
+        } else {
+            (None, None)
+        };
+        let line_language = ttml_language(p_attrs).map(str::to_owned);
+        let language_spans = ttml_language_spans(&p_body, &main_text);
 
         let is_rtl = contains_rtl_chars(&main_text);
         let (word_cjk_units, char_units) = if has_word {
@@ -3025,6 +3101,8 @@ pub fn parse_ttml_lyrics(ttml: &str, source_label: &str) -> Option<ParsedLyrics>
             start_sec,
             end_sec,
             text: main_text,
+            language: line_language,
+            language_spans,
             syllables,
             word_cjk_units,
             char_units,
@@ -3034,6 +3112,7 @@ pub fn parse_ttml_lyrics(ttml: &str, source_label: &str) -> Option<ParsedLyrics>
             bg_word_cjk_units,
             bg_char_units,
             translation,
+            translation_language,
             romaji: None,
             is_duet_secondary,
             is_rtl,
@@ -3476,6 +3555,8 @@ pub fn parse_yrc_lyrics(yrc: &str, tlyric: Option<&str>) -> Option<ParsedLyrics>
             start_sec,
             end_sec,
             text: main_text,
+            language: None,
+            language_spans: Vec::new(),
             syllables,
             word_cjk_units,
             char_units,
@@ -3485,6 +3566,7 @@ pub fn parse_yrc_lyrics(yrc: &str, tlyric: Option<&str>) -> Option<ParsedLyrics>
             bg_word_cjk_units: Vec::new(),
             bg_char_units: Vec::new(),
             translation,
+            translation_language: None,
             romaji: None,
             is_duet_secondary: false,
             is_rtl,
@@ -3655,6 +3737,8 @@ pub fn parse_krc_lyrics(krc: &str) -> Option<ParsedLyrics> {
             start_sec,
             end_sec,
             text: main_text,
+            language: None,
+            language_spans: Vec::new(),
             syllables,
             word_cjk_units,
             char_units,
@@ -3664,6 +3748,7 @@ pub fn parse_krc_lyrics(krc: &str) -> Option<ParsedLyrics> {
             bg_word_cjk_units: Vec::new(),
             bg_char_units: Vec::new(),
             translation,
+            translation_language: None,
             romaji,
             is_duet_secondary: false,
             is_rtl,
@@ -3967,6 +4052,8 @@ pub fn parse_lrc_lyrics(lrc: &str, tlyric: Option<&str>, source_label: &str) -> 
             start_sec,
             end_sec,
             text: main_text,
+            language: None,
+            language_spans: Vec::new(),
             syllables,
             word_cjk_units,
             char_units,
@@ -3976,6 +4063,7 @@ pub fn parse_lrc_lyrics(lrc: &str, tlyric: Option<&str>, source_label: &str) -> 
             bg_word_cjk_units: Vec::new(),
             bg_char_units: Vec::new(),
             translation: tr.clone(),
+            translation_language: None,
             romaji: None,
             is_duet_secondary: false,
             is_rtl,
@@ -4286,6 +4374,8 @@ pub fn parse_unsynced_plain_lyrics(
             start_sec,
             end_sec,
             text,
+            language: None,
+            language_spans: Vec::new(),
             syllables: Vec::new(),
             word_cjk_units: Vec::new(),
             char_units: Vec::new(),
@@ -4295,6 +4385,7 @@ pub fn parse_unsynced_plain_lyrics(
             bg_word_cjk_units: Vec::new(),
             bg_char_units: Vec::new(),
             translation: None,
+            translation_language: None,
             romaji: None,
             is_duet_secondary: false,
             is_rtl,
@@ -4919,8 +5010,8 @@ pub fn set_builtin_agent_lyrics_enabled(enabled: bool) {
     BUILTIN_AGENT_LYRICS_ENABLED.store(enabled, std::sync::atomic::Ordering::Relaxed);
 }
 
-static LYRICS_HTTP: Lazy<reqwest::Client> =
-    Lazy::new(|| crate::http_client::browser_api().clone());
+static LYRICS_HTTP: Lazy<crate::http_client::ProxyAwareClient> =
+    Lazy::new(crate::http_client::ProxyAwareClient::browser_api);
 
 pub fn make_lyrics_cache_key(adam_id: Option<&str>, title: &str, artist: &str) -> String {
     if let Some(aid) = adam_id.filter(|s| !s.trim().is_empty()) {
@@ -8444,6 +8535,9 @@ mod bg_vocal_blur_regression_tests {
             LyricLine {
                 start_sec: s,
                 end_sec: e,
+                language: None,
+                language_spans: Vec::new(),
+                translation_language: None,
                 text: txt.to_string(),
                 syllables: syls,
                 word_cjk_units: wc,
@@ -8462,6 +8556,9 @@ mod bg_vocal_blur_regression_tests {
         let l0 = LyricLine {
             start_sec: 10.0,
             end_sec: 13.0, // intentionally NOT extended!
+            language: None,
+            language_spans: Vec::new(),
+            translation_language: None,
             text: "Main zero".to_string(),
             word_cjk_units: build_word_cjk_units_from_syllables(&main0_syls),
             char_units: build_char_units_from_syllables(&main0_syls),
@@ -8874,6 +8971,32 @@ mod bg_vocal_blur_regression_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ttml_preserves_source_translation_and_inline_language_ranges() {
+        let ttml = r#"<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata" xml:lang="en">
+          <body><div>
+            <p xml:lang="ja" begin="00:01.000" end="00:04.000">
+              <span begin="00:01.000" end="00:02.000">夜</span>
+              <span xml:lang="zh-Hant" begin="00:02.000" end="00:03.000">星</span>
+              <span begin="00:03.000" end="00:04.000">の空</span>
+              <span ttm:role="x-translation" xml:lang="fr">étoile du soir</span>
+            </p>
+          </div></body>
+        </tt>"#;
+        let parsed = parse_ttml_lyrics(ttml, "TTML").expect("language-tagged TTML");
+        let line = &parsed.lines[0];
+        assert_eq!(parsed.source_lang.as_deref(), Some("en"));
+        assert_eq!(line.language.as_deref(), Some("ja"));
+        assert_eq!(line.text.replace(' ', ""), "夜星の空");
+        assert_eq!(line.translation.as_deref(), Some("étoile du soir"));
+        assert_eq!(line.translation_language.as_deref(), Some("fr"));
+        let star = line.text.split('星').next().unwrap().encode_utf16().count() as u32;
+        assert_eq!(line.language_spans, vec![(star, 1, "zh-Hant".to_string())]);
+        let mut changed = parsed.clone();
+        changed.lines[0].language_spans.clear();
+        assert_ne!(parsed.content_hash(), changed.content_hash());
+    }
 
     #[test]
     fn parse_any_lyrics_file_accepts_lrc_lines_starting_with_paren_and_falls_through() {

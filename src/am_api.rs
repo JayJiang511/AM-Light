@@ -13,8 +13,8 @@ const AMP_API_BASE: &str = "https://amp-api.music.apple.com/";
 const WEB_ORIGIN: &str = "https://music.apple.com";
 const OFFICIAL_AM_PFN: &str = "AppleInc.AppleMusicWin_nzyj5cx40ttqa";
 
-static HTTP_CLIENT: Lazy<reqwest::Client> =
-    Lazy::new(|| crate::http_client::browser_api().clone());
+static HTTP_CLIENT: Lazy<crate::http_client::ProxyAwareClient> =
+    Lazy::new(crate::http_client::ProxyAwareClient::browser_api);
 
 static HERO_ART_SEM: Lazy<tokio::sync::Semaphore> =
     Lazy::new(|| tokio::sync::Semaphore::new(2));

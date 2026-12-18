@@ -541,8 +541,16 @@ impl D2DRenderer {
                 }
             }
 
-            // 4. Strictly VERTICAL Top & Bottom iPadOS 26 Specular Rim Highlights (cached brushes!)
+            // 4. Strictly VERTICAL Top & Bottom Specular Rim + LiquidGlassDeliverable side contour
             self.draw_vertical_glass_rim(r, rad, hover_t, rim_op * op, dark_sep * op);
+            if style == UiSurfaceStyle::LiquidGlass {
+                let side_dark = if self.light_mode {
+                    Color::rgba(15, 20, 32, 0.065 * op)
+                } else {
+                    Color::rgba(0, 0, 0, 0.24 * op)
+                };
+                self.stroke_rounded_rect(r, rad, side_dark, 1.0);
+            }
         }
 
         if scaled_xf {
@@ -749,13 +757,13 @@ impl D2DRenderer {
                             false,
                         ),
                         GlassBtnVariant::Regular => (
-                            Color::rgba(18, 20, 26, (0.20 + hover_t * 0.07).min(0.45)),
-                            1.05,
+                            Color::rgba(48, 50, 56, (0.36 + hover_t * 0.08).min(0.54)),
+                            1.08,
                             false,
                         ),
                         GlassBtnVariant::Subtle => (
-                            Color::rgba(18, 20, 26, (0.15 + hover_t * 0.06).min(0.38)),
-                            0.92,
+                            Color::rgba(48, 50, 56, (0.28 + hover_t * 0.07).min(0.46)),
+                            0.96,
                             false,
                         ),
                     }
@@ -819,6 +827,7 @@ impl D2DRenderer {
                 };
                 if self.try_draw_gpu_liquid_glass_surface(params, 1.0) {
                     if !is_prominent {
+                        self.draw_lgd_directional_bezel(r, rad, 1.0, true);
                         self.record_live_glass_rect(r);
                     }
                     return;
@@ -3660,6 +3669,181 @@ impl D2DRenderer {
     /// Glass V2 edge capture, continuous superellipse normals, adaptive contrast hairline + Cocos
     /// RGB chromatic dispersion & strictly vertical top/bottom specular highlights), with transparent
     /// D2D fallback.
+    /// Directional optical bezel modeled on `LiquidGlassDeliverable`:
+    /// subtle dark side contour (`nx^2` rim) plus luminous top/bottom vertical specular rim
+    /// (`ny^2` rim) and soft top inward luminance feather. Shared across all Liquid Glass surfaces.
+    pub(in crate::d2d_renderer) fn draw_lgd_directional_bezel(
+        &mut self,
+        rect: RectF,
+        rad: f32,
+        opacity: f32,
+        is_button: bool,
+    ) {
+        let op = opacity.clamp(0.0, 1.0);
+        if op <= 0.004 || rect.w <= 4.0 || rect.h <= 4.0 {
+            return;
+        }
+        let scale = if is_button { 0.78 } else { 1.0 };
+        let side_dark = if self.light_mode {
+            Color::rgba(15, 20, 32, 0.085 * op * scale)
+        } else {
+            Color::rgba(0, 0, 0, 0.30 * op * scale)
+        };
+        self.stroke_rounded_rect(rect, rad, side_dark, if is_button { 1.0 } else { 1.15 });
+
+        let inset = if is_button { 0.75 } else { 0.85 };
+        let inner = rect.inset(inset, inset);
+        let irad = (rad - inset).max(0.0);
+        if inner.w <= 4.0 || inner.h <= 4.0 {
+            return;
+        }
+        let top_bright = if self.light_mode {
+            Color::rgba(255, 255, 255, 0.74 * op * scale)
+        } else {
+            Color::rgba(255, 255, 255, 0.34 * op * scale)
+        };
+        let mid_fade = if self.light_mode {
+            Color::rgba(255, 255, 255, 0.05 * op)
+        } else {
+            Color::rgba(255, 255, 255, 0.02 * op)
+        };
+        let bot_bright = if self.light_mode {
+            Color::rgba(255, 255, 255, 0.48 * op * scale)
+        } else {
+            Color::rgba(255, 255, 255, 0.22 * op * scale)
+        };
+
+        let mid_y = inner.center_y();
+        let top_half = RectF::new(
+            rect.x - 2.0,
+            rect.y - 2.0,
+            rect.w + 4.0,
+            (mid_y - rect.y) + 2.0,
+        );
+        self.push_clip(top_half);
+        let top_span = (inner.h * 0.28).clamp(8.0, if is_button { 22.0 } else { 54.0 });
+        if let Some(grad) = self.get_or_create_linear_grad_2stop(
+            inner.x,
+            inner.y,
+            inner.x,
+            inner.y + top_span,
+            top_bright,
+            mid_fade,
+        ) {
+            unsafe {
+                self.stroke_continuous_rounded_rect_with_brush(
+                    inner,
+                    irad,
+                    &grad,
+                    if is_button { 1.05 } else { 1.25 },
+                );
+            }
+        }
+        if !is_button {
+            let feather = inner.inset(1.2, 1.2);
+            if feather.w > 6.0 && feather.h > 6.0 {
+                if let Some(grad) = self.get_or_create_linear_grad_2stop(
+                    feather.x,
+                    feather.y,
+                    feather.x,
+                    feather.y + 14.0,
+                    Color::rgba(
+                        255,
+                        255,
+                        255,
+                        if self.light_mode { 0.22 * op } else { 0.11 * op },
+                    ),
+                    Color::rgba(255, 255, 255, 0.0),
+                ) {
+                    unsafe {
+                        self.stroke_continuous_rounded_rect_with_brush(
+                            feather,
+                            (irad - 1.2).max(0.0),
+                            &grad,
+                            2.2,
+                        );
+                    }
+                }
+            }
+        }
+        self.pop_clip();
+
+        let bot_half = RectF::new(
+            rect.x - 2.0,
+            mid_y,
+            rect.w + 4.0,
+            (rect.bottom() - mid_y) + 2.0,
+        );
+        self.push_clip(bot_half);
+        let bot_span = (inner.h * 0.25).clamp(7.0, if is_button { 18.0 } else { 46.0 });
+        if let Some(grad) = self.get_or_create_linear_grad_2stop(
+            inner.x,
+            inner.bottom(),
+            inner.x,
+            inner.bottom() - bot_span,
+            bot_bright,
+            mid_fade,
+        ) {
+            unsafe {
+                self.stroke_continuous_rounded_rect_with_brush(
+                    inner,
+                    irad,
+                    &grad,
+                    if is_button { 0.95 } else { 1.15 },
+                );
+            }
+        }
+        self.pop_clip();
+    }
+
+    /// Draws a LiquidGlassDeliverable-styled floating popover capsule using the unified Liquid Glass pipeline.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_liquid_glass_more_popover(
+        &mut self,
+        rect: RectF,
+        radius: f32,
+        opacity: f32,
+        shadow_scale: f32,
+        blur_boost: f32,
+        reduce_transparency: bool,
+    ) {
+        let op = if opacity.is_finite() {
+            opacity.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        if rect.w <= 2.0 || rect.h <= 2.0 || op <= 0.004 {
+            return;
+        }
+        let rad = radius.min(rect.w * 0.5).min(rect.h * 0.5).max(0.0);
+        let fill_tint = if self.light_mode {
+            Color::rgba(246, 247, 252, 0.72)
+        } else {
+            Color::rgba(52, 53, 59, 0.56)
+        };
+        let base_rim = if self.light_mode {
+            Color::rgba(255, 255, 255, 0.65)
+        } else {
+            Color::rgba(255, 255, 255, 0.22)
+        };
+        let style = self.resolve_surface_style(reduce_transparency);
+        self.draw_liquid_glass_ex(
+            rect,
+            rad,
+            18.0,
+            fill_tint,
+            base_rim,
+            op,
+            shadow_scale,
+            blur_boost,
+            reduce_transparency,
+        );
+        // When Solid/Frosted fallback was used, still keep the subtle directional bezel for popovers.
+        if style != UiSurfaceStyle::LiquidGlass {
+            self.draw_lgd_directional_bezel(rect, rad, op, false);
+        }
+    }
+
     pub fn draw_liquid_glass(
         &mut self,
         rect: RectF,
@@ -3904,6 +4088,7 @@ impl D2DRenderer {
                 frosted_only: false,
             };
             if self.try_draw_gpu_liquid_glass_surface(params, fade_op) {
+                self.draw_lgd_directional_bezel(rect, rad, fade_op, false);
                 self.record_live_glass_rect(rect);
                 return;
             }
@@ -3999,9 +4184,10 @@ impl D2DRenderer {
             self.fill_rounded_rect(rect, rad, fb.with_alpha(fb.a * fade_op));
         }
 
-        // Strictly VERTICAL top & bottom iPadOS 26 specular rim highlights (cached brushes!)
+        // Unified LiquidGlassDeliverable directional bezel + vertical specular rim across all Liquid Glass panels
         let rim_op = (rim_color.a / 0.44).clamp(0.75, 1.25) * fade_op;
         self.draw_vertical_glass_rim(rect, rad, 0.0, rim_op, 0.22 * fade_op);
+        self.draw_lgd_directional_bezel(rect, rad, fade_op, false);
     }
 
     // ========================================================================

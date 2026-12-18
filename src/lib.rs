@@ -585,8 +585,8 @@ pub fn compute_fullscreen_restore_plan(
     } else {
         1.0
     };
-    let min_w = (780.0 * scale).round() as i32;
-    let min_h = (540.0 * scale).round() as i32;
+    let min_w = (crate::theme::Theme::WINDOW_MIN_WIDTH * scale).round() as i32;
+    let min_h = (crate::theme::Theme::WINDOW_MIN_HEIGHT * scale).round() as i32;
     if let Some(s) = saved {
         FullscreenRestorePlan {
             style: Some(s.style & !WS_MAXIMIZE_BITS),
@@ -622,6 +622,7 @@ pub fn compute_fullscreen_restore_plan(
 
 #[cfg(all(feature = "full-app", target_os = "windows"))]
 mod win_app {
+    mod settings;
     use crate::am_agent;
     use crate::app_ui::{
         AppThemeMode, AppUi, CloseWindowAction, GlobalHotkeyBinding, GlobalHotkeySlot, PageRoute,
@@ -1944,8 +1945,8 @@ mod win_app {
                     mmi.ptMinTrackSize.x = sq;
                     mmi.ptMinTrackSize.y = sq;
                 } else {
-                    mmi.ptMinTrackSize.x = (780.0 * scale) as i32;
-                    mmi.ptMinTrackSize.y = (540.0 * scale) as i32;
+                    mmi.ptMinTrackSize.x = (Theme::WINDOW_MIN_WIDTH * scale).round() as i32;
+                    mmi.ptMinTrackSize.y = (Theme::WINDOW_MIN_HEIGHT * scale).round() as i32;
                 }
                 let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
                 let mut mi = MONITORINFO {
@@ -2095,7 +2096,7 @@ mod win_app {
                                     let _ = sync_window_geometry_if_needed(hwnd, ctx, false);
                                     {
                                         let _busy = watchdog::begin_ui_busy(UiStage::Drain, msg);
-                                        let _ = ctx.ui.drain_messages(&mut ctx.renderer);
+                                        if ctx.ui.drain_messages(&mut ctx.renderer) { settings::refresh(); }
                                     }
                                     if (ctx.dirty || ctx.ui.needs_continuous_animation())
                                         && ctx.last_modal_render.elapsed()
@@ -2258,7 +2259,7 @@ mod win_app {
                                 ctx.last_modal_render = Instant::now();
                                 {
                                     let _busy = watchdog::begin_ui_busy(UiStage::Drain, msg);
-                                    let _ = ctx.ui.drain_messages(&mut ctx.renderer);
+                                    if ctx.ui.drain_messages(&mut ctx.renderer) { settings::refresh(); }
                                 }
                                 {
                                     let _busy = watchdog::begin_ui_busy(UiStage::Render, msg);
@@ -2427,7 +2428,7 @@ mod win_app {
                                     ctx.last_modal_render = Instant::now();
                                     {
                                         let _busy = watchdog::begin_ui_busy(UiStage::Drain, msg);
-                                        let _ = ctx.ui.drain_messages(&mut ctx.renderer);
+                                        if ctx.ui.drain_messages(&mut ctx.renderer) { settings::refresh(); }
                                     }
                                     {
                                         let _busy = watchdog::begin_ui_busy(UiStage::Render, msg);
@@ -2815,8 +2816,9 @@ mod win_app {
                                         let _ = GetWindowRect(hwnd, &mut wr);
                                         wr
                                     };
-                                    let rw = (rc.right - rc.left).max(780);
-                                    let rh = (rc.bottom - rc.top).max(540);
+                                    let scale = dpi_scale_for_hwnd(hwnd);
+                                    let rw = (rc.right - rc.left).max((Theme::WINDOW_MIN_WIDTH * scale).round() as i32);
+                                    let rh = (rc.bottom - rc.top).max((Theme::WINDOW_MIN_HEIGHT * scale).round() as i32);
                                     ctx.saved_normal_window =
                                         Some((rc.left, rc.top, rw, rh, was_max));
                                 }
@@ -2983,8 +2985,8 @@ mod win_app {
                                     was_maximized,
                                     normal_left: normal_rc.left,
                                     normal_top: normal_rc.top,
-                                    normal_width: (normal_rc.right - normal_rc.left).max(780),
-                                    normal_height: (normal_rc.bottom - normal_rc.top).max(540),
+                                    normal_width: normal_rc.right - normal_rc.left,
+                                    normal_height: normal_rc.bottom - normal_rc.top,
                                 };
                                 WIN_CTX.with(|cell| {
                                     if let Ok(mut borrow) = cell.try_borrow_mut() {
@@ -3091,6 +3093,10 @@ mod win_app {
                 LRESULT(0)
             }
 
+            crate::app_ui::WM_APP_SETTINGS_WINDOW => {
+                settings::open(hwnd);
+                LRESULT(0)
+            }
             WM_APP_SYNC_GLOBAL_HOTKEYS => {
                 sync_global_hotkeys_for_hwnd(hwnd);
                 LRESULT(0)
@@ -3323,6 +3329,7 @@ mod win_app {
             }
 
             WM_DESTROY => {
+                settings::close();
                 crate::logger::info("window", "WM_DESTROY received, shutting down");
                 watchdog::stop_ui_watchdog();
                 unregister_all_global_hotkeys(hwnd);
@@ -3826,6 +3833,8 @@ mod win_app {
             let mut eco_qos_guard = crate::EcoQosGuard::new();
             let mut msg = MSG::default();
             let mut running = true;
+            let mut settings_prewarmed = false;
+            let boot_ready_at = Instant::now();
 
             // Start the UI watchdog only after cold startup & ShowWindow finish, right before
             // entering the Win32 main message loop so startup init never triggers a false hang.
@@ -3864,6 +3873,7 @@ mod win_app {
                                 ctx.ui.drain_messages(&mut ctx.renderer)
                             };
                             if drained {
+                                settings::refresh();
                                 ctx.dirty = true;
                             }
                             animating = !is_minimized && ctx.ui.needs_continuous_animation();
@@ -3912,7 +3922,7 @@ mod win_app {
                                 ctx.ui.is_window_focused = GetForegroundWindow() == hwnd;
                                 {
                                     let _busy = watchdog::begin_ui_busy(UiStage::Drain, 0);
-                                    let _ = ctx.ui.drain_messages(&mut ctx.renderer);
+                                    if ctx.ui.drain_messages(&mut ctx.renderer) { settings::refresh(); }
                                 }
                                 {
                                     let _busy = watchdog::begin_ui_busy(UiStage::Render, 0);
@@ -4046,7 +4056,7 @@ mod win_app {
                                     ctx.ui.is_window_focused = GetForegroundWindow() == hwnd;
                                     {
                                         let _busy = watchdog::begin_ui_busy(UiStage::Drain, 0);
-                                        let _ = ctx.ui.drain_messages(&mut ctx.renderer);
+                                        if ctx.ui.drain_messages(&mut ctx.renderer) { settings::refresh(); }
                                     }
                                     {
                                         let _busy = watchdog::begin_ui_busy(UiStage::Render, 0);
@@ -4095,6 +4105,14 @@ mod win_app {
                         let _ = SetTimer(Some(hwnd), MARQUEE_WAKE_TIMER_ID, ms, None);
                     } else {
                         let _ = KillTimer(Some(hwnd), MARQUEE_WAKE_TIMER_ID);
+                    }
+
+                    if !settings_prewarmed
+                        && !is_minimized
+                        && boot_ready_at.elapsed().as_millis() >= 450
+                    {
+                        settings_prewarmed = true;
+                        settings::prewarm(hwnd);
                     }
 
                     // Restore OS default power throttling before blocking in GetMessageW!
@@ -4263,6 +4281,7 @@ mod tray_tests {
             WM_APP_SYNC_FULLSCREEN_WINDOW,
             WM_APP_SYNC_WINDOW_THEME,
             WM_APP_SYNC_GLOBAL_HOTKEYS,
+            crate::app_ui::WM_APP_SETTINGS_WINDOW,
             WM_APP_GLOBAL_HOTKEY_FALLBACK,
             WM_APP_DESKTOP_LYRICS_CMD,
             WM_APP_AUDIO_WAKE,
@@ -4425,6 +4444,16 @@ mod tray_tests {
         assert_eq!(plan_normal.ex_style, Some(0x0020_0000));
         assert_eq!((plan_normal.left, plan_normal.top, plan_normal.width, plan_normal.height), (140, 90, 1280, 820));
         assert!(!plan_normal.show_maximized);
+
+        let compact = SavedFullscreenWindow {
+            normal_width: 420,
+            normal_height: 600,
+            ..saved_normal
+        };
+        let restored = compute_fullscreen_restore_plan(Some(compact), None, 1.0);
+        assert_eq!((restored.width, restored.height), (420, 600));
+        let scaled = compute_fullscreen_restore_plan(Some(compact), None, 1.75);
+        assert_eq!((scaled.width, scaled.height), (735, 1050));
 
         // Previously-maximized saved placement restores clean non-maximized style + normal rect + show_maximized=true
         let saved_max = SavedFullscreenWindow {

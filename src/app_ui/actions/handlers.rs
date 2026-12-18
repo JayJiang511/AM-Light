@@ -226,7 +226,7 @@ impl AppUi {
             if entry.route != PageRoute::LibAlbums {
                 self.albums_cover_flow = false;
             }
-            if entry.route != PageRoute::Settings {
+            if entry.route != PageRoute::Settings && self.settings_hwnd == 0 {
                 self.settings_scroll_to_compat_diag = false;
                 self.settings_scroll_to_local_nas = false;
                 if self.recording_global_hotkey.take().is_some() && self.wake_hwnd != 0 {
@@ -2570,6 +2570,29 @@ impl AppUi {
                 glow_enabled: self.settings.desktop_lyrics_glow_enabled,
                 glow_intensity: clamp_glow_intensity(self.settings.desktop_lyrics_glow_intensity),
                 multi_vocal_enabled: self.settings.desktop_lyrics_multi_vocal_enabled,
+            },
+            fonts: crate::desktop_lyrics::DesktopLyricsFonts {
+                base_path: self
+                    .settings
+                    .lyrics_font_style
+                    .lyrics_custom_font_path
+                    .clone(),
+                base_family: self
+                    .settings
+                    .lyrics_font_style
+                    .lyrics_custom_font_family
+                    .clone(),
+                latin_path: self
+                    .settings
+                    .lyrics_font_style
+                    .lyrics_latin_custom_font_path
+                    .clone(),
+                latin_family: self
+                    .settings
+                    .lyrics_font_style
+                    .lyrics_latin_custom_font_family
+                    .clone(),
+                language_fonts: self.settings.lyrics_font_style.language_fonts.clone(),
             },
             pos: self.settings.desktop_lyrics_pos,
         })

@@ -85,8 +85,8 @@ const URI_COMPONENT_SET: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'(')
     .remove(b')');
 
-static KG_HTTP: Lazy<reqwest::Client> =
-    Lazy::new(|| crate::http_client::browser_api().clone());
+static KG_HTTP: Lazy<crate::http_client::ProxyAwareClient> =
+    Lazy::new(crate::http_client::ProxyAwareClient::browser_api);
 
 #[derive(Clone, Debug, Default)]
 struct KuGouDeviceState {

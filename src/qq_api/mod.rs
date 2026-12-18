@@ -32,13 +32,13 @@ const QQ_TOPLIST_MAX_TRACKS: usize = 300;
 /// Safe upper cap on albums hydrated for an artist discography page.
 const QQ_ARTIST_MAX_ALBUMS: usize = 120;
 
-static QQ_HTTP: Lazy<reqwest::Client> =
-    Lazy::new(|| crate::http_client::browser_api().clone());
+static QQ_HTTP: Lazy<crate::http_client::ProxyAwareClient> =
+    Lazy::new(crate::http_client::ProxyAwareClient::browser_api);
 
 /// Dedicated no-redirect HTTP client for QQ / WeChat QR login so every redirect host is validated
 /// against official Tencent auth domains and every `Set-Cookie` header is captured cleanly.
-static QQ_QR_HTTP: Lazy<reqwest::Client> =
-    Lazy::new(|| crate::http_client::browser_no_redirect().clone());
+static QQ_QR_HTTP: Lazy<crate::http_client::ProxyAwareClient> =
+    Lazy::new(crate::http_client::ProxyAwareClient::browser_no_redirect);
 
 /// Per-process pseudo-random 10-digit numeric GUID used by `musicu.fcg` stream & search requests.
 static QQ_SESSION_GUID: Lazy<String> = Lazy::new(|| {

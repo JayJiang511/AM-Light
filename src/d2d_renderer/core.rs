@@ -1339,11 +1339,14 @@ impl D2DRenderer {
                 lyrics_latin_letter_spacing: LyricsLatinLetterSpacing::Compact,
                 lyrics_font_style: LyricsFontStyle::default(),
                 lyrics_custom_font_attempted_path: String::new(),
+                lyrics_latin_custom_font_attempted_path: String::new(),
+                language_fonts: LanguageFontSet::default(),
                 lyrics_font_rev: 0,
                 lyrics_custom_font_rev: 0,
                 lyrics_custom_font_collection: None,
                 lyrics_custom_font_has_cjk: false,
                 lyrics_gdi_private_font_path: None,
+                lyrics_latin_gdi_private_font_path: None,
                 glass_disp_maps: IndexLru::with_capacity(32),
                 liquid_glass_gpu,
                 glass_gpu_snapshot_ready: false,
@@ -1843,6 +1846,207 @@ impl D2DRenderer {
                 let _ = RemoveFontResourceExW(&gdi_path, FR_PRIVATE.0, None);
             }
         }
+        if let Some(gdi_path) = self.lyrics_latin_gdi_private_font_path.take() {
+            unsafe {
+                let _ = RemoveFontResourceExW(&gdi_path, FR_PRIVATE.0, None);
+            }
+        }
+    }
+
+    fn apply_lyrics_font_config(
+        &mut self,
+        scale: f32,
+        weight: u16,
+        italic: bool,
+        custom_font_path: &str,
+        latin_custom_font_path: &str,
+    ) -> Result<(Option<String>, Option<String>), String> {
+        let clamped_scale = if scale.is_finite() {
+            scale.clamp(LYRICS_FONT_SCALE_MIN, LYRICS_FONT_SCALE_MAX)
+        } else {
+            LYRICS_FONT_SCALE_DEFAULT
+        };
+        let snapped_weight = LyricsFontWeightPreset::from_u16(weight).as_u16();
+        let trimmed_base = custom_font_path.trim();
+        let trimmed_latin = latin_custom_font_path.trim();
+
+        let style_changed = (self.lyrics_font_style.lyrics_font_scale - clamped_scale).abs()
+            > 1e-4
+            || self.lyrics_font_style.lyrics_font_weight != snapped_weight
+            || self.lyrics_font_style.lyrics_font_italic != italic;
+        let base_path_changed = self.lyrics_custom_font_attempted_path != trimmed_base;
+        let latin_path_changed =
+            self.lyrics_latin_custom_font_attempted_path != trimmed_latin;
+
+        self.lyrics_font_style.lyrics_font_scale = clamped_scale;
+        self.lyrics_font_style.lyrics_font_weight = snapped_weight;
+        self.lyrics_font_style.lyrics_font_italic = italic;
+
+        if !base_path_changed && !latin_path_changed {
+            if style_changed {
+                self.clear_lyrics_line_cache();
+                self.lyrics_font_rev = self.lyrics_font_rev.wrapping_add(1);
+            }
+            let base_family = (!self.lyrics_font_style.lyrics_custom_font_family.is_empty())
+                .then(|| self.lyrics_font_style.lyrics_custom_font_family.clone());
+            let latin_family =
+                (!self.lyrics_font_style.lyrics_latin_custom_font_family.is_empty())
+                    .then(|| self.lyrics_font_style.lyrics_latin_custom_font_family.clone());
+            return Ok((base_family, latin_family));
+        }
+
+        self.lyrics_custom_font_attempted_path = trimmed_base.to_string();
+        self.lyrics_latin_custom_font_attempted_path = trimmed_latin.to_string();
+        self.unload_lyrics_custom_font_resources();
+
+        let mut load_err: Option<String> = None;
+        let mut base_probe: Option<(PathBuf, CustomFontProbe)> = None;
+        let mut latin_probe: Option<(PathBuf, CustomFontProbe)> = None;
+
+        if !trimmed_base.is_empty() {
+            let p = PathBuf::from(trimmed_base);
+            match probe_custom_font_file(&self.dwrite, &p) {
+                Ok(probe) => base_probe = Some((p, probe)),
+                Err(e) => load_err = Some(e),
+            }
+        }
+        if !trimmed_latin.is_empty() {
+            let p = PathBuf::from(trimmed_latin);
+            match probe_custom_font_file(&self.dwrite, &p) {
+                Ok(probe) => latin_probe = Some((p, probe)),
+                Err(e) => {
+                    if load_err.is_none() {
+                        load_err = Some(e);
+                    }
+                }
+            }
+        }
+
+        let mut valid_paths: Vec<&Path> = Vec::new();
+        if let Some((p, _)) = &base_probe {
+            valid_paths.push(p.as_path());
+        }
+        if let Some((p, _)) = &latin_probe {
+            if base_probe.as_ref().map(|(bp, _)| bp.as_path()) != Some(p.as_path()) {
+                valid_paths.push(p.as_path());
+            }
+        }
+        let had_valid_paths = !valid_paths.is_empty();
+        let build_res = if had_valid_paths {
+            build_merged_custom_font_collection(
+                &self.dwrite,
+                &valid_paths,
+                self.in_memory_font_loader.as_ref(),
+            )
+        } else {
+            Ok(None)
+        };
+        drop(valid_paths);
+
+        if had_valid_paths {
+            match build_res {
+                Ok(Some(col)) => {
+                    let base_family_exists = base_probe
+                        .as_ref()
+                        .is_none_or(|(_, probe)| font_collection_has_family(&col, &probe.family));
+                    if !base_family_exists {
+                        base_probe = None;
+                        if load_err.is_none() {
+                            load_err =
+                                Some("无法在合并字体集合中解析中文字体".to_string());
+                        }
+                    }
+                    let latin_family_exists = latin_probe
+                        .as_ref()
+                        .is_none_or(|(_, probe)| font_collection_has_family(&col, &probe.family));
+                    if !latin_family_exists {
+                        latin_probe = None;
+                        if load_err.is_none() {
+                            load_err =
+                                Some("无法在合并字体集合中解析西文字体".to_string());
+                        }
+                    }
+                    if base_probe.is_some() || latin_probe.is_some() {
+                        self.lyrics_custom_font_collection = Some(col);
+                    }
+                }
+                Ok(None) => {
+                    // Older Windows builds without Factory5: register valid fonts process-privately.
+                    if let Some((p, probe)) = base_probe.take() {
+                        match register_gdi_private_font(&p) {
+                            Ok(path_h) => {
+                                self.lyrics_gdi_private_font_path = Some(path_h);
+                                base_probe = Some((p, probe));
+                            }
+                            Err(e) => {
+                                if load_err.is_none() {
+                                    load_err = Some(e);
+                                }
+                            }
+                        }
+                    }
+                    if let Some((p, probe)) = latin_probe.take() {
+                        match register_gdi_private_font(&p) {
+                            Ok(path_h) => {
+                                self.lyrics_latin_gdi_private_font_path = Some(path_h);
+                                latin_probe = Some((p, probe));
+                            }
+                            Err(e) => {
+                                if load_err.is_none() {
+                                    load_err = Some(e);
+                                }
+                            }
+                        }
+                    }
+                }
+                Err(e) => {
+                    load_err = Some(e);
+                    base_probe = None;
+                    latin_probe = None;
+                }
+            }
+        }
+
+        if let Some((_, probe)) = base_probe {
+            self.lyrics_font_style.lyrics_custom_font_path = trimmed_base.to_string();
+            self.lyrics_font_style.lyrics_custom_font_family = probe.family;
+            self.lyrics_custom_font_has_cjk = probe.has_cjk;
+        } else {
+            self.lyrics_font_style.lyrics_custom_font_path.clear();
+            self.lyrics_font_style.lyrics_custom_font_family.clear();
+            self.lyrics_custom_font_has_cjk = false;
+        }
+        if let Some((_, probe)) = latin_probe {
+            self.lyrics_font_style.lyrics_latin_custom_font_path = trimmed_latin.to_string();
+            self.lyrics_font_style.lyrics_latin_custom_font_family = probe.family;
+        } else {
+            self.lyrics_font_style
+                .lyrics_latin_custom_font_path
+                .clear();
+            self.lyrics_font_style
+                .lyrics_latin_custom_font_family
+                .clear();
+        }
+
+        self.lyrics_custom_font_rev = self.lyrics_custom_font_rev.wrapping_add(1);
+        self.lyrics_font_rev = self.lyrics_font_rev.wrapping_add(1);
+
+        if let Some(err) = load_err {
+            return Err(err);
+        }
+        Ok((
+            (!self.lyrics_font_style.lyrics_custom_font_family.is_empty())
+                .then(|| self.lyrics_font_style.lyrics_custom_font_family.clone()),
+            (!self
+                .lyrics_font_style
+                .lyrics_latin_custom_font_family
+                .is_empty())
+            .then(|| {
+                self.lyrics_font_style
+                    .lyrics_latin_custom_font_family
+                    .clone()
+            }),
+        ))
     }
 
     /// Configures live Lyrics typography (font scale `0.75..=1.50`, weight `300..=800`, italic,
@@ -1862,93 +2066,62 @@ impl D2DRenderer {
         italic: bool,
         custom_font_path: &str,
     ) -> Result<Option<String>, String> {
-        let clamped_scale = if scale.is_finite() {
-            scale.clamp(LYRICS_FONT_SCALE_MIN, LYRICS_FONT_SCALE_MAX)
-        } else {
-            LYRICS_FONT_SCALE_DEFAULT
-        };
-        let snapped_weight = LyricsFontWeightPreset::from_u16(weight).as_u16();
-        let trimmed_path = custom_font_path.trim();
-
-        let style_changed = (self.lyrics_font_style.lyrics_font_scale - clamped_scale).abs()
-            > 1e-4
-            || self.lyrics_font_style.lyrics_font_weight != snapped_weight
-            || self.lyrics_font_style.lyrics_font_italic != italic;
-        let path_changed = self.lyrics_custom_font_attempted_path != trimmed_path;
-
-        self.lyrics_font_style.lyrics_font_scale = clamped_scale;
-        self.lyrics_font_style.lyrics_font_weight = snapped_weight;
-        self.lyrics_font_style.lyrics_font_italic = italic;
-
-        let mut load_err: Option<String> = None;
-        if path_changed {
-            self.lyrics_custom_font_attempted_path = trimmed_path.to_string();
-            self.unload_lyrics_custom_font_resources();
-            if trimmed_path.is_empty() {
-                self.lyrics_font_style.lyrics_custom_font_path.clear();
-                self.lyrics_font_style.lyrics_custom_font_family.clear();
-                self.lyrics_custom_font_rev = self.lyrics_custom_font_rev.wrapping_add(1);
-                self.lyrics_font_rev = self.lyrics_font_rev.wrapping_add(1);
-            } else {
-                let p = Path::new(trimmed_path);
-                match load_custom_font_into_dwrite(&self.dwrite, p, true) {
-                    Ok((col_opt, family, has_cjk, used_gdi)) => {
-                        self.lyrics_custom_font_collection = col_opt;
-                        self.lyrics_custom_font_has_cjk = has_cjk;
-                        if used_gdi {
-                            self.lyrics_gdi_private_font_path = Some(HSTRING::from(p.as_os_str()));
-                        }
-                        self.lyrics_font_style.lyrics_custom_font_path = trimmed_path.to_string();
-                        self.lyrics_font_style.lyrics_custom_font_family = family;
-                        self.lyrics_custom_font_rev = self.lyrics_custom_font_rev.wrapping_add(1);
-                        self.lyrics_font_rev = self.lyrics_font_rev.wrapping_add(1);
-                    }
-                    Err(e) => {
-                        self.lyrics_font_style.lyrics_custom_font_path.clear();
-                        self.lyrics_font_style.lyrics_custom_font_family.clear();
-                        self.lyrics_custom_font_rev = self.lyrics_custom_font_rev.wrapping_add(1);
-                        self.lyrics_font_rev = self.lyrics_font_rev.wrapping_add(1);
-                        load_err = Some(e);
-                    }
-                }
-            }
-        } else if style_changed {
-            self.clear_lyrics_line_cache();
-            self.lyrics_font_rev = self.lyrics_font_rev.wrapping_add(1);
-        }
-
-        if let Some(err) = load_err {
-            return Err(err);
-        }
-        if self.lyrics_font_style.lyrics_custom_font_family.is_empty() {
-            Ok(None)
-        } else {
-            Ok(Some(
-                self.lyrics_font_style.lyrics_custom_font_family.clone(),
-            ))
-        }
+        let latin_path = self
+            .lyrics_font_style
+            .lyrics_latin_custom_font_path
+            .clone();
+        self.apply_lyrics_font_config(scale, weight, italic, custom_font_path, &latin_path)
+            .map(|(base, _)| base)
     }
 
-    /// Applies a [`LyricsFontStyle`] struct directly via [`Self::set_lyrics_font_config`].
+    /// Apply changes once per font selection. An unavailable file falls back independently
+    /// and is only retried after the corresponding selection changes.
     pub fn set_lyrics_font_style(
         &mut self,
         style: &LyricsFontStyle,
     ) -> Result<Option<String>, String> {
-        self.set_lyrics_font_config(
+        let result = self.apply_lyrics_font_config(
             style.lyrics_font_scale,
             style.lyrics_font_weight,
             style.lyrics_font_italic,
             &style.lyrics_custom_font_path,
-        )
+            &style.lyrics_latin_custom_font_path,
+        );
+        if self.lyrics_font_style.language_fonts != style.language_fonts {
+            let (fonts, error) = LanguageFontSet::load(&self.dwrite, &style.language_fonts);
+            self.text_layout_cache.clear();
+            self.clear_lyrics_line_cache();
+            self.lyrics_font_rev = self.lyrics_font_rev.wrapping_add(1);
+            self.lyrics_font_style.language_fonts.clone_from(&style.language_fonts);
+            self.language_fonts = fonts;
+            if let Some(err) = error {
+                return Err(err);
+            }
+        }
+        result.map(|(base, latin)| base.or(latin))
     }
 
-    /// Resets any imported custom lyrics font back to the built-in system default while
-    /// preserving the active scale, weight, and italic settings.
+    /// Resets the base/Chinese custom lyrics font while preserving the Western/Latin override and
+    /// the active scale, weight, and italic settings.
     pub fn reset_lyrics_custom_font(&mut self) {
         let s = self.lyrics_font_style.lyrics_font_scale;
         let w = self.lyrics_font_style.lyrics_font_weight;
         let it = self.lyrics_font_style.lyrics_font_italic;
-        let _ = self.set_lyrics_font_config(s, w, it, "");
+        let latin_path = self
+            .lyrics_font_style
+            .lyrics_latin_custom_font_path
+            .clone();
+        let _ = self.apply_lyrics_font_config(s, w, it, "", &latin_path);
+    }
+
+    /// Resets the independent Western/Latin custom lyrics font while preserving the base font and
+    /// the active scale, weight, and italic settings.
+    pub fn reset_lyrics_latin_custom_font(&mut self) {
+        let s = self.lyrics_font_style.lyrics_font_scale;
+        let w = self.lyrics_font_style.lyrics_font_weight;
+        let it = self.lyrics_font_style.lyrics_font_italic;
+        let base_path = self.lyrics_font_style.lyrics_custom_font_path.clone();
+        let _ = self.apply_lyrics_font_config(s, w, it, &base_path, "");
     }
 
     /// Returns the active [`LyricsFontStyle`] snapshot (including resolved custom family name).
@@ -1975,6 +2148,15 @@ impl D2DRenderer {
     #[inline]
     pub fn lyrics_custom_font_family(&self) -> Option<&str> {
         let fam = self.lyrics_font_style.lyrics_custom_font_family.as_str();
+        (!fam.is_empty()).then_some(fam)
+    }
+
+    #[inline]
+    pub fn lyrics_latin_custom_font_family(&self) -> Option<&str> {
+        let fam = self
+            .lyrics_font_style
+            .lyrics_latin_custom_font_family
+            .as_str();
         (!fam.is_empty()).then_some(fam)
     }
 
@@ -2763,6 +2945,16 @@ impl D2DRenderer {
         is_maximized: bool,
         sync_interval: u32,
     ) {
+        self.end_window_draw_and_present_alpha(corner_radius_dip, is_maximized, sync_interval, 1.0);
+    }
+
+    pub fn end_window_draw_and_present_alpha(
+        &mut self,
+        corner_radius_dip: f32,
+        is_maximized: bool,
+        sync_interval: u32,
+        rim_alpha: f32,
+    ) {
         let lw = self.logical_width();
         let lh = self.logical_height();
         let rad = if is_maximized {
@@ -2770,6 +2962,7 @@ impl D2DRenderer {
         } else {
             corner_radius_dip.clamp(0.0, 36.0)
         };
+        let rim_a = rim_alpha.clamp(0.0, 1.0);
 
         unsafe {
             self.dc.SetTransform(&Matrix3x2::identity());
@@ -2827,13 +3020,24 @@ impl D2DRenderer {
                 }
 
                 // 2. Crisp specular / dark hairline window frame border (`0px` sharp OR `rad` continuous squircle!)
-                let frame_r = RectF::new(0.55, 0.55, (lw - 1.1).max(1.0), (lh - 1.1).max(1.0));
-                let rim_rad = (rad - 0.5).max(0.0);
-                if self.light_mode {
-                    self.stroke_rounded_rect(frame_r, rim_rad, Color::rgba(0, 0, 0, 0.15), 1.05);
-                } else if let Some(ref grad) = self.window_rim_brush {
-                    grad.SetEndPoint(pt2(lw, lh));
-                    self.stroke_continuous_rounded_rect_with_brush(frame_r, rim_rad, grad, 1.1);
+                if rim_a > 0.01 {
+                    let frame_r = RectF::new(0.55, 0.55, (lw - 1.1).max(1.0), (lh - 1.1).max(1.0));
+                    let rim_rad = (rad - 0.5).max(0.0);
+                    if self.light_mode {
+                        self.stroke_rounded_rect(
+                            frame_r,
+                            rim_rad,
+                            Color::rgba(0, 0, 0, 0.15 * rim_a),
+                            1.05,
+                        );
+                    } else if let Some(ref grad) = self.window_rim_brush {
+                        grad.SetEndPoint(pt2(lw, lh));
+                        grad.SetOpacity(rim_a);
+                        self.stroke_continuous_rounded_rect_with_brush(frame_r, rim_rad, grad, 1.1);
+                        if rim_a < 0.999 {
+                            grad.SetOpacity(1.0);
+                        }
+                    }
                 }
             }
 
@@ -4455,6 +4659,252 @@ impl D2DRenderer {
         }
     }
 
+    /// Draws a crisp vector audio quality tier icon (Lossless / Hi-Res Lossless / Dolby Atmos)
+    /// supporting multiple selectable styles (`Wave` / `Badge` / `Diamond` / `Minimal`).
+    pub fn draw_quality_tier_icon(
+        &mut self,
+        rect: RectF,
+        tier: AudioQualityTier,
+        style: QualityIconStyle,
+        color: Color,
+        hires_gold: bool,
+    ) {
+        if !rect.w.is_finite() || !rect.h.is_finite() || rect.w < 6.0 || rect.h < 6.0 {
+            return;
+        }
+        let op = color.a.clamp(0.0, 1.0);
+        if op <= 0.002 {
+            return;
+        }
+        let hires = tier == AudioQualityTier::HiResLossless;
+        let gold = Color::rgb(245, 222, 147).with_alpha(op);
+        let ink = if hires && hires_gold { gold } else { color };
+        let cx = rect.center_x();
+        let cy = rect.center_y();
+        let s = rect.w.min(rect.h);
+
+        if tier == AudioQualityTier::DolbyAtmos {
+            let r_box = RectF::new(cx - s * 0.56, cy - s * 0.42, s * 1.12, s * 0.84);
+            self.stroke_rounded_rect(r_box, s * 0.20, ink.with_alpha(op * 0.85), 1.1);
+            self.draw_text_raw(
+                "DA",
+                r_box,
+                (s * 0.50).clamp(6.8, 12.0),
+                700,
+                ink,
+                TextAlign::Center,
+                true,
+                false,
+            );
+            return;
+        }
+
+        match style {
+            QualityIconStyle::Wave => {
+                self.fill_cached_icon_geom(IconGeomKind::HiResWaveMark, cx, cy, s * 0.50, ink);
+                if hires {
+                    let dot_r = (s * 0.11).clamp(1.1, 2.2);
+                    self.fill_circle(rect.right() - dot_r * 1.2, rect.y + dot_r * 1.3, dot_r, ink);
+                }
+            }
+            QualityIconStyle::Badge => {
+                let bw = (rect.w * 1.02).max(s * 1.32);
+                let bh = (s * 0.92).max(10.0);
+                let pill = RectF::new(cx - bw * 0.5, cy - bh * 0.5, bw, bh);
+                let rad = (bh * 0.34).clamp(2.5, 5.0);
+                let fill = if hires && hires_gold {
+                    Color::rgba(245, 222, 147, 0.16 * op)
+                } else {
+                    ink.with_alpha(0.12 * op)
+                };
+                self.fill_rounded_rect(pill, rad, fill);
+                self.stroke_rounded_rect(pill, rad, ink.with_alpha(0.86 * op), 1.1);
+                let tag = if hires { "HR" } else { "SQ" };
+                self.draw_text_raw(
+                    tag,
+                    pill,
+                    (bh * 0.58).clamp(7.0, 12.0),
+                    700,
+                    ink,
+                    TextAlign::Center,
+                    true,
+                    false,
+                );
+            }
+            QualityIconStyle::Diamond => {
+                let r = s * 0.40;
+                let top = (cx, cy - r);
+                let right = (cx + r * 0.92, cy);
+                let bot = (cx, cy + r);
+                let left = (cx - r * 0.92, cy);
+                let sw = (s * 0.105).clamp(1.1, 1.8);
+                self.draw_line(top.0, top.1, right.0, right.1, ink, sw);
+                self.draw_line(right.0, right.1, bot.0, bot.1, ink, sw);
+                self.draw_line(bot.0, bot.1, left.0, left.1, ink, sw);
+                self.draw_line(left.0, left.1, top.0, top.1, ink, sw);
+                if hires {
+                    let ir = r * 0.44;
+                    self.draw_line(cx, cy - ir, cx + ir, cy, ink, sw * 0.85);
+                    self.draw_line(cx + ir, cy, cx, cy + ir, ink, sw * 0.85);
+                    self.draw_line(cx, cy + ir, cx - ir, cy, ink, sw * 0.85);
+                    self.draw_line(cx - ir, cy, cx, cy - ir, ink, sw * 0.85);
+                } else {
+                    self.fill_circle(cx, cy, (r * 0.26).clamp(1.2, 2.8), ink);
+                }
+            }
+            QualityIconStyle::Minimal => {
+                let outer = s * 0.40;
+                let sw = (s * 0.105).clamp(1.1, 1.8);
+                self.stroke_circle(cx, cy, outer, ink, sw);
+                if hires {
+                    self.stroke_circle(cx, cy, outer * 0.62, ink.with_alpha(0.76 * op), sw * 0.82);
+                    self.fill_circle(cx, cy, (outer * 0.24).clamp(1.2, 2.6), ink);
+                } else {
+                    self.fill_circle(cx, cy, (outer * 0.34).clamp(1.4, 3.2), ink);
+                }
+            }
+        }
+    }
+
+    /// Draws the unified frosted pill audio quality badge shared by normal and narrow lyrics views.
+    /// Constrains width strictly inside `slot` so adjacent timestamps never collide.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_unified_audio_quality_badge(
+        &mut self,
+        slot: RectF,
+        tier: AudioQualityTier,
+        icon_style: Option<QualityIconStyle>,
+        cfg: AudioQualityBadgeConfig,
+        text: &str,
+        alpha: f32,
+    ) -> Option<RectF> {
+        let op = alpha.clamp(0.0, 1.0);
+        if op <= 0.01 || slot.w < 22.0 || slot.h < 12.0 {
+            return None;
+        }
+        let eff_icon = if cfg.show_icon { icon_style } else { None };
+        let has_text = !text.trim().is_empty();
+        if eff_icon.is_none() && !has_text {
+            return None;
+        }
+        let hires_accent_gold = tier == AudioQualityTier::HiResLossless && cfg.hires_icon_gold;
+        let fill_a = (cfg.fill_opacity_pct.min(80) as f32) / 100.0;
+        let has_capsule = cfg.show_border || fill_a > 0.005;
+        let pill_h = (slot.h.min(22.0)).clamp(17.0, 22.0);
+        let mut font_sz = (pill_h * 0.55).clamp(10.2, 11.6);
+        let icon_h = (pill_h * 0.66).clamp(11.0, 14.0);
+        let icon_w = match eff_icon {
+            Some(QualityIconStyle::Wave) => icon_h * 1.44,
+            Some(QualityIconStyle::Badge) => icon_h * 1.52,
+            Some(QualityIconStyle::Diamond | QualityIconStyle::Minimal) => icon_h * 1.04,
+            None => 0.0,
+        };
+        let mut pad_x = if has_capsule {
+            if has_text { 8.0 } else { 6.5 }
+        } else {
+            2.5
+        };
+        let mut gap = if icon_w > 0.0 && has_text { 4.8 } else { 0.0 };
+        let max_pill_w = slot.w.max(22.0);
+        let mut raw_tw = if has_text {
+            self.measure_single_line_text_width(text, font_sz, 600)
+        } else {
+            0.0
+        };
+        let mut ideal_w = pad_x * 2.0 + icon_w + gap + raw_tw;
+        if has_text && ideal_w > max_pill_w {
+            pad_x = if has_capsule { 6.0 } else { 1.5 };
+            gap = if icon_w > 0.0 { 3.6 } else { 0.0 };
+            let avail_tw = (max_pill_w - pad_x * 2.0 - icon_w - gap).max(16.0);
+            let shrink = (avail_tw / raw_tw.max(1.0)).clamp(0.80, 1.0);
+            font_sz = (font_sz * shrink).clamp(9.4, 11.6);
+            raw_tw = self.measure_single_line_text_width(text, font_sz, 600);
+            ideal_w = pad_x * 2.0 + icon_w + gap + raw_tw;
+        }
+        let pill_w = ideal_w.min(max_pill_w);
+        let pill = RectF::new(
+            slot.center_x() - pill_w * 0.5,
+            slot.center_y() - pill_h * 0.5,
+            pill_w,
+            pill_h,
+        );
+        let radius = pill_h * 0.5;
+        let tint_base = match cfg.fill_color {
+            QualityBadgeFillColor::Auto => {
+                if hires_accent_gold {
+                    Color::rgb(245, 222, 147)
+                } else {
+                    Color::rgb(255, 255, 255)
+                }
+            }
+            QualityBadgeFillColor::White => Color::rgb(255, 255, 255),
+            QualityBadgeFillColor::Gold => Color::rgb(245, 222, 147),
+            QualityBadgeFillColor::Accent => Theme::accent(),
+            QualityBadgeFillColor::Cyan => Color::rgb(100, 210, 255),
+            QualityBadgeFillColor::Dark => Color::rgb(18, 20, 28),
+        };
+        let text_col = if hires_accent_gold {
+            Color::rgba(255, 245, 214, 0.92 * op)
+        } else {
+            Color::rgba(255, 255, 255, 0.86 * op)
+        };
+        if fill_a > 0.005 {
+            self.fill_rounded_rect(pill, radius, tint_base.with_alpha(fill_a * op));
+        }
+        if cfg.show_border {
+            let border_base = if cfg.fill_color == QualityBadgeFillColor::Dark {
+                Color::rgb(255, 255, 255)
+            } else {
+                tint_base
+            };
+            let border_a = if cfg.fill_color == QualityBadgeFillColor::Auto && hires_accent_gold {
+                0.34
+            } else {
+                0.28
+            };
+            self.stroke_rounded_rect(
+                pill.inset(0.4, 0.4),
+                (radius - 0.4).max(1.0),
+                border_base.with_alpha(border_a * op),
+                0.95,
+            );
+        }
+
+        let mut cursor_x = pill.x + pad_x;
+        if let Some(style) = eff_icon {
+            let icon_r = RectF::new(
+                cursor_x,
+                pill.center_y() - icon_h * 0.5,
+                icon_w,
+                icon_h,
+            );
+            self.draw_quality_tier_icon(
+                icon_r,
+                tier,
+                style,
+                Color::rgba(255, 255, 255, 0.90 * op),
+                cfg.hires_icon_gold,
+            );
+            cursor_x += icon_w + gap;
+        }
+        if has_text {
+            let text_w = (pill.right() - pad_x - cursor_x).max(0.0);
+            if text_w > 6.0 {
+                self.draw_text_raw(
+                    text,
+                    RectF::new(cursor_x, pill.y, text_w, pill.h),
+                    font_sz,
+                    600,
+                    text_col,
+                    TextAlign::Left,
+                    true,
+                    false,
+                );
+            }
+        }
+        Some(pill)
+    }
+
     /// Draws the vector Hi-Res Audio badge (`3 parallel calligraphic sine-wave ribbons + "Hi-Res"`):
     /// - `gold_framed == false`: clean borderless monochrome mark + text in `color` for compact inline rows.
     /// - `gold_framed == true`: rounded metallic-gold capsule (`#F5DE93` -> `#D4A94B`) with soft gold
@@ -4978,5 +5428,16 @@ impl D2DRenderer {
                 self.stroke_continuous_rounded_rect_with_brush(r, rad, br, stroke_w);
             }
         }
+    }
+}
+
+fn font_collection_has_family(col: &IDWriteFontCollection, family: &str) -> bool {
+    let fam_h = HSTRING::from(family);
+    let mut idx = 0u32;
+    let mut exists = windows::core::BOOL(0);
+    unsafe {
+        col.FindFamilyName(&fam_h, &mut idx, &mut exists)
+            .is_ok()
+            && exists.as_bool()
     }
 }

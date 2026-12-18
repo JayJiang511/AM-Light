@@ -2,7 +2,7 @@
 
 use crate::d2d_renderer::lyrics_glyphs::{shape_text_layout, ShapedLyricLine};
 use crate::d2d_renderer::{
-    eval_marquee_next_wake_sec, eval_marquee_scroll, D2DRenderer, GlassBtnVariant,
+    eval_marquee_next_wake_sec, eval_marquee_scroll, D2DRenderer,
     LyricsLatinLetterSpacing, LyricsLineBmpKey, SfIcon, TextAlign, BACKDROP_DIRTY_ALL,
     LYRICS_LATIN_FONT_WEIGHT, MARQUEE_DEFAULT_GAP_DIP, MARQUEE_DEFAULT_PAUSE_SEC,
     MARQUEE_DEFAULT_SPEED_DIP_S,
@@ -626,7 +626,7 @@ fn compute_lyrics_stage_layout(
     let controls_h_est =
         gap_below_cov + title_step + artist_step + scrub_step + ctrl_row_h_est + vol_row_h;
     let max_cov_for_h = (avail_h - controls_h_est).max(140.0);
-    let base_cov = if left_enlarged {
+    let split_cov = if left_enlarged {
         (left_col.w * 0.90)
             .min(left_col.h * 0.62)
             .clamp(160.0, 700.0)
@@ -635,15 +635,22 @@ fn compute_lyrics_stage_layout(
             .min(left_col.h * 0.54)
             .clamp(160.0, 620.0)
     };
+    // When centered (no lyrics visible), size cover against the full window width rather than
+    // the invisible split-mode left column so small/near-square windows keep a generous cover!
+    let centered_cov = (win_rect.w * 0.62)
+        .min(max_cov_for_h)
+        .clamp(180.0, 680.0);
+    let base_cov = split_cov * (1.0 - center_t) + centered_cov * center_t;
     let cov_cx = left_col.center_x() * (1.0 - center_t) + win_rect.center_x() * center_t;
-    let max_cov_w = left_col.w * (1.0 - center_t) + (win_rect.w * 0.65) * center_t;
-    let mut max_cov = (base_cov * (1.0 + 0.07 * center_t))
+    let max_cov_w = left_col.w * (1.0 - center_t) + (win_rect.w * 0.72) * center_t;
+    let mut max_cov = base_cov
         .min(max_cov_for_h)
         .min(max_cov_w.max(160.0));
 
-    // On ultra-short centered viewports where the stack could approach `br_pill.y`, also cap
-    // `max_cov` horizontally so the centered controls stay strictly left of `br_pill`.
-    if center_t > 0.5 && (left_col.y + 4.0 + max_cov + controls_h_est) > br_pill.y - 4.0 {
+    // Only cap horizontally against `br_pill` when the centered stack actually reaches down to `br_pill.y`.
+    let est_stack_top = (left_col.center_y() - (max_cov + controls_h_est) * 0.5).max(left_col.y + 4.0);
+    let est_stack_bot = est_stack_top + max_cov + controls_h_est;
+    if center_t > 0.5 && est_stack_bot > br_pill.y - 2.0 {
         let horiz_cap = ((br_pill.x - 16.0 - cov_cx) * 2.0).max(140.0);
         max_cov = max_cov.min(horiz_cap);
     }
@@ -849,6 +856,7 @@ pub enum LyricsHitAction {
     CycleLyricsSource,
     ImportLocalLyrics,
     ToggleTranslation,
+    OpenTranslationMenu(RectF),
     ToggleFreeBlur,
     ToggleImmersiveMode,
     OpenMoreMenu(RectF),
@@ -1424,6 +1432,7 @@ struct CachedLyricsLayoutKey {
     max_w_q: u16,
     font_sz_tenths: u16,
     show_trans: bool,
+    show_romaji: bool,
     auto_hide_trad_zh: bool,
     trad_manual_override_on: bool,
     latin_letter_spacing: LyricsLatinLetterSpacing,
@@ -1480,6 +1489,7 @@ struct VisibleLineSlot {
 pub struct LyricsViewState {
     pub animator: LyricsAnimator,
     pub show_translation: bool,
+    pub show_romaji: bool,
     /// When `true` (default), automatically suppresses redundant Simplified Chinese translations
     /// on Traditional Chinese lyrics without mutating `ParsedLyrics` (lossless).
     pub auto_hide_trad_zh_translation: bool,
@@ -1517,6 +1527,8 @@ pub struct LyricsViewState {
     pub tagged_emphasis_fx: LyricsEmphasisEffectConfig,
     /// Independent visual effect controls for auto-detected emphasis units (default: glow only).
     pub auto_emphasis_fx: LyricsEmphasisEffectConfig,
+    /// Unified lyrics-page audio quality badge configuration (normal + narrow modes).
+    pub audio_quality_badge_cfg: crate::d2d_renderer::AudioQualityBadgeConfig,
     pub source_pref: LyricsSourcePref,
     pub sync_offset_sec: f64,
     pub synced_playhead_sec: f64,
@@ -1550,6 +1562,14 @@ pub struct LyricsViewState {
     pub center_layout_spring: Spring1D,
     /// Smooth cross-slide/crossfade spring for the right-column Up Next Queue (`0.0` = lyrics/none, `1.0` = queue)
     pub queue_panel_spring: Spring1D,
+    /// Smooth responsive transition spring between normal wide (`0.0`) and narrow portrait (`1.0`) layout.
+    pub portrait_mode_spring: Spring1D,
+    portrait_mode_initialized: bool,
+    /// Narrow-mode cover-hero (`0.0`) <-> top mini-header + panel (`1.0`) transition spring.
+    pub compact_detail_spring: Spring1D,
+    /// Narrow-mode lyrics panel visibility spring (`0.0` = hidden, `1.0` = shown with blur fade-in).
+    pub compact_lyrics_spring: Spring1D,
+    compact_was_lyrics_visible: bool,
     pub loading_hold_sec: f32,
     pub hit_zones: Vec<LyricsHitZone>,
     pub lyrics_column_rect: RectF,
@@ -1602,6 +1622,7 @@ pub struct LyricsViewState {
     last_draw_cover_rect: RectF,
     last_draw_title_rect: RectF,
     pub last_draw_dots_btn_rect: RectF,
+    pub last_draw_translate_btn_rect: RectF,
     last_draw_progress_area_rect: RectF,
     last_draw_right_col_rect: RectF,
     last_draw_had_motion_cover: bool,
@@ -1613,6 +1634,7 @@ impl Default for LyricsViewState {
         Self {
             animator: LyricsAnimator::default(),
             show_translation: true,
+            show_romaji: true,
             auto_hide_trad_zh_translation: true,
             current_lyrics_is_redundant_trad_zh: false,
             translation_track_override: None,
@@ -1634,6 +1656,7 @@ impl Default for LyricsViewState {
             lift_distance: LyricsLiftDistance::Large,
             tagged_emphasis_fx: LyricsEmphasisEffectConfig::all_on(),
             auto_emphasis_fx: LyricsEmphasisEffectConfig::glow_only(),
+            audio_quality_badge_cfg: crate::d2d_renderer::AudioQualityBadgeConfig::default(),
             source_pref: LyricsSourcePref::Auto,
             sync_offset_sec: 0.0,
             synced_playhead_sec: 0.0,
@@ -1670,6 +1693,11 @@ impl Default for LyricsViewState {
             cover_vel: 0.0,
             center_layout_spring: Spring1D::new(0.0, 1.0, 92.0, 19.8),
             queue_panel_spring: Spring1D::new(0.0, 1.0, 210.0, 28.0),
+            portrait_mode_spring: Spring1D::new(0.0, 1.0, 220.0, 28.5),
+            portrait_mode_initialized: false,
+            compact_detail_spring: Spring1D::new(0.0, 1.0, 215.0, 26.5),
+            compact_lyrics_spring: Spring1D::new(0.0, 1.0, 200.0, 26.0),
+            compact_was_lyrics_visible: false,
             loading_hold_sec: 0.0,
             hit_zones: Vec::with_capacity(64),
             lyrics_column_rect: RectF::default(),
@@ -1714,6 +1742,7 @@ impl Default for LyricsViewState {
             last_draw_cover_rect: RectF::default(),
             last_draw_title_rect: RectF::default(),
             last_draw_dots_btn_rect: RectF::default(),
+            last_draw_translate_btn_rect: RectF::default(),
             last_draw_progress_area_rect: RectF::default(),
             last_draw_right_col_rect: RectF::default(),
             last_draw_had_motion_cover: false,
@@ -2241,9 +2270,69 @@ impl LyricsViewState {
         let pill_settling = (self.bottom_pill_alpha - self.bottom_pill_target).abs() > 0.008;
         !self.center_layout_spring.is_settled_norm()
             || !self.queue_panel_spring.is_settled_norm()
+            || !self.portrait_mode_spring.is_settled_norm()
+            || !self.compact_detail_spring.is_settled_norm()
+            || !self.compact_lyrics_spring.is_settled_norm()
             || self.cover_vel.abs() > 0.01
             || corner_settling
             || pill_settling
+    }
+
+    /// Advances smooth wide <-> narrow layout transition and narrow-mode lyrics/queue reveal springs.
+    pub fn step_responsive_layout(&mut self, win_w: f32, dt_sec: f32, reduce_motion: bool) {
+        let dt = if dt_sec.is_finite() {
+            dt_sec.clamp(0.001, 0.10)
+        } else {
+            1.0 / 60.0
+        };
+        let want_portrait = win_w < Theme::COMPACT_WIDTH;
+        let lyrics_vis = self.show_lyrics
+            && !self.show_queue
+            && (self.last_step_lyrics_loading || self.last_step_has_synced_lyrics);
+        let detailed = lyrics_vis || self.show_queue;
+        let p_target = if want_portrait { 1.0 } else { 0.0 };
+        let d_target = if detailed { 1.0 } else { 0.0 };
+        let l_target = if lyrics_vis { 1.0 } else { 0.0 };
+
+        if !self.portrait_mode_initialized {
+            self.portrait_mode_spring.snap(p_target);
+            self.compact_detail_spring.snap(d_target);
+            self.compact_lyrics_spring.snap(l_target);
+            self.portrait_mode_initialized = true;
+            self.compact_was_lyrics_visible = lyrics_vis;
+            return;
+        }
+
+        // Trigger genuine GPU blur-fade-in whenever lyrics are opened in narrow mode!
+        if want_portrait && lyrics_vis && !self.compact_was_lyrics_visible && !reduce_motion {
+            self.lyrics_reveal_progress = 0.0;
+        }
+        self.compact_was_lyrics_visible = lyrics_vis;
+
+        self.portrait_mode_spring.target = p_target;
+        self.compact_detail_spring.target = d_target;
+        self.compact_lyrics_spring.target = l_target;
+        if reduce_motion {
+            self.portrait_mode_spring.snap(p_target);
+            self.compact_detail_spring.snap(d_target);
+            self.compact_lyrics_spring.snap(l_target);
+        } else {
+            for sp in [
+                &mut self.portrait_mode_spring,
+                &mut self.compact_detail_spring,
+                &mut self.compact_lyrics_spring,
+            ] {
+                sp.step(dt);
+                if sp.is_settled_norm() {
+                    sp.snap(sp.target);
+                }
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub fn last_draw_cover_rect_for_test(&self) -> RectF {
+        self.last_draw_cover_rect
     }
 
     pub fn has_active_layout_motion(&self) -> bool {
@@ -2957,6 +3046,72 @@ impl LyricsViewState {
         }
 
         // Unified Top-Bar Geometry (`Y = 14.0`, `H = 34.0`, `R = 17.0` -> `center_y = 31.0`)
+        if !self.portrait_mode_initialized || reduce_motion {
+            let want_p = if win_rect.w < Theme::COMPACT_WIDTH { 1.0 } else { 0.0 };
+            let lyrics_vis = self.show_lyrics
+                && !self.show_queue
+                && (lyrics_loading || lyrics.filter(|_| !is_lyrics_instrumental).is_some());
+            let detailed = lyrics_vis || self.show_queue;
+            self.portrait_mode_spring.snap(want_p);
+            self.compact_detail_spring.snap(if detailed { 1.0 } else { 0.0 });
+            self.compact_lyrics_spring.snap(if lyrics_vis { 1.0 } else { 0.0 });
+            self.portrait_mode_initialized = true;
+            self.compact_was_lyrics_visible = lyrics_vis;
+        }
+        let portrait_raw = self.portrait_mode_spring.value.clamp(0.0, 1.0);
+        if portrait_raw >= 0.995 {
+            self.draw_portrait_player(
+                r,
+                win_rect,
+                smtc,
+                artwork_key,
+                motion_frame,
+                lyrics.filter(|_| !is_lyrics_instrumental),
+                lyrics_key,
+                lyrics_loading,
+                playback_loading,
+                spinner_phase,
+                shuffle_on,
+                repeat_on,
+                hovered_pt,
+                mouse_down,
+                is_maximized,
+                reduce_motion,
+                non_emph_fx,
+                auto_emphasis,
+                frontier_wave,
+                end_hold_glow,
+                sa,
+            );
+            return;
+        }
+        if portrait_raw > 0.005 {
+            self.draw_responsive_morph_player(
+                r,
+                win_rect,
+                smtc,
+                artwork_key,
+                motion_frame,
+                lyrics.filter(|_| !is_lyrics_instrumental),
+                lyrics_key,
+                lyrics_loading,
+                playback_loading,
+                spinner_phase,
+                shuffle_on,
+                repeat_on,
+                hovered_pt,
+                mouse_down,
+                is_maximized,
+                reduce_motion,
+                non_emph_fx,
+                auto_emphasis,
+                frontier_wave,
+                end_hold_glow,
+                sa,
+                portrait_raw,
+            );
+            return;
+        }
         let top_y = win_rect.y + Theme::TOP_BAR_Y;
         let btn_h = Theme::TOP_BAR_H;
         let btn_r = Theme::TOP_BAR_RADIUS;
@@ -3082,7 +3237,7 @@ impl LyricsViewState {
         let prev_glass_sh_scale = r.glass_shadow_scale();
         r.set_glass_shadow_scale(0.26);
 
-        // Top-Left Close Chevron Circle (hidden cleanly in Immersive/Fullscreen Mode until revealed)
+        // Top-Left Close Chevron (clean flat style matching narrow mode: no glass border or fill)
         if a_tl > 0.02 {
             let pushed_tl = if a_tl < 0.995 {
                 r.push_opacity_layer(close_btn.inset(-14.0, -14.0), a_tl)
@@ -3090,16 +3245,15 @@ impl LyricsViewState {
                 false
             };
             let close_hov = close_btn.contains(hovered_pt.0, hovered_pt.1);
-            r.draw_liquid_glass_floating_button(
-                close_btn,
-                btn_r,
-                GlassBtnVariant::Regular,
-                close_hov,
-                mouse_down,
-                hovered_pt,
-                glass_off,
+            if close_hov {
+                let fa = if mouse_down { 0.30 } else { 0.14 };
+                r.fill_rounded_rect(close_btn, btn_r, Color::rgba(255, 255, 255, fa));
+            }
+            r.draw_icon(
+                SfIcon::ChevronDown,
+                close_btn.inset(8.5, 8.5),
+                Color::rgba(255, 255, 255, if close_hov { 1.0 } else { 0.90 }),
             );
-            r.draw_icon(SfIcon::ChevronDown, close_btn.inset(9.0, 9.0), Theme::TEXT_PRIMARY);
             if pushed_tl {
                 r.pop_layer();
             }
@@ -3112,7 +3266,7 @@ impl LyricsViewState {
             }
         }
 
-        // Top-Right Unified Controls (Fullscreen toggle + Window Controls + optional NetEase `一起听`)
+        // Top-Right Unified Controls (clean flat style matching narrow mode: no glass border or fill)
         if a_tr > 0.02 {
             let tr_bounds = RectF::new(
                 tr_left - 14.0,
@@ -3128,19 +3282,19 @@ impl LyricsViewState {
             if let Some((lt_active, ref lt_lbl)) = self.listen_together_pill.clone() {
                 let lt_r = RectF::new(fs_btn.x - 12.0 - lt_pill_w, top_y, lt_pill_w, btn_h);
                 let lt_hov = lt_r.contains(hovered_pt.0, hovered_pt.1);
-                r.draw_liquid_glass_floating_button(
-                    lt_r,
-                    btn_r,
-                    if lt_active {
-                        GlassBtnVariant::Tinted(Color::rgb(236, 65, 65))
+                if lt_active {
+                    let fa = if lt_hov && mouse_down {
+                        0.42
+                    } else if lt_hov {
+                        0.34
                     } else {
-                        GlassBtnVariant::Regular
-                    },
-                    lt_hov,
-                    mouse_down,
-                    hovered_pt,
-                    glass_off,
-                );
+                        0.26
+                    };
+                    r.fill_rounded_rect(lt_r, btn_r, Color::rgba(236, 65, 65, fa));
+                } else if lt_hov {
+                    let fa = if mouse_down { 0.28 } else { 0.14 };
+                    r.fill_rounded_rect(lt_r, btn_r, Color::rgba(255, 255, 255, fa));
+                }
                 if lt_active {
                     r.fill_circle(lt_r.x + 13.0, lt_r.center_y(), 3.6, Theme::SIGNAL_GREEN);
                     r.draw_text(
@@ -3175,15 +3329,10 @@ impl LyricsViewState {
             }
             {
                 let fs_hov = fs_btn.contains(hovered_pt.0, hovered_pt.1);
-                r.draw_liquid_glass_floating_button(
-                    fs_btn,
-                    btn_r,
-                    GlassBtnVariant::Regular,
-                    fs_hov,
-                    mouse_down,
-                    hovered_pt,
-                    glass_off,
-                );
+                if fs_hov {
+                    let fa = if mouse_down { 0.30 } else { 0.14 };
+                    r.fill_rounded_rect(fs_btn, btn_r, Color::rgba(255, 255, 255, fa));
+                }
                 let fg = if fs_hov {
                     Theme::TEXT_PRIMARY
                 } else {
@@ -3210,7 +3359,7 @@ impl LyricsViewState {
                         false,
                     );
                 } else {
-                    r.draw_icon(SfIcon::FullscreenEnter, fs_btn.inset(9.5, 9.5), fg);
+                    r.draw_icon(SfIcon::FullscreenEnter, fs_btn.inset(10.0, 10.0), fg);
                 }
                 if a_tr > 0.20 {
                     top_bar_hit_zones.push(LyricsHitZone {
@@ -3240,20 +3389,19 @@ impl LyricsViewState {
                 }
                 let wb = RectF::new(wx, top_y, btn_h, btn_h);
                 let whov = wb.contains(hovered_pt.0, hovered_pt.1);
-                r.draw_liquid_glass_floating_button(
-                    wb,
-                    btn_r,
-                    if is_cls && whov {
-                        GlassBtnVariant::Tinted(Theme::accent())
+                if whov {
+                    let fill = if is_cls {
+                        Color::rgba(232, 17, 35, if mouse_down { 0.92 } else { 0.80 })
                     } else {
-                        GlassBtnVariant::Regular
-                    },
-                    whov,
-                    mouse_down,
-                    hovered_pt,
-                    glass_off,
+                        Color::rgba(255, 255, 255, if mouse_down { 0.30 } else { 0.14 })
+                    };
+                    r.fill_rounded_rect(wb, btn_r, fill);
+                }
+                r.draw_icon(
+                    wic,
+                    wb.inset(10.0, 10.0),
+                    Color::rgba(255, 255, 255, if whov { 1.0 } else { 0.90 }),
                 );
-                r.draw_icon(wic, wb.inset(9.5, 9.5), Theme::TEXT_PRIMARY);
                 if a_tr > 0.20 {
                     top_bar_hit_zones.push(LyricsHitZone {
                         rect: wb,
@@ -3494,24 +3642,26 @@ impl LyricsViewState {
             true,
         );
 
-        let is_hires_now = smtc
-            .audio_quality
-            .as_deref()
-            .is_some_and(|q| q.contains("Hi-Res") || q.contains("高解析"))
-            || smtc.stream_specs.as_ref().is_some_and(|sp| {
-                sp.hires_catalog_trait
-                    || (sp.codec.eq_ignore_ascii_case("ALAC") && sp.sample_rate_hz > 48_000)
-            });
-        if is_hires_now && meta_w >= 175.0 {
-            let badge_w = (68.0 * ctrl_scale).clamp(58.0, 82.0);
-            let badge_h = (17.0 * ctrl_scale).clamp(15.0, 21.0);
-            let badge_r = RectF::new(
-                meta_x + (meta_w - badge_w) * 0.5,
-                stage.elapsed_rect.center_y() - badge_h * 0.5,
-                badge_w,
-                badge_h,
-            );
-            r.draw_hires_badge(badge_r, false, Color::rgba(255, 255, 255, 0.78 * sa));
+        if let Some(badge) = resolve_audio_quality_badge(smtc, self.audio_quality_badge_cfg) {
+            let side_pad = (46.0 * ctrl_scale).clamp(40.0, 56.0);
+            let slot_w = (meta_w - side_pad * 2.0).max(0.0);
+            if slot_w >= 26.0 {
+                let badge_h = (21.0 * ctrl_scale).clamp(18.0, 23.0);
+                let slot = RectF::new(
+                    meta_x + side_pad,
+                    stage.elapsed_rect.center_y() - badge_h * 0.5,
+                    slot_w,
+                    badge_h,
+                );
+                r.draw_unified_audio_quality_badge(
+                    slot,
+                    badge.tier,
+                    badge.icon_style,
+                    self.audio_quality_badge_cfg,
+                    &badge.text,
+                    sa,
+                );
+            }
         }
 
         // 5-Button Borderless Apple Music Transport Row: Shuffle / Prev / Play-Pause / Next / Repeat
@@ -3899,16 +4049,15 @@ impl LyricsViewState {
         if a_tl > 0.02 {
             let pushed = a_tl < 0.995 && r.push_opacity_layer(close_btn.inset(-12.0, -12.0), a_tl);
             let hov = close_btn.contains(hovered_pt.0, hovered_pt.1);
-            r.draw_liquid_glass_floating_button(
-                close_btn,
-                btn_r,
-                GlassBtnVariant::Regular,
-                hov,
-                mouse_down,
-                hovered_pt,
-                glass_off,
+            if hov {
+                let fa = if mouse_down { 0.30 } else { 0.14 };
+                r.fill_rounded_rect(close_btn, btn_r, Color::rgba(255, 255, 255, fa));
+            }
+            r.draw_icon(
+                SfIcon::ChevronDown,
+                close_btn.inset(8.5, 8.5),
+                Color::rgba(255, 255, 255, if hov { 1.0 } else { 0.90 }),
             );
-            r.draw_icon(SfIcon::ChevronDown, close_btn.inset(9.0, 9.0), Theme::TEXT_PRIMARY);
             if pushed {
                 r.pop_layer();
             }
@@ -3929,15 +4078,10 @@ impl LyricsViewState {
             );
             let pushed = a_tr < 0.995 && r.push_opacity_layer(tr_bounds, a_tr);
             let fs_hov = fs_btn.contains(hovered_pt.0, hovered_pt.1);
-            r.draw_liquid_glass_floating_button(
-                fs_btn,
-                btn_r,
-                GlassBtnVariant::Regular,
-                fs_hov,
-                mouse_down,
-                hovered_pt,
-                glass_off,
-            );
+            if fs_hov {
+                let fa = if mouse_down { 0.30 } else { 0.14 };
+                r.fill_rounded_rect(fs_btn, btn_r, Color::rgba(255, 255, 255, fa));
+            }
             let fs_fg = if fs_hov {
                 Theme::TEXT_PRIMARY
             } else {
@@ -3962,7 +4106,7 @@ impl LyricsViewState {
                     false,
                 );
             } else {
-                r.draw_icon(SfIcon::FullscreenEnter, fs_btn.inset(9.5, 9.5), fs_fg);
+                r.draw_icon(SfIcon::FullscreenEnter, fs_btn.inset(10.0, 10.0), fs_fg);
             }
             if a_tr > 0.20 {
                 top_hits.push(LyricsHitZone {
@@ -3991,20 +4135,19 @@ impl LyricsViewState {
                 }
                 let wb = RectF::new(wx, top_y, btn_h, btn_h);
                 let whov = wb.contains(hovered_pt.0, hovered_pt.1);
-                r.draw_liquid_glass_floating_button(
-                    wb,
-                    btn_r,
-                    if is_cls && whov {
-                        GlassBtnVariant::Tinted(Theme::accent())
+                if whov {
+                    let fill = if is_cls {
+                        Color::rgba(232, 17, 35, if mouse_down { 0.92 } else { 0.80 })
                     } else {
-                        GlassBtnVariant::Regular
-                    },
-                    whov,
-                    mouse_down,
-                    hovered_pt,
-                    glass_off,
+                        Color::rgba(255, 255, 255, if mouse_down { 0.30 } else { 0.14 })
+                    };
+                    r.fill_rounded_rect(wb, btn_r, fill);
+                }
+                r.draw_icon(
+                    wic,
+                    wb.inset(10.0, 10.0),
+                    Color::rgba(255, 255, 255, if whov { 1.0 } else { 0.90 }),
                 );
-                r.draw_icon(wic, wb.inset(9.5, 9.5), Theme::TEXT_PRIMARY);
                 if a_tr > 0.20 {
                     top_hits.push(LyricsHitZone {
                         rect: wb,
@@ -4116,13 +4259,14 @@ impl LyricsViewState {
         let cmt_r = RectF::new(dots_r.x - util_gap - util_sz, cy - util_sz * 0.5, util_sz, util_sz);
         let tr_r = RectF::new(cmt_r.x - util_gap - util_sz, cy - util_sz * 0.5, util_sz, util_sz);
         self.last_draw_dots_btn_rect = dots_r;
+        self.last_draw_translate_btn_rect = tr_r;
 
         for (ur, icon, active, act) in [
             (
                 tr_r,
                 SfIcon::Translate,
-                self.effective_show_translation(),
-                LyricsHitAction::ToggleTranslation,
+                self.effective_show_translation() || self.show_romaji,
+                LyricsHitAction::OpenTranslationMenu(tr_r),
             ),
             (cmt_r, SfIcon::Comment, false, LyricsHitAction::OpenComments),
             (dots_r, SfIcon::MoreDots, false, LyricsHitAction::OpenMoreMenu(dots_r)),
@@ -4556,6 +4700,7 @@ impl LyricsViewState {
         let (lyr_hash, _) = self.lyrics_meta_cached(Some(lyr));
         let latin_spacing = self.latin_letter_spacing;
         let show_trans = self.effective_show_translation();
+        let show_romaji = self.show_romaji;
         let auto_hide_trad_zh = self.auto_hide_trad_zh_translation;
         let trad_manual_override_on = self.is_translation_manually_overridden_on(lyrics_key);
         let lyrics_font_rev = r.lyrics_font_revision();
@@ -4568,6 +4713,7 @@ impl LyricsViewState {
             max_w_q,
             font_sz_tenths: (base_font_sz * 10.0).round() as u16,
             show_trans,
+            show_romaji,
             auto_hide_trad_zh,
             trad_manual_override_on,
             latin_letter_spacing: latin_spacing,
@@ -4600,6 +4746,7 @@ impl LyricsViewState {
         self.cached_line_layouts.clear();
         self.cached_line_layouts.reserve(lyr.lines.len());
         for (i, line) in lyr.lines.iter().enumerate() {
+            let line_language = line.language.as_deref().or(lyr.source_lang.as_deref());
             let align = if line.is_duet_secondary || line.is_rtl {
                 TextAlign::Right
             } else {
@@ -4609,13 +4756,15 @@ impl LyricsViewState {
             // NOTE: `create_lyrics_text_layout_with_spacing` applies `r.lyrics_font_scale()`,
             // weight preset, italic, and custom font collection internally — pass unscaled
             // `base_font_sz` / `bg_font_sz` / `trans_font_sz` so scale is NEVER double-applied!
-            let Some((main_layout, main_h)) = r.create_lyrics_text_layout_with_spacing(
+            let Some((main_layout, main_h)) = r.create_lyrics_text_layout_localized(
                 txt_ref,
                 base_font_sz,
                 LYRICS_LATIN_FONT_WEIGHT,
                 vocal_max_w,
                 align,
                 latin_spacing,
+                line_language,
+                &line.language_spans,
             ) else {
                 self.cached_layout_key = CachedLyricsLayoutKey::default();
                 self.cached_line_layouts.clear();
@@ -4623,42 +4772,49 @@ impl LyricsViewState {
             };
 
             let bg_layout_opt = if let Some(ref bg_t) = line.bg_text {
-                r.create_lyrics_text_layout_with_spacing(
+                r.create_lyrics_text_layout_localized(
                     bg_t,
                     bg_font_sz,
                     LYRICS_LATIN_FONT_WEIGHT,
                     vocal_max_w,
                     align,
                     latin_spacing,
+                    line_language,
+                    &[],
                 )
             } else {
                 None
             };
-            let romaji_layout_opt = line
-                .romaji
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .and_then(|rom_t| {
-                    r.create_lyrics_text_layout_with_spacing(
-                        rom_t,
-                        rom_font_sz,
-                        400,
-                        vocal_max_w,
-                        align,
-                        LyricsLatinLetterSpacing::Standard,
-                    )
-                });
+            let romaji_layout_opt = if show_romaji {
+                line.romaji
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .and_then(|rom_t| {
+                        r.create_lyrics_text_layout_with_spacing(
+                            rom_t,
+                            rom_font_sz,
+                            400,
+                            vocal_max_w,
+                            align,
+                            LyricsLatinLetterSpacing::Standard,
+                        )
+                    })
+            } else {
+                None
+            };
             let trans_layout_opt =
                 if should_render_line_translation(show_trans, trad_filter.as_ref(), line) {
                     line.translation.as_deref().and_then(|tr_t| {
-                        r.create_lyrics_text_layout_with_spacing(
+                        r.create_lyrics_text_layout_localized(
                             tr_t,
                             trans_font_sz,
                             500,
                             vocal_max_w,
                             align,
                             LyricsLatinLetterSpacing::Standard,
+                            line.translation_language.as_deref(),
+                            &[],
                         )
                     })
                 } else {
@@ -7037,13 +7193,23 @@ impl LyricsViewState {
         glass_off: bool,
         corner_alpha: f32,
     ) {
-        // Sleek 4-icon Apple Music cluster (left -> right):
-        // 1. 翻译 (Translate), 2. 歌词显示开关 (LyricsBubble), 3. 播放列表 (QueueList), 4. 评论 (Comment)
+        let _ = glass_off;
+        let pill = lyrics_br_pill_rect(win_rect);
+        let btn_w = BR_PILL_BTN_SZ;
+        let btn_h = BR_PILL_BTN_SZ;
+        let inner_gap = BR_PILL_GAP;
+        let pad_h = BR_PILL_PAD_H;
+        let pad_v = BR_PILL_PAD_V;
+        let translate_btn = RectF::new(pill.x + pad_h, pill.y + pad_v, btn_w, btn_h);
+        self.last_draw_translate_btn_rect = translate_btn;
+
+        // Clean flat 4-icon cluster matching narrow mode (no glass capsule border or fill):
+        // 1. 翻译/发音浮窗 (Translate), 2. 歌词显示开关 (LyricsBubble), 3. 播放列表 (QueueList), 4. 评论 (Comment)
         let items: [(SfIcon, bool, LyricsHitAction); BR_PILL_BTN_COUNT] = [
             (
                 SfIcon::Translate,
-                self.effective_show_translation(),
-                LyricsHitAction::ToggleTranslation,
+                self.effective_show_translation() || self.show_romaji,
+                LyricsHitAction::OpenTranslationMenu(translate_btn),
             ),
             (
                 SfIcon::LyricsBubble,
@@ -7058,31 +7224,11 @@ impl LyricsViewState {
             (SfIcon::Comment, false, LyricsHitAction::OpenComments),
         ];
 
-        let pill = lyrics_br_pill_rect(win_rect);
-        let pill_h = pill.h;
-        let btn_w = BR_PILL_BTN_SZ;
-        let btn_h = BR_PILL_BTN_SZ;
-        let inner_gap = BR_PILL_GAP;
-        let pad_h = BR_PILL_PAD_H;
-        let pad_v = BR_PILL_PAD_V;
-
         let pushed_br = if corner_alpha < 0.995 {
             r.push_opacity_layer(pill.inset(-16.0, -16.0), corner_alpha)
         } else {
             false
         };
-
-        r.draw_liquid_glass_ex(
-            pill,
-            pill_h * 0.5,
-            14.0,
-            Color::rgba(22, 24, 30, 0.21),
-            Theme::GLASS_RIM_LIGHT,
-            1.0,
-            0.24,
-            0.0,
-            glass_off,
-        );
 
         let mut x = pill.x + pad_h;
         for (icon, active, act) in items {
@@ -7096,19 +7242,15 @@ impl LyricsViewState {
                 1.0
             };
 
-            if active {
+            if active || is_hov {
                 let fill_a = if is_hov && mouse_down {
-                    0.30
-                } else if is_hov {
-                    0.28
+                    0.32
+                } else if active {
+                    0.21
                 } else {
-                    0.24
+                    0.12
                 };
                 r.fill_rounded_rect(br, btn_h * 0.5, Color::rgba(255, 255, 255, fill_a));
-                r.stroke_rounded_rect(br, btn_h * 0.5, Color::rgba(255, 255, 255, 0.28), 1.0);
-            } else if is_hov {
-                let hov_a = if mouse_down { 0.20 } else { 0.14 };
-                r.fill_rounded_rect(br, btn_h * 0.5, Color::rgba(255, 255, 255, hov_a));
             }
 
             let ic_sz = 16.5 * scale;
@@ -7237,6 +7379,11 @@ impl LyricsViewState {
         }
     }
 }
+
+#[path = "compact_lyrics.rs"]
+mod portrait;
+pub(crate) use portrait::compact_lyrics_column;
+pub use portrait::{resolve_audio_quality_badge, ResolvedAudioQualityBadge};
 
 fn format_mmss(sec: f64) -> String {
     let s = sec.max(0.0).floor() as u64;
@@ -8401,6 +8548,7 @@ mod lyrics_ux_polish_tests {
             max_w_q: 600,
             font_sz_tenths: 360,
             show_trans: true,
+            show_romaji: true,
             auto_hide_trad_zh: true,
             trad_manual_override_on: false,
             latin_letter_spacing: LyricsLatinLetterSpacing::Standard,
@@ -9043,6 +9191,9 @@ mod glow_tier_ttl_tests {
                 lyrics_font_italic: true,
                 lyrics_custom_font_path: String::new(),
                 lyrics_custom_font_family: String::new(),
+                lyrics_latin_custom_font_path: String::new(),
+                lyrics_latin_custom_font_family: String::new(),
+                language_fonts: Vec::new(),
             });
             let line = make_line("[0,4200](0,1600,0)You (1600,1600,0)Wave (3200,1000,0)fi", false, true);
             let (lay, _) = r
@@ -9100,6 +9251,9 @@ mod glow_tier_ttl_tests {
                 lyrics_font_italic: false,
                 lyrics_custom_font_path: String::new(),
                 lyrics_custom_font_family: String::new(),
+                lyrics_latin_custom_font_path: String::new(),
+                lyrics_latin_custom_font_family: String::new(),
+                language_fonts: Vec::new(),
             });
         }
 

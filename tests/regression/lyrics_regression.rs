@@ -1581,7 +1581,8 @@ fn test_audit_part1_lyrics_emphasis_float_ecoqos_seek_time_queue_spacing() {
     use am_light_lib::app_ui::{AppSettings, AppUi, FpsCap, UiAction, UNIFIED_SEEK_ANTIBOUNCE_MS};
     use am_light_lib::backends::PlaybackBackend;
     use am_light_lib::d2d_renderer::{
-        compute_latin_spacing_runs, D2DRenderer, LyricsLatinLetterSpacing, TextAlign,
+        compute_latin_font_runs, compute_latin_spacing_runs, D2DRenderer, LyricsLatinLetterSpacing,
+        TextAlign,
     };
     use am_light_lib::lyrics::{parse_ttml_lyrics, LyricsAnimator};
     use am_light_lib::lyrics_view::{
@@ -1967,6 +1968,60 @@ xmlns:ttm="http://www.w3.org/ns/ttml#metadata">
     ui.execute_action(UiAction::SetLyricsLatinLetterSpacing(LyricsLatinLetterSpacing::Tighter));
     assert_eq!(ui.settings.lyrics_latin_letter_spacing, LyricsLatinLetterSpacing::Tighter);
     assert_eq!(ui.lyrics_view.latin_letter_spacing, LyricsLatinLetterSpacing::Tighter);
+
+    // Independent Chinese/Latin custom lyrics font data, reset actions, and legacy serde.
+    assert_eq!(compute_latin_font_runs("Hello 世界"), vec![(0, 6)]);
+    assert_eq!(compute_latin_font_runs("世界 Hello"), vec![(2, 6)]);
+    assert_eq!(
+        compute_latin_font_runs("Hello 🎵 World"),
+        vec![(0, 6), (8, 6)]
+    );
+    assert!(compute_latin_font_runs("爱又像一场旅行").is_empty());
+    let legacy_font: AppSettings = serde_json::from_str(
+        r#"{"lyrics_font_style":{"lyrics_font_scale":1.1,"lyrics_font_weight":600,"lyrics_font_italic":true,"lyrics_custom_font_path":"C:\\fonts\\cjk.ttf","lyrics_custom_font_family":"CJK Sans"}}"#,
+    )
+    .expect("legacy lyrics font style");
+    assert_eq!(
+        legacy_font.lyrics_font_style.lyrics_custom_font_family,
+        "CJK Sans"
+    );
+    assert!(legacy_font.lyrics_font_style.has_custom_font());
+    assert!(!legacy_font.lyrics_font_style.has_latin_custom_font());
+    ui.settings.lyrics_font_style.lyrics_custom_font_path = "C:\\fonts\\cjk.ttf".to_string();
+    ui.settings.lyrics_font_style.lyrics_custom_font_family = "CJK Sans".to_string();
+    ui.settings
+        .lyrics_font_style
+        .lyrics_latin_custom_font_path = "C:\\fonts\\latin.ttf".to_string();
+    ui.settings
+        .lyrics_font_style
+        .lyrics_latin_custom_font_family = "Latin Sans".to_string();
+    ui.execute_action(UiAction::ResetLyricsLatinCustomFont);
+    assert_eq!(
+        ui.settings.lyrics_font_style.lyrics_custom_font_family,
+        "CJK Sans"
+    );
+    assert!(ui.settings.lyrics_font_style.has_custom_font());
+    assert!(!ui.settings.lyrics_font_style.has_latin_custom_font());
+    assert!(ui
+        .settings
+        .lyrics_font_style
+        .lyrics_latin_custom_font_family
+        .is_empty());
+    ui.settings
+        .lyrics_font_style
+        .lyrics_latin_custom_font_path = "C:\\fonts\\latin.ttf".to_string();
+    ui.settings
+        .lyrics_font_style
+        .lyrics_latin_custom_font_family = "Latin Sans".to_string();
+    ui.execute_action(UiAction::ResetLyricsCustomFont);
+    assert!(!ui.settings.lyrics_font_style.has_custom_font());
+    assert_eq!(
+        ui.settings
+            .lyrics_font_style
+            .lyrics_latin_custom_font_family,
+        "Latin Sans"
+    );
+    assert!(ui.settings.lyrics_font_style.has_latin_custom_font());
 
     // Live DirectWrite verification: Latin narrows Standard > Compact > Tighter while CJK stays identical!
     unsafe extern "system" fn part1_wnd_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {

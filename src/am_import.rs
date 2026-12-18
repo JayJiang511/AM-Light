@@ -26,7 +26,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 pub const AM_PENDING_ID_PREFIX: &str = "am-pending:";
 pub const VIRTUAL_PLAYLIST_ID_PREFIX: &str = "am-virtual:";
 
-static IMPORT_HTTP: Lazy<reqwest::Client> =
+static IMPORT_HTTP: Lazy<std::sync::Arc<reqwest::Client>> =
     Lazy::new(|| crate::http_client::long_transfer().clone());
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);

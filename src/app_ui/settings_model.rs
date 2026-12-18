@@ -793,6 +793,10 @@ pub struct AppSettings {
     pub frosted_glass_border_light_in_light: bool,
     #[serde(default)]
     pub liquid_glass_v2_migrated: bool,
+    /// One-time migration ensuring existing upgrades do not auto-enable the lyrics audio quality badge
+    /// unless the user explicitly turns it on afterwards.
+    #[serde(default)]
+    pub lyrics_quality_badge_default_off_migrated: bool,
     #[serde(default)]
     pub liquid_glass_style: LiquidGlassStyle,
     #[serde(default = "default_liquid_glass_refraction")]
@@ -855,10 +859,15 @@ pub struct AppSettings {
     pub visual_render_tier: d2d_renderer::VisualRenderTier,
     #[serde(default)]
     pub lyrics_immersive_mode: bool,
+    /// Unified lyrics-page audio quality badge display & icon style configuration.
+    #[serde(default)]
+    pub lyrics_audio_quality_badge: d2d_renderer::AudioQualityBadgeConfig,
     #[serde(default = "default_true")]
     pub lyrics_auto_hide_trad_zh_translation: bool,
     #[serde(default = "default_true")]
     pub lyrics_show_translation: bool,
+    #[serde(default = "default_true")]
+    pub lyrics_show_romaji: bool,
     #[serde(default)]
     pub lyrics_font_style: d2d_renderer::LyricsFontStyle,
     #[serde(default)]
@@ -888,6 +897,14 @@ pub struct AppSettings {
     pub hidden_sidebar_keys: Vec<String>,
     #[serde(default = "default_true")]
     pub auto_check_updates: bool,
+    #[serde(default)]
+    pub playback_proxy_enabled: bool,
+    #[serde(default)]
+    pub playback_proxy_url: String,
+    #[serde(default)]
+    pub update_proxy_enabled: bool,
+    #[serde(default)]
+    pub update_proxy_url: String,
     #[serde(default)]
     pub auto_download_silent_install: bool,
     #[serde(default)]
@@ -1106,6 +1123,7 @@ impl<'de> serde::Deserialize<'de> for AppSettings {
             crate::desktop_lyrics::clamp_glow_intensity(s.desktop_lyrics_glow_intensity);
         s.desktop_lyrics_font_weight =
             crate::desktop_lyrics::clamp_font_weight(s.desktop_lyrics_font_weight);
+        s.lyrics_font_style = s.lyrics_font_style.normalized();
         Ok(s)
     }
 }
@@ -1168,6 +1186,7 @@ impl Default for AppSettings {
             frosted_glass_border_light_in_dark: false,
             frosted_glass_border_light_in_light: false,
             liquid_glass_v2_migrated: true,
+            lyrics_quality_badge_default_off_migrated: true,
             liquid_glass_style: LiquidGlassStyle::Auto,
             liquid_glass_refraction: default_liquid_glass_refraction(),
             liquid_glass_dispersion: default_liquid_glass_dispersion(),
@@ -1197,8 +1216,10 @@ impl Default for AppSettings {
             lyrics_aurora_pipeline: LyricsAuroraPipeline::HighPrecision,
             visual_render_tier: d2d_renderer::VisualRenderTier::Eco,
             lyrics_immersive_mode: false,
+            lyrics_audio_quality_badge: d2d_renderer::AudioQualityBadgeConfig::default(),
             lyrics_auto_hide_trad_zh_translation: true,
             lyrics_show_translation: true,
+            lyrics_show_romaji: true,
             lyrics_font_style: d2d_renderer::LyricsFontStyle::default(),
             lyrics_view_engine: crate::plugins::lyrics_canvas::LyricsViewEngine::Builtin,
             language: AppLanguage::Auto,
@@ -1211,6 +1232,10 @@ impl Default for AppSettings {
             playback_volume: default_playback_volume(),
             hidden_sidebar_keys: Vec::new(),
             auto_check_updates: true,
+            playback_proxy_enabled: false,
+            playback_proxy_url: String::new(),
+            update_proxy_enabled: false,
+            update_proxy_url: String::new(),
             auto_download_silent_install: false,
             skipped_update_version: String::new(),
             last_seen_version: String::new(),
@@ -1570,6 +1595,10 @@ impl AppSettings {
             }
             s.liquid_glass_v2_migrated = true;
         }
+        if !s.lyrics_quality_badge_default_off_migrated {
+            s.lyrics_audio_quality_badge.enabled = false;
+            s.lyrics_quality_badge_default_off_migrated = true;
+        }
         Some(s)
     }
 
@@ -1626,6 +1655,11 @@ impl AppSettings {
             s.liquid_glass_v2_migrated = true;
             dirty = true;
         }
+        if !s.lyrics_quality_badge_default_off_migrated {
+            s.lyrics_audio_quality_badge.enabled = false;
+            s.lyrics_quality_badge_default_off_migrated = true;
+            dirty = true;
+        }
         am_agent::set_active_storefront(&s.storefront);
         i18n::set_active_language(s.language);
         Theme::set_light_mode(s.theme_mode.resolve_is_light());
@@ -1680,6 +1714,11 @@ impl AppSettings {
                 s.set_surface_style(UiSurfaceStyle::LiquidGlass);
             }
             s.liquid_glass_v2_migrated = true;
+            dirty = true;
+        }
+        if !s.lyrics_quality_badge_default_off_migrated {
+            s.lyrics_audio_quality_badge.enabled = false;
+            s.lyrics_quality_badge_default_off_migrated = true;
             dirty = true;
         }
 

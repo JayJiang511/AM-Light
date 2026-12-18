@@ -87,6 +87,7 @@ pub enum ContextMenuTarget {
         card: MediaCardItem,
     },
     NowPlaying,
+    LyricsTranslate,
     MinimalNowPlaying,
 }
 
@@ -95,9 +96,10 @@ pub struct ContextMenuState {
     pub anchor: RectF,
     pub target: ContextMenuTarget,
     pub show_playlist_submenu: bool,
+    pub show_display_submenu: bool,
     pub show_artist_submenu: bool,
     pub show_sort_submenu: bool,
-    /// `0` = none, `1` = sort, `2` = artist (tracks the last floating submenu for smooth close morphs).
+    /// `0` = none, `1` = sort, `2` = artist, `3` = display (tracks the last floating submenu for smooth close morphs).
     pub last_floating_submenu: u8,
     pub from_lyrics: bool,
     pub scroll_y: f32,
@@ -105,6 +107,7 @@ pub struct ContextMenuState {
     pub menu_rect: RectF,
     pub sort_row_rect: RectF,
     pub artist_row_rect: RectF,
+    pub display_row_rect: RectF,
     pub submenu_anchor_row: RectF,
     pub submenu_rect: RectF,
     pub submenu_scroll_y: f32,
@@ -117,6 +120,7 @@ impl ContextMenuState {
             anchor,
             target,
             show_playlist_submenu: false,
+            show_display_submenu: false,
             show_artist_submenu: false,
             show_sort_submenu: false,
             last_floating_submenu: 0,
@@ -126,6 +130,7 @@ impl ContextMenuState {
             menu_rect: RectF::default(),
             sort_row_rect: RectF::default(),
             artist_row_rect: RectF::default(),
+            display_row_rect: RectF::default(),
             submenu_anchor_row: RectF::default(),
             submenu_rect: RectF::default(),
             submenu_scroll_y: 0.0,
@@ -135,7 +140,7 @@ impl ContextMenuState {
 
     #[inline]
     pub fn has_floating_submenu(&self) -> bool {
-        self.show_sort_submenu || self.show_artist_submenu
+        self.show_sort_submenu || self.show_artist_submenu || self.show_display_submenu
     }
 }
 
@@ -864,6 +869,11 @@ pub enum AsyncMsg {
     LocalLyricsFilePicked(PathBuf),
     LocalLyricsFileParsed(Result<ParsedLyrics, String>),
     LyricsCustomFontImported(Result<(PathBuf, String), String>),
+    LyricsLatinCustomFontImported(Result<(PathBuf, String), String>),
+    LyricsLanguageCustomFontImported {
+        language_tag: String,
+        result: Result<(PathBuf, String), String>,
+    },
     CustomBgFilePicked(PathBuf),
     AmUploadAudioFilesPicked {
         target_playlist_id: Option<String>,
@@ -1667,6 +1677,16 @@ pub enum UiAction {
         auto_detected: bool,
         effect: u8,
     },
+    ToggleLyricsAudioQualityBadge,
+    /// Toggles an individual audio quality badge field (`0 = codec`, `1 = spec`, `2 = bitrate`).
+    ToggleLyricsQualityField(u8),
+    SetLyricsLosslessIconStyle(d2d_renderer::QualityIconStyle),
+    SetLyricsHiResIconStyle(d2d_renderer::QualityIconStyle),
+    ToggleLyricsHiResIconGold,
+    ToggleLyricsQualityShowIcon,
+    ToggleLyricsQualityShowBorder,
+    SetLyricsQualityFillOpacity(u8),
+    SetLyricsQualityFillColor(d2d_renderer::QualityBadgeFillColor),
     ToggleLyricsLatinLongWordFloat,
     SetLyricsLatinLetterSpacing(LyricsLatinLetterSpacing),
     SetLyricsLiftDistance(LyricsLiftDistance),
@@ -1705,6 +1725,8 @@ pub enum UiAction {
     ToggleLyricsAuroraPipeline,
     ToggleLyricsImmersiveMode,
     ToggleLyricsAutoHideTradZhTranslation,
+    ToggleLyricsShowTranslation,
+    ToggleLyricsShowRomaji,
     ToggleDesktopLyrics,
     ToggleDesktopLyricsLocked,
     SetDesktopLyricsLocked(bool),
@@ -1729,6 +1751,14 @@ pub enum UiAction {
     ToggleLyricsFontItalic,
     ImportLyricsCustomFont,
     ResetLyricsCustomFont,
+    ImportLyricsLatinCustomFont,
+    ResetLyricsLatinCustomFont,
+    ToggleLyricsLanguageFontPicker,
+    ToggleAllLyricsLanguages,
+    FocusLyricsLanguageSearch,
+    SelectLyricsFontLanguage(String),
+    ImportLyricsLanguageCustomFont(String),
+    ResetLyricsLanguageCustomFont(String),
     ToggleReduceMotion,
     ToggleReduceTransparency,
     CloseNarrowSidebarOverlay,
@@ -1752,6 +1782,7 @@ pub enum UiAction {
     CloseContextMenu,
     PlayNextTrack(AgentTrackInput),
     ToggleContextPlaylistSubmenu,
+    ToggleContextDisplaySubmenu,
     ToggleContextArtistSubmenu,
     ToggleContextSortSubmenu,
     ToggleMorePopoverArtistSubmenu,
@@ -1835,6 +1866,10 @@ pub enum UiAction {
     RematchCurrentLyrics,
     RematchLocalTrackLyrics(AgentTrackInput),
     CheckForUpdates,
+    TogglePlaybackProxy,
+    ToggleUpdateProxy,
+    FocusNetworkProxyUrl(NetworkProxyTarget),
+    SaveNetworkProxyUrl(NetworkProxyTarget),
     ToggleAutoCheckUpdates,
     ToggleAutoDownloadSilentInstall,
     OpenUpdateAvailableModal,
@@ -1854,6 +1889,12 @@ pub enum UiAction {
     ScrubBinauralWidth(RectF),
     ScrubBinauralRoom(RectF),
     DismissBanner,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NetworkProxyTarget {
+    Playback,
+    Updates,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -2426,6 +2467,155 @@ pub(crate) fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
     }
     let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
+}
+
+/// Animated frame pose ported from `LiquidGlassDeliverable/demos/rust/src/anim.rs`:
+/// glass frame scales about the `•••` anchor with a 1.030 open overshoot (`440ms` open / `220ms` close)
+/// while menu content scales and shifts upward independently and gets clipped by the rounded glass boundary.
+#[derive(Clone, Copy, Debug)]
+pub struct LiquidGlassMorePose {
+    pub rect: RectF,
+    pub radius: f32,
+    pub alpha: f32,
+    pub content_scale: f32,
+    pub content_ty: f32,
+    pub blur_boost: f32,
+    pub shadow_scale: f32,
+    pub is_settled: bool,
+}
+
+const LGD_OPEN_SCALE_TABLE: [(f32, f32); 22] = [
+    (0.000, 0.190),
+    (0.038, 0.328),
+    (0.077, 0.430),
+    (0.115, 0.585),
+    (0.154, 0.713),
+    (0.192, 0.785),
+    (0.269, 0.870),
+    (0.308, 0.915),
+    (0.346, 0.964),
+    (0.385, 0.998),
+    (0.423, 1.013),
+    (0.462, 1.026),
+    (0.500, 1.030),
+    (0.538, 1.030),
+    (0.577, 1.028),
+    (0.654, 1.023),
+    (0.692, 1.019),
+    (0.769, 1.011),
+    (0.846, 1.009),
+    (0.923, 1.005),
+    (0.962, 1.003),
+    (1.000, 1.000),
+];
+
+const LGD_CLOSE_SCALE_TABLE: [(f32, f32); 13] = [
+    (0.000, 1.000),
+    (0.076, 0.972),
+    (0.152, 0.900),
+    (0.227, 0.836),
+    (0.303, 0.731),
+    (0.379, 0.655),
+    (0.455, 0.582),
+    (0.530, 0.482),
+    (0.606, 0.420),
+    (0.682, 0.339),
+    (0.758, 0.294),
+    (0.909, 0.235),
+    (1.000, 0.190),
+];
+
+#[inline]
+fn lgd_table_lookup(tab: &[(f32, f32)], u: f32) -> f32 {
+    if u <= tab[0].0 {
+        return tab[0].1;
+    }
+    for i in 1..tab.len() {
+        if u <= tab[i].0 {
+            let (ua, sa) = tab[i - 1];
+            let (ub, sb) = tab[i];
+            return sa + (sb - sa) * (u - ua) / (ub - ua);
+        }
+    }
+    tab[tab.len() - 1].1
+}
+
+/// Evaluates the LiquidGlassDeliverable open/close popover pose for normalized progress `open_t`.
+pub fn compute_liquid_glass_more_pose(
+    target: RectF,
+    anchor_rect: RectF,
+    target_radius: f32,
+    open_t: f32,
+    is_closing: bool,
+) -> LiquidGlassMorePose {
+    let tc = open_t.clamp(0.0, 1.0);
+    if !is_closing && (open_t - 1.0).abs() < 0.004 && open_t >= 0.996 {
+        return LiquidGlassMorePose {
+            rect: target,
+            radius: target_radius.min(target.w * 0.5).min(target.h * 0.5),
+            alpha: 1.0,
+            content_scale: 1.0,
+            content_ty: 0.0,
+            blur_boost: 0.0,
+            shadow_scale: 1.0,
+            is_settled: true,
+        };
+    }
+
+    let (scale, alpha, content_scale, content_ty_ratio, radius_add) = if is_closing {
+        let v = (1.0 - tc).clamp(0.0, 1.0);
+        let c = 1.0 + 1.41 * v.powf(1.41);
+        (
+            lgd_table_lookup(&LGD_CLOSE_SCALE_TABLE, v),
+            (1.0 - v).clamp(0.0, 1.0),
+            c,
+            -0.274 * v.powf(0.75),
+            1.5 * v.powf(4.0),
+        )
+    } else {
+        let u = tc;
+        let c = 1.0 + 1.41 * (1.0 - u).powf(6.7);
+        (
+            lgd_table_lookup(&LGD_OPEN_SCALE_TABLE, u),
+            smoothstep(0.0, 0.06, u),
+            c,
+            -0.244 * (1.0 - u).powf(3.0),
+            1.5 * (1.0 - u).powf(4.0),
+        )
+    };
+
+    let has_anchor = anchor_rect.w > 4.0 && anchor_rect.h > 4.0;
+    let ax = if has_anchor {
+        anchor_rect.center_x()
+    } else {
+        target.right() - 24.0
+    };
+    let ay = if has_anchor {
+        anchor_rect.center_y()
+    } else {
+        target.bottom() + 14.0
+    };
+
+    let x = ax + scale * (target.x - ax);
+    let y = ay + scale * (target.y - ay);
+    let w = (target.w * scale).max(16.0);
+    let h = (target.h * scale).max(16.0);
+    let rect = RectF::new(x, y, w, h);
+    let radius = (target_radius * (1.0 + radius_add) * scale)
+        .min(w * 0.5)
+        .min(h * 0.5);
+    let blur_t = ((content_scale - 1.0) / 0.35).clamp(0.0, 1.0);
+
+    LiquidGlassMorePose {
+        rect,
+        radius,
+        alpha,
+        content_scale,
+        content_ty: content_ty_ratio * target.h,
+        blur_boost: blur_t * 1.45,
+        shadow_scale: (0.35 + 0.65 * tc) * alpha,
+        is_settled: false,
+    }
 }
 
 /// Computes the fluid iPadOS 26 trigger-origin droplet -> squircle morph geometry,

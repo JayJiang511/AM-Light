@@ -322,24 +322,51 @@ impl D2DRenderer {
                 DWRITE_FONT_STYLE_NORMAL
             };
 
-            let custom_try = if lyrics_cjk
-                && !self.lyrics_font_style.lyrics_custom_font_family.is_empty()
-                && (self.lyrics_custom_font_collection.is_some()
-                    || self.lyrics_gdi_private_font_path.is_some())
-            {
-                let custom_fam =
-                    HSTRING::from(self.lyrics_font_style.lyrics_custom_font_family.as_str());
-                self.dwrite
-                    .CreateTextFormat(
-                        &custom_fam,
-                        self.lyrics_custom_font_collection.as_ref(),
-                        DWRITE_FONT_WEIGHT(weight as i32),
-                        dwrite_style,
-                        DWRITE_FONT_STRETCH_NORMAL,
-                        size,
-                        &locale,
-                    )
-                    .ok()
+            let custom_try = if lyrics_cjk {
+                if !self.lyrics_font_style.lyrics_custom_font_family.is_empty()
+                    && (self.lyrics_custom_font_collection.is_some()
+                        || self.lyrics_gdi_private_font_path.is_some())
+                {
+                    let custom_fam = HSTRING::from(
+                        self.lyrics_font_style.lyrics_custom_font_family.as_str(),
+                    );
+                    self.dwrite
+                        .CreateTextFormat(
+                            &custom_fam,
+                            self.lyrics_custom_font_collection.as_ref(),
+                            DWRITE_FONT_WEIGHT(weight as i32),
+                            dwrite_style,
+                            DWRITE_FONT_STRETCH_NORMAL,
+                            size,
+                            &locale,
+                        )
+                        .ok()
+                } else if self.lyrics_custom_font_collection.is_none()
+                    && self.lyrics_latin_gdi_private_font_path.is_some()
+                    && !self
+                        .lyrics_font_style
+                        .lyrics_latin_custom_font_family
+                        .is_empty()
+                {
+                    let latin_fam = HSTRING::from(
+                        self.lyrics_font_style
+                            .lyrics_latin_custom_font_family
+                            .as_str(),
+                    );
+                    self.dwrite
+                        .CreateTextFormat(
+                            &latin_fam,
+                            None,
+                            DWRITE_FONT_WEIGHT(weight as i32),
+                            dwrite_style,
+                            DWRITE_FONT_STRETCH_NORMAL,
+                            size,
+                            &locale,
+                        )
+                        .ok()
+                } else {
+                    None
+                }
             } else {
                 None
             };
@@ -350,7 +377,10 @@ impl D2DRenderer {
                 cf
             } else {
                 let primary_family = HSTRING::from(self.bundled_inter_family.as_str());
-                let font_coll = self.custom_font_collection.as_ref();
+                let font_coll = self
+                    .lyrics_custom_font_collection
+                    .as_ref()
+                    .or(self.custom_font_collection.as_ref());
                 self.dwrite
                     .CreateTextFormat(
                         &primary_family,
@@ -1139,6 +1169,92 @@ impl D2DRenderer {
         is_scrolling
     }
 
+    fn apply_lyrics_range_overrides(
+        &self,
+        layout: &IDWriteTextLayout,
+        text: &str,
+        utf16_len: usize,
+        eff_cjk_weight: u16,
+        cjk_size: f32,
+        has_custom_cjk: bool,
+    ) {
+        unsafe {
+            let has_any_cjk = text.chars().any(crate::viz_support::is_cjk_char);
+            if has_any_cjk && !has_custom_cjk && utf16_len > 0 {
+                let has_latin_alnum = text
+                    .chars()
+                    .any(|c| c.is_alphanumeric() && !crate::viz_support::is_cjk_char(c));
+                if !has_latin_alnum {
+                    let full_range = DWRITE_TEXT_RANGE {
+                        startPosition: 0,
+                        length: utf16_len as u32,
+                    };
+                    let _ =
+                        layout.SetFontWeight(DWRITE_FONT_WEIGHT(eff_cjk_weight as i32), full_range);
+                    let _ = layout.SetFontSize(cjk_size, full_range);
+                } else {
+                    // Mixed CJK + Latin line: keep Latin in primary Inter/custom font
+                    // (`eff_latin_weight` / `eff_size`) while styling fallback CJK
+                    // ideographs/kana/hangul/CJK-punctuation at `eff_cjk_weight` and +14%
+                    // optical scale.
+                    let mut u16_pos = 0u32;
+                    let mut run_start: Option<u32> = None;
+                    let mut run_len = 0u32;
+                    for ch in text.chars() {
+                        let ch_u16 = ch.len_utf16() as u32;
+                        if is_cjk_lyrics_glyph(ch) {
+                            if run_start.is_none() {
+                                run_start = Some(u16_pos);
+                                run_len = ch_u16;
+                            } else {
+                                run_len += ch_u16;
+                            }
+                        } else if let Some(rs) = run_start.take() {
+                            let rng = DWRITE_TEXT_RANGE {
+                                startPosition: rs,
+                                length: run_len,
+                            };
+                            let _ = layout
+                                .SetFontWeight(DWRITE_FONT_WEIGHT(eff_cjk_weight as i32), rng);
+                            let _ = layout.SetFontSize(cjk_size, rng);
+                            run_len = 0;
+                        }
+                        u16_pos += ch_u16;
+                    }
+                    if let Some(rs) = run_start {
+                        let rng = DWRITE_TEXT_RANGE {
+                            startPosition: rs,
+                            length: run_len,
+                        };
+                        let _ =
+                            layout.SetFontWeight(DWRITE_FONT_WEIGHT(eff_cjk_weight as i32), rng);
+                        let _ = layout.SetFontSize(cjk_size, rng);
+                    }
+                }
+            }
+            let has_custom_latin = !self
+                .lyrics_font_style
+                .lyrics_latin_custom_font_family
+                .is_empty()
+                && (self.lyrics_custom_font_collection.is_some()
+                    || self.lyrics_latin_gdi_private_font_path.is_some());
+            if has_custom_latin {
+                let latin_family = HSTRING::from(
+                    self.lyrics_font_style
+                        .lyrics_latin_custom_font_family
+                        .as_str(),
+                );
+                for (start, len) in compute_latin_font_runs(text) {
+                    let rng = DWRITE_TEXT_RANGE {
+                        startPosition: start,
+                        length: len,
+                    };
+                    let _ = layout.SetFontFamilyName(&latin_family, rng);
+                }
+            }
+        }
+    }
+
     /// Draws text using the active Lyrics typography configuration (`lyrics_font_scale`,
     /// `lyrics_font_weight`, `lyrics_font_italic`, and imported custom font with full
     /// CJK + Latin + Emoji fallback). Does NOT alter or translate non-lyrics UI `draw_text`.
@@ -1227,60 +1343,20 @@ impl D2DRenderer {
         if utf16.is_empty() {
             return;
         }
-        let has_any_cjk = text.chars().any(crate::viz_support::is_cjk_char);
         let cjk_size = (eff_size * LYRICS_CJK_SIZE_SCALE).clamp(eff_size, 128.0);
         unsafe {
             let Ok(layout) = self.dwrite.CreateTextLayout(&utf16, &fmt, rect.w, rect.h) else {
                 return;
             };
-            if has_any_cjk && !has_custom_cjk {
-                let has_latin_alnum = text
-                    .chars()
-                    .any(|c| c.is_alphanumeric() && !crate::viz_support::is_cjk_char(c));
-                if !has_latin_alnum {
-                    let full_range = DWRITE_TEXT_RANGE {
-                        startPosition: 0,
-                        length: utf16.len() as u32,
-                    };
-                    let _ =
-                        layout.SetFontWeight(DWRITE_FONT_WEIGHT(eff_cjk_weight as i32), full_range);
-                    let _ = layout.SetFontSize(cjk_size, full_range);
-                } else {
-                    let mut u16_pos = 0u32;
-                    let mut run_start: Option<u32> = None;
-                    let mut run_len = 0u32;
-                    for ch in text.chars() {
-                        let ch_u16 = ch.len_utf16() as u32;
-                        if is_cjk_lyrics_glyph(ch) {
-                            if run_start.is_none() {
-                                run_start = Some(u16_pos);
-                                run_len = ch_u16;
-                            } else {
-                                run_len += ch_u16;
-                            }
-                        } else if let Some(rs) = run_start.take() {
-                            let rng = DWRITE_TEXT_RANGE {
-                                startPosition: rs,
-                                length: run_len,
-                            };
-                            let _ =
-                                layout.SetFontWeight(DWRITE_FONT_WEIGHT(eff_cjk_weight as i32), rng);
-                            let _ = layout.SetFontSize(cjk_size, rng);
-                            run_len = 0;
-                        }
-                        u16_pos += ch_u16;
-                    }
-                    if let Some(rs) = run_start {
-                        let rng = DWRITE_TEXT_RANGE {
-                            startPosition: rs,
-                            length: run_len,
-                        };
-                        let _ =
-                            layout.SetFontWeight(DWRITE_FONT_WEIGHT(eff_cjk_weight as i32), rng);
-                        let _ = layout.SetFontSize(cjk_size, rng);
-                    }
-                }
-            }
+            self.apply_lyrics_range_overrides(
+                &layout,
+                text,
+                utf16.len(),
+                eff_cjk_weight,
+                cjk_size,
+                has_custom_cjk,
+            );
+            self.language_fonts.apply(&layout, text, None, &[]);
             let brush = self.brush(color);
             self.dc.DrawTextLayout(pt2(rect.x, rect.y), &layout, brush, opts);
             let max_layouts = if self.aggressive_memory_release { 160 } else { 512 };
@@ -1310,6 +1386,22 @@ impl D2DRenderer {
         max_width: f32,
         align: TextAlign,
         latin_spacing: LyricsLatinLetterSpacing,
+    ) -> Option<(IDWriteTextLayout, f32)> {
+        self.create_lyrics_text_layout_localized(
+            text, font_size, weight, max_width, align, latin_spacing, None, &[],
+        )
+    }
+
+    pub fn create_lyrics_text_layout_localized(
+        &mut self,
+        text: &str,
+        font_size: f32,
+        weight: u16,
+        max_width: f32,
+        align: TextAlign,
+        latin_spacing: LyricsLatinLetterSpacing,
+        language: Option<&str>,
+        spans: &[(u32, u32, String)],
     ) -> Option<(IDWriteTextLayout, f32)> {
         let eff_size = (font_size * self.lyrics_font_style.lyrics_font_scale).clamp(10.0, 120.0);
         let preset = self.lyrics_font_style.weight_preset();
@@ -1348,56 +1440,15 @@ impl D2DRenderer {
                 .dwrite
                 .CreateTextLayout(&utf16, &fmt, max_width.max(40.0), 2400.0)
                 .ok()?;
-            if has_any_cjk && !utf16.is_empty() && !has_custom_cjk {
-                let has_latin_alnum = text
-                    .chars()
-                    .any(|c| c.is_alphanumeric() && !crate::viz_support::is_cjk_char(c));
-                if !has_latin_alnum {
-                    let full_range = DWRITE_TEXT_RANGE {
-                        startPosition: 0,
-                        length: utf16.len() as u32,
-                    };
-                    let _ =
-                        layout.SetFontWeight(DWRITE_FONT_WEIGHT(eff_cjk_weight as i32), full_range);
-                    let _ = layout.SetFontSize(cjk_size, full_range);
-                } else {
-                    // Mixed CJK + Latin line: keep Latin in primary Inter/custom font (`eff_latin_weight` / `eff_size`)
-                    // while styling fallback CJK ideographs/kana/hangul/CJK-punctuation at `eff_cjk_weight` and +14% optical scale!
-                    let mut u16_pos = 0u32;
-                    let mut run_start: Option<u32> = None;
-                    let mut run_len = 0u32;
-                    for ch in text.chars() {
-                        let ch_u16 = ch.len_utf16() as u32;
-                        if is_cjk_lyrics_glyph(ch) {
-                            if run_start.is_none() {
-                                run_start = Some(u16_pos);
-                                run_len = ch_u16;
-                            } else {
-                                run_len += ch_u16;
-                            }
-                        } else if let Some(rs) = run_start.take() {
-                            let rng = DWRITE_TEXT_RANGE {
-                                startPosition: rs,
-                                length: run_len,
-                            };
-                            let _ =
-                                layout.SetFontWeight(DWRITE_FONT_WEIGHT(eff_cjk_weight as i32), rng);
-                            let _ = layout.SetFontSize(cjk_size, rng);
-                            run_len = 0;
-                        }
-                        u16_pos += ch_u16;
-                    }
-                    if let Some(rs) = run_start {
-                        let rng = DWRITE_TEXT_RANGE {
-                            startPosition: rs,
-                            length: run_len,
-                        };
-                        let _ =
-                            layout.SetFontWeight(DWRITE_FONT_WEIGHT(eff_cjk_weight as i32), rng);
-                        let _ = layout.SetFontSize(cjk_size, rng);
-                    }
-                }
-            }
+            self.apply_lyrics_range_overrides(
+                &layout,
+                text,
+                utf16.len(),
+                eff_cjk_weight,
+                cjk_size,
+                has_custom_cjk,
+            );
+            self.language_fonts.apply(&layout, text, language, spans);
             // Apply 3-tier optical English letter spacing strictly to non-CJK Latin UTF-16 runs
             // BEFORE measuring metrics / HitTestTextRange so sweep & per-char float align 1:1!
             if !spacing_runs.is_empty() {

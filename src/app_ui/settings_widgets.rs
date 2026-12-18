@@ -16,8 +16,10 @@ pub(in crate::app_ui) enum SettingsToggleId {
 
     AppearanceReduceMotion = 203,
     AppearanceCustomBgGradient = 204,
+    PlaybackProxy = 205,
 
     PerfPageCache = 301,
+    UpdateProxy = 703,
     PerfAggressiveMemTrim = 302,
     PerfDropGuard = 320,
     PerfDegradeGlass = 321,
@@ -48,6 +50,10 @@ pub(in crate::app_ui) enum SettingsToggleId {
     LyricsDesktopMultiVocal = 418,
     LyricsDesktopTranslation = 419,
     LyricsDesktopOutline = 420,
+    LyricsAudioQualityBadge = 421,
+    LyricsHiResIconGold = 422,
+    LyricsQualityShowIcon = 423,
+    LyricsQualityShowBorder = 424,
 
     VisualLiveEqIcon = 501,
     VisualMotionArtwork = 502,
@@ -240,7 +246,15 @@ impl AppUi {
                 if hov_t > 0.5 { 600 } else { 500 },
             )
         };
-        r.fill_rounded_rect(rect, 8.5, bg);
+        if self.settings_window_view && !self.glass_off() && !destructive {
+            r.draw_liquid_glass_button(
+                rect, rect.h.min(24.0) * 0.5,
+                accent_opt.map(GlassBtnVariant::Tinted).unwrap_or(GlassBtnVariant::Regular),
+                hov, pressed, self.mouse_pos, false,
+            );
+        } else {
+            r.fill_rounded_rect(rect, 8.5, bg);
+        }
         r.draw_text(
             label,
             rect.inset(4.0, 0.0),
@@ -900,7 +914,11 @@ impl AppUi {
         };
         let on_col = Color::rgb(52, 199, 89);
         let track_col = off_col.lerp(on_col, pos);
-        r.fill_rounded_rect(sw, 14.0, track_col);
+        if self.settings_window_view && !self.glass_off() && hov {
+            r.draw_liquid_glass_button(sw, 14.0, GlassBtnVariant::Tinted(track_col), hov, self.mouse_down, self.mouse_pos, false);
+        } else {
+            r.fill_rounded_rect(sw, 14.0, track_col);
+        }
 
         let knob_x = sw.x + 14.0 + pos * (sw.w - 28.0);
         let knob_y = sw.center_y();

@@ -836,6 +836,12 @@ pub struct MainLyricsPresetSpec {
     pub custom_font_file: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_font_family: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latin_custom_font_file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latin_custom_font_family: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub language_fonts: Vec<LanguageLyricsPresetFont>,
     pub immersive: bool,
     #[serde(default = "default_true")]
     pub left_enlarged: bool,
@@ -867,6 +873,14 @@ pub struct MainLyricsPresetSpec {
     pub hide_trad_trans: bool,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LanguageLyricsPresetFont {
+    pub language_tag: String,
+    pub font_file: Option<String>,
+    pub font_family: Option<String>,
+}
+
 impl Default for MainLyricsPresetSpec {
     fn default() -> Self {
         Self {
@@ -875,6 +889,9 @@ impl Default for MainLyricsPresetSpec {
             italic: false,
             custom_font_file: None,
             custom_font_family: None,
+            latin_custom_font_file: None,
+            latin_custom_font_family: None,
+            language_fonts: Vec::new(),
             immersive: false,
             left_enlarged: true,
             center_axis: false,
@@ -1072,6 +1089,8 @@ pub enum FontResolution {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LyricsPresetApplyOutcome {
     pub main_font: FontResolution,
+    pub latin_font: FontResolution,
+    pub language_fonts: Vec<(String, FontResolution)>,
     pub desktop_font: FontResolution,
 }
 
@@ -1108,6 +1127,16 @@ pub fn resolve_preset_font(preset_dir: Option<&Path>, font_ref: Option<&str>) ->
         };
     }
 
+    let managed_dir = crate::paths::custom_fonts_dir();
+    let (preset_dir, raw) = if let Some(name) = raw.strip_prefix("managed:") {
+        let mut parts = Path::new(name).components();
+        if !matches!(parts.next(), Some(Component::Normal(_))) || parts.next().is_some() {
+            return FontResolution::Fallback { reason: "无效的本地字体引用".to_string() };
+        }
+        (Some(managed_dir.as_path()), name)
+    } else {
+        (preset_dir, raw)
+    };
     let ref_path = Path::new(raw);
     let candidate = if ref_path.is_absolute() {
         let Ok(canon_cand) = std::fs::canonicalize(ref_path) else {
@@ -1591,6 +1620,20 @@ mod app_settings_bridge {
         Ok(hints)
     }
 
+    /// Preserve a local selection when the preset is saved outside the managed font folder.
+    fn export_font_ref(path: String) -> Option<String> {
+        if path.is_empty() {
+            return None;
+        }
+        let file = Path::new(&path);
+        if file.parent() == Some(crate::paths::custom_fonts_dir().as_path()) {
+            if let Some(name) = file.file_name().and_then(|name| name.to_str()) {
+                return Some(format!("managed:{name}"));
+            }
+        }
+        Some(path)
+    }
+
     /// Exports current main & desktop lyrics settings into an `.amlyrics.json` preset.
     pub fn export_lyrics_preset(settings: &AppSettings, meta: LyricsPresetMeta) -> AmLyricsPreset {
         let font = settings.lyrics_font_style.normalized();
@@ -1612,10 +1655,23 @@ mod app_settings_bridge {
                 font_scale: font.lyrics_font_scale,
                 font_weight: font.lyrics_font_weight,
                 italic: font.lyrics_font_italic,
-                custom_font_file: (!font.lyrics_custom_font_path.is_empty())
-                    .then_some(font.lyrics_custom_font_path),
+                custom_font_file: export_font_ref(font.lyrics_custom_font_path),
                 custom_font_family: (!font.lyrics_custom_font_family.is_empty())
                     .then_some(font.lyrics_custom_font_family),
+                latin_custom_font_file: export_font_ref(font.lyrics_latin_custom_font_path),
+                latin_custom_font_family: (!font
+                    .lyrics_latin_custom_font_family
+                    .is_empty())
+                .then_some(font.lyrics_latin_custom_font_family),
+                language_fonts: font
+                    .language_fonts
+                    .into_iter()
+                    .map(|font| LanguageLyricsPresetFont {
+                        language_tag: font.language_tag,
+                        font_file: export_font_ref(font.font_path),
+                        font_family: Some(font.font_family),
+                    })
+                    .collect(),
                 immersive: settings.lyrics_immersive_mode,
                 left_enlarged: settings.lyrics_left_enlarged,
                 center_axis: settings.lyrics_center_axis,
@@ -1667,6 +1723,19 @@ mod app_settings_bridge {
         preset.validate()?;
 
         let main_font = resolve_preset_font(preset_dir, preset.main.custom_font_file.as_deref());
+        let latin_font = resolve_preset_font(
+            preset_dir,
+            preset.main.latin_custom_font_file.as_deref(),
+        );
+        let language_font_results: Vec<(String, FontResolution)> = preset
+            .main
+            .language_fonts
+            .iter()
+            .map(|profile| (
+                profile.language_tag.clone(),
+                resolve_preset_font(preset_dir, profile.font_file.as_deref()),
+            ))
+            .collect();
         let desktop_font =
             resolve_preset_font(preset_dir, preset.desktop.custom_font_path.as_deref());
 
@@ -1678,13 +1747,34 @@ mod app_settings_bridge {
                 (String::new(), String::new())
             }
         };
+        let (latin_font_path, latin_font_family) = match &latin_font {
+            FontResolution::Resolved { path, family } => {
+                (path.to_string_lossy().into_owned(), family.clone())
+            }
+            FontResolution::Default | FontResolution::Fallback { .. } => {
+                (String::new(), String::new())
+            }
+        };
 
+        let language_fonts = language_font_results.iter()
+            .filter_map(|(tag, result)| match result {
+                FontResolution::Resolved { path, family } => Some(crate::d2d_renderer::LanguageLyricsFont {
+                    language_tag: tag.clone(),
+                    font_path: path.to_string_lossy().into_owned(),
+                    font_family: family.clone(),
+                }),
+                FontResolution::Default | FontResolution::Fallback { .. } => None,
+            })
+            .collect();
         settings.lyrics_font_style = LyricsFontStyle {
             lyrics_font_scale: preset.main.font_scale,
             lyrics_font_weight: preset.main.font_weight,
             lyrics_font_italic: preset.main.italic,
             lyrics_custom_font_path: font_path,
             lyrics_custom_font_family: font_family,
+            lyrics_latin_custom_font_path: latin_font_path,
+            lyrics_latin_custom_font_family: latin_font_family,
+            language_fonts,
         }
         .normalized();
 
@@ -1742,6 +1832,8 @@ mod app_settings_bridge {
 
         Ok(LyricsPresetApplyOutcome {
             main_font,
+            latin_font,
+            language_fonts: language_font_results,
             desktop_font,
         })
     }
@@ -2259,6 +2351,14 @@ mod tests {
         src.desktop_lyrics_unsung_color = Some([220, 232, 248]);
         src.desktop_lyrics_align = crate::desktop_lyrics::DesktopLyricsAlign::Left;
 
+        if segoe.is_file() {
+            let (managed, family) = crate::d2d_renderer::import_custom_font_file(segoe).unwrap();
+            src.lyrics_font_style.language_fonts.push(crate::d2d_renderer::LanguageLyricsFont {
+                language_tag: "el".into(),
+                font_path: managed.to_string_lossy().into_owned(),
+                font_family: family,
+            });
+        }
         let exported = src.export_lyrics_preset(LyricsPresetMeta {
             id: "com.example.cinema".to_string(),
             name: "Cinema Lyrics".to_string(),
@@ -2274,6 +2374,7 @@ mod tests {
         let outcome = dst
             .apply_lyrics_preset(&parsed, Some(&preset_dir))
             .expect("apply preset");
+        assert_eq!(dst.lyrics_font_style.language_fonts, src.lyrics_font_style.language_fonts);
         assert_eq!(outcome.main_font, FontResolution::Default);
         assert!((dst.lyrics_font_style.lyrics_font_scale - 1.25).abs() < 1e-4);
         assert_eq!(dst.lyrics_font_style.lyrics_font_weight, 600);
@@ -2313,6 +2414,10 @@ mod tests {
             crate::desktop_lyrics::DesktopLyricsAlign::Left
         );
 
+        assert!(matches!(
+            resolve_preset_font(Some(&preset_dir), Some("managed:../outside/evil.ttf")),
+            FontResolution::Fallback { .. }
+        ));
         // Corrupt font in preset never gets written to AppSettings.
         let mut bad_font = parsed;
         bad_font.main.custom_font_file = Some("../outside/evil.ttf".to_string());

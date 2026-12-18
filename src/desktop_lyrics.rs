@@ -11,10 +11,16 @@
 //! Overlay → main communication is `PostMessageW(main_hwnd, WM_APP_DESKTOP_LYRICS_CMD, cmd, pos)`.
 
 use std::cell::RefCell;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use crate::d2d_renderer::{
+    build_merged_custom_font_collection, compute_latin_font_runs, probe_custom_font_file,
+    LanguageFontSet, LanguageLyricsFont,
+    register_gdi_private_font,
+};
 use crate::d2d_renderer::lyrics_glyphs::{
     draw_color_glyph_cluster, draw_color_glyph_cluster_monochrome, draw_glyph_span,
     shape_text_layout, ShapedLyricLine,
@@ -42,9 +48,10 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
 };
 use windows::Win32::Graphics::DirectWrite::{
-    DWriteCreateFactory, IDWriteFactory, IDWriteFactory2, IDWriteRenderingParams,
-    IDWriteTextFormat, IDWriteTextLayout, DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL,
-    DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT, DWRITE_GRID_FIT_MODE_DISABLED,
+    DWriteCreateFactory, IDWriteFactory, IDWriteFactory2, IDWriteFontCollection,
+    IDWriteRenderingParams, IDWriteTextFormat, IDWriteTextFormat1, IDWriteTextLayout,
+    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+    DWRITE_FONT_WEIGHT, DWRITE_GRID_FIT_MODE_DISABLED,
     DWRITE_HIT_TEST_METRICS, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PIXEL_GEOMETRY_FLAT,
     DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC, DWRITE_TEXT_ALIGNMENT, DWRITE_TEXT_ALIGNMENT_CENTER,
     DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_METRICS,
@@ -54,10 +61,10 @@ use windows::Win32::Graphics::DirectWrite::{
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, GetDeviceCaps,
-    GetMonitorInfoW, MonitorFromPoint, MonitorFromRect, ReleaseDC, SelectObject, AC_SRC_ALPHA,
-    AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, HBITMAP,
-    HDC, HGDIOBJ, LOGPIXELSX, MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL,
-    MONITOR_DEFAULTTOPRIMARY,
+    GetMonitorInfoW, MonitorFromPoint, MonitorFromRect, ReleaseDC, RemoveFontResourceExW,
+    SelectObject, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION,
+    DIB_RGB_COLORS, FR_PRIVATE, HBITMAP, HDC, HGDIOBJ, LOGPIXELSX, MONITORINFO,
+    MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MONITOR_DEFAULTTOPRIMARY,
 };
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICBitmap, IWICImagingFactory,
@@ -273,6 +280,9 @@ pub struct DesktopLyricLine {
     pub start_sec: f64,
     pub end_sec: f64,
     pub text: String,
+    pub language: Option<String>,
+    pub language_spans: Vec<(u32, u32, String)>,
+    pub translation_language: Option<String>,
     pub translation: Option<String>,
     pub romaji: Option<String>,
     /// Empty for line-synced lyrics (whole line highlights at once).
@@ -397,6 +407,9 @@ impl DesktopLyricsTrack {
                     start_sec: l.start_sec,
                     end_sec,
                     text: l.text.clone(),
+                    language: l.language.clone().or_else(|| parsed.source_lang.clone()),
+                    language_spans: l.language_spans.clone(),
+                    translation_language: l.translation_language.clone(),
                     translation: l
                         .translation
                         .as_ref()
@@ -864,6 +877,15 @@ impl Default for DesktopLyricsStyle {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DesktopLyricsFonts {
+    pub base_path: String,
+    pub base_family: String,
+    pub latin_path: String,
+    pub latin_family: String,
+    pub language_fonts: Vec<LanguageLyricsFont>,
+}
+
 #[derive(Clone, Debug)]
 pub struct DesktopLyricsSnapshot {
     pub track: Option<Arc<DesktopLyricsTrack>>,
@@ -872,6 +894,7 @@ pub struct DesktopLyricsSnapshot {
     pub anchor_sec: f64,
     pub anchor_at: Instant,
     pub style: DesktopLyricsStyle,
+    pub fonts: DesktopLyricsFonts,
     /// Persisted top-left screen position (`None` = default placement).
     pub pos: Option<[i32; 2]>,
     /// Bumped by the main thread when `pos` must be re-applied (reset). Overlay-originated moves
@@ -904,6 +927,7 @@ pub fn snapshot_needs_push(prev: Option<&DesktopLyricsSnapshot>, next: &DesktopL
         || p.title_artist != next.title_artist
         || p.playing != next.playing
         || p.style != next.style
+        || p.fonts != next.fonts
         || p.pos != next.pos
         || p.pos_epoch != next.pos_epoch
     {
@@ -927,6 +951,7 @@ pub struct DesktopLyricsInputs<'a> {
     pub anchor_sec: f64,
     pub anchor_at: Instant,
     pub style: DesktopLyricsStyle,
+    pub fonts: DesktopLyricsFonts,
     pub pos: Option<[i32; 2]>,
 }
 
@@ -980,6 +1005,7 @@ impl DesktopLyricsBridge {
                 glow_intensity: clamp_glow_intensity(inp.style.glow_intensity),
                 ..inp.style
             },
+            fonts: inp.fonts.clone(),
             pos: inp.pos,
             pos_epoch: self.pos_epoch,
         };
@@ -1264,6 +1290,7 @@ pub struct OverlayRenderInput<'a> {
     pub height_px: u32,
     pub scale: f32,
     pub style: DesktopLyricsStyle,
+    pub fonts: &'a DesktopLyricsFonts,
     pub frame: DisplayFrame<'a>,
     pub track: Option<&'a DesktopLyricsTrack>,
     /// 0..1 hover reveal (backing pill + mini controls).
@@ -1284,6 +1311,8 @@ struct RenderSurface {
 
 struct CachedLayout {
     text: String,
+    language: Option<String>,
+    language_spans: Vec<(u32, u32, String)>,
     font_size: f32,
     font_weight: u16,
     max_w: f32,
@@ -1304,6 +1333,125 @@ struct CachedFormats {
     control: IDWriteTextFormat,
 }
 
+struct LoadedOverlayFonts {
+    key: DesktopLyricsFonts,
+    languages: LanguageFontSet,
+    collection: Option<IDWriteFontCollection>,
+    base_family: String,
+    latin_family: String,
+    gdi_paths: Vec<HSTRING>,
+}
+
+impl Drop for LoadedOverlayFonts {
+    fn drop(&mut self) {
+        for path in self.gdi_paths.drain(..) {
+            unsafe {
+                let _ = RemoveFontResourceExW(&path, FR_PRIVATE.0, None);
+            }
+        }
+    }
+}
+
+fn font_collection_contains(col: &IDWriteFontCollection, family: &str) -> bool {
+    let fam_h = HSTRING::from(family);
+    let mut idx = 0u32;
+    let mut exists = windows::core::BOOL(0);
+    unsafe {
+        col.FindFamilyName(&fam_h, &mut idx, &mut exists)
+            .is_ok()
+            && exists.as_bool()
+    }
+}
+
+fn load_overlay_fonts(dwrite: &IDWriteFactory, key: &DesktopLyricsFonts) -> LoadedOverlayFonts {
+    let base_path = key.base_path.trim();
+    let latin_path = key.latin_path.trim();
+    let mut loaded = LoadedOverlayFonts {
+        key: key.clone(),
+        languages: LanguageFontSet::load(dwrite, &key.language_fonts).0,
+        collection: None,
+        base_family: String::new(),
+        latin_family: String::new(),
+        gdi_paths: Vec::new(),
+    };
+    if base_path.is_empty() && latin_path.is_empty() {
+        return loaded;
+    }
+
+    let mut base_probe: Option<(PathBuf, String)> = None;
+    let mut latin_probe: Option<(PathBuf, String)> = None;
+    if !base_path.is_empty() {
+        let p = PathBuf::from(base_path);
+        if let Ok(probe) = probe_custom_font_file(dwrite, &p) {
+            base_probe = Some((p, probe.family));
+        }
+    }
+    if !latin_path.is_empty() {
+        let p = PathBuf::from(latin_path);
+        if let Ok(probe) = probe_custom_font_file(dwrite, &p) {
+            latin_probe = Some((p, probe.family));
+        }
+    }
+
+    let mut paths: Vec<&Path> = Vec::new();
+    if let Some((p, _)) = &base_probe {
+        paths.push(p.as_path());
+    }
+    if let Some((p, _)) = &latin_probe {
+        if base_probe.as_ref().map(|(bp, _)| bp.as_path()) != Some(p.as_path()) {
+            paths.push(p.as_path());
+        }
+    }
+    let build_res = if paths.is_empty() {
+        Ok(None)
+    } else {
+        build_merged_custom_font_collection(dwrite, &paths, None)
+    };
+    drop(paths);
+
+    match build_res {
+        Ok(Some(col)) => {
+            let base_exists = base_probe
+                .as_ref()
+                .is_none_or(|(_, fam)| font_collection_contains(&col, fam));
+            if !base_exists {
+                base_probe = None;
+            }
+            let latin_exists = latin_probe
+                .as_ref()
+                .is_none_or(|(_, fam)| font_collection_contains(&col, fam));
+            if !latin_exists {
+                latin_probe = None;
+            }
+            if base_probe.is_some() || latin_probe.is_some() {
+                loaded.collection = Some(col);
+            }
+        }
+        Ok(None) | Err(_) => {
+            if let Some((p, fam)) = base_probe.take() {
+                if let Ok(path_h) = register_gdi_private_font(&p) {
+                    loaded.gdi_paths.push(path_h);
+                    base_probe = Some((p, fam));
+                }
+            }
+            if let Some((p, fam)) = latin_probe.take() {
+                if let Ok(path_h) = register_gdi_private_font(&p) {
+                    loaded.gdi_paths.push(path_h);
+                    latin_probe = Some((p, fam));
+                }
+            }
+        }
+    }
+
+    if let Some((_, fam)) = base_probe {
+        loaded.base_family = fam;
+    }
+    if let Some((_, fam)) = latin_probe {
+        loaded.latin_family = fam;
+    }
+    loaded
+}
+
 pub struct OverlayRenderer {
     d2d: ID2D1Factory,
     dwrite: IDWriteFactory,
@@ -1314,6 +1462,7 @@ pub struct OverlayRenderer {
     primary_layout: Option<CachedLayout>,
     secondary_layout: Option<CachedLayout>,
     romaji_layout: Option<CachedLayout>,
+    loaded_fonts: Option<LoadedOverlayFonts>,
     end_draw_errors: u64,
 }
 
@@ -1594,6 +1743,7 @@ impl OverlayRenderer {
                 wic,
                 surface: None,
                 formats: None,
+                loaded_fonts: None,
                 primary_layout: None,
                 secondary_layout: None,
                 romaji_layout: None,
@@ -1654,11 +1804,44 @@ impl OverlayRenderer {
         Ok(())
     }
 
-    fn make_format(&self, size: f32, weight: i32) -> Result<IDWriteTextFormat, String> {
+    fn make_format(
+        &self,
+        size: f32,
+        weight: i32,
+        loaded: &LoadedOverlayFonts,
+    ) -> Result<IDWriteTextFormat, String> {
         let locale = HSTRING::from("zh-CN");
         let mut last_err = String::new();
-        for family in ["Microsoft YaHei UI", "Segoe UI"] {
+        let candidates: Vec<&str> = if loaded.base_family.is_empty() {
+            vec!["Microsoft YaHei UI", "Segoe UI"]
+        } else {
+            vec![
+                loaded.base_family.as_str(),
+                "Microsoft YaHei UI",
+                "Segoe UI",
+            ]
+        };
+        for family in candidates {
             let fam = HSTRING::from(family);
+            if let Some(col) = loaded.collection.as_ref() {
+                match unsafe {
+                    self.dwrite.CreateTextFormat(
+                        &fam,
+                        Some(col),
+                        DWRITE_FONT_WEIGHT(weight),
+                        DWRITE_FONT_STYLE_NORMAL,
+                        DWRITE_FONT_STRETCH_NORMAL,
+                        size,
+                        &locale,
+                    )
+                } {
+                    Ok(f) => {
+                        self.set_system_fallback(&f);
+                        return Ok(f);
+                    }
+                    Err(_) => {}
+                }
+            }
             match unsafe {
                 self.dwrite.CreateTextFormat(
                     &fam,
@@ -1670,29 +1853,62 @@ impl OverlayRenderer {
                     &locale,
                 )
             } {
-                Ok(f) => return Ok(f),
+                Ok(f) => {
+                    self.set_system_fallback(&f);
+                    return Ok(f);
+                }
                 Err(e) => last_err = format!("CreateTextFormat({family}): {e}"),
             }
         }
         Err(last_err)
     }
 
-    fn ensure_formats(&mut self, font_size: f32, font_weight: u16) -> Result<(), String> {
+    fn set_system_fallback(&self, format: &IDWriteTextFormat) {
+        unsafe {
+            if let Ok(fmt1) = format.cast::<IDWriteTextFormat1>() {
+                if let Ok(factory2) = self.dwrite.cast::<IDWriteFactory2>() {
+                    if let Ok(fb) = factory2.GetSystemFontFallback() {
+                        let _ = fmt1.SetFontFallback(&fb);
+                    }
+                }
+            }
+        }
+    }
+
+    fn ensure_formats(
+        &mut self,
+        font_size: f32,
+        font_weight: u16,
+        fonts: &DesktopLyricsFonts,
+    ) -> Result<(), String> {
         let weight = clamp_font_weight(font_weight);
-        if self
+        let fonts_changed = self
+            .loaded_fonts
+            .as_ref()
+            .is_none_or(|f| f.key != *fonts);
+        let formats_match = self
             .formats
             .as_ref()
-            .is_some_and(|f| f.font_size == font_size && f.font_weight == weight)
-        {
+            .is_some_and(|f| f.font_size == font_size && f.font_weight == weight);
+        if !fonts_changed && formats_match {
             return Ok(());
         }
+        if fonts_changed {
+            // Release formats/layouts that reference the old collection before dropping it.
+            self.formats = None;
+            self.primary_layout = None;
+            self.secondary_layout = None;
+            self.romaji_layout = None;
+            self.loaded_fonts = Some(load_overlay_fonts(&self.dwrite, fonts));
+        }
+        let loaded = self.loaded_fonts.as_ref().ok_or("fonts missing")?;
         let sec_weight = weight.saturating_sub(150).max(FONT_WEIGHT_REGULAR) as i32;
         let duet_sec_size = (font_size * 0.78).max(secondary_font_size(font_size));
-        let primary = self.make_format(font_size, weight as i32)?;
-        let secondary = self.make_format(secondary_font_size(font_size), sec_weight)?;
-        let romaji = self.make_format(romaji_font_size(font_size), sec_weight)?;
-        let duet_secondary = self.make_format(duet_sec_size, weight as i32)?;
-        let control = self.make_format(13.0, 700)?;
+        let primary = self.make_format(font_size, weight as i32, loaded)?;
+        let secondary = self.make_format(secondary_font_size(font_size), sec_weight, loaded)?;
+        let romaji = self.make_format(romaji_font_size(font_size), sec_weight, loaded)?;
+        let duet_secondary = self.make_format(duet_sec_size, weight as i32, loaded)?;
+        let control = self.make_format(13.0, 700, loaded)?;
         self.formats = Some(CachedFormats {
             font_size,
             font_weight: weight,
@@ -1717,6 +1933,9 @@ impl OverlayRenderer {
         max_w: f32,
         max_h: f32,
         align: DesktopLyricsAlign,
+        loaded_fonts: &LoadedOverlayFonts,
+        language: Option<&str>,
+        spans: &[(u32, u32, String)],
     ) -> Result<IDWriteTextLayout, String> {
         let wide: Vec<u16> = text.encode_utf16().collect();
         unsafe {
@@ -1724,6 +1943,17 @@ impl OverlayRenderer {
                 .dwrite
                 .CreateTextLayout(&wide, format, max_w, max_h)
                 .map_err(|e| format!("CreateTextLayout: {e}"))?;
+            if !loaded_fonts.latin_family.is_empty() {
+                let latin_family = HSTRING::from(loaded_fonts.latin_family.as_str());
+                for (start, len) in compute_latin_font_runs(text) {
+                    let range = DWRITE_TEXT_RANGE {
+                        startPosition: start,
+                        length: len,
+                    };
+                    let _ = layout.SetFontFamilyName(&latin_family, range);
+                }
+            }
+            loaded_fonts.languages.apply(&layout, text, language, spans);
             let _ = layout.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
             let _ = layout.SetTextAlignment(align.as_dwrite());
             let _ = layout.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
@@ -1762,6 +1992,8 @@ impl OverlayRenderer {
         max_h: f32,
         align: DesktopLyricsAlign,
         words: &[DesktopLyricWord],
+        language: Option<&str>,
+        spans: &[(u32, u32, String)],
     ) -> Result<(IDWriteTextLayout, Vec<(f32, f32)>, Option<Arc<ShapedLyricLine>>), String> {
         let (font_size, font_weight, format) = {
             let f = self.formats.as_ref().ok_or("formats missing")?;
@@ -1792,6 +2024,8 @@ impl OverlayRenderer {
         };
         if let Some(c) = slot {
             if c.text == text
+                && c.language.as_deref() == language
+                && c.language_spans == spans
                 && c.font_size == font_size
                 && c.font_weight == font_weight
                 && c.max_w == max_w
@@ -1801,7 +2035,10 @@ impl OverlayRenderer {
                 return Ok((c.layout.clone(), c.word_spans.clone(), c.shaped.clone()));
             }
         }
-        let layout = self.build_layout(text, &format, font_size, max_w, max_h, align)?;
+        let layout = {
+            let loaded = self.loaded_fonts.as_ref().ok_or("fonts missing")?;
+            self.build_layout(text, &format, font_size, max_w, max_h, align, loaded, language, spans)?
+        };
         let shaped = shape_text_layout(&layout, Some(&self.dwrite)).map(Arc::new);
         let word_spans = if words.is_empty() {
             Vec::new()
@@ -1810,6 +2047,8 @@ impl OverlayRenderer {
         };
         let entry = CachedLayout {
             text: text.to_string(),
+            language: language.map(str::to_owned),
+            language_spans: spans.to_vec(),
             font_size,
             font_weight,
             max_w,
@@ -1834,7 +2073,7 @@ impl OverlayRenderer {
         let font_size = clamp_font_size(inp.style.font_size);
         let font_weight = clamp_font_weight(inp.style.font_weight);
         self.ensure_surface(w, h, scale)?;
-        self.ensure_formats(font_size, font_weight)?;
+        self.ensure_formats(font_size, font_weight, inp.fonts)?;
 
         let w_dip = w as f32 / scale;
         let h_dip = h as f32 / scale;
@@ -1872,12 +2111,11 @@ impl OverlayRenderer {
             inp.frame.primary_is_duet_secondary,
             inp.frame.primary_is_rtl,
         );
-        let primary_words = inp
-            .track
-            .zip(inp.frame.line_idx)
-            .and_then(|(t, i)| t.lines.get(i))
-            .map(|l| l.words.as_slice())
-            .unwrap_or(&[]);
+        let line_at = |index| inp.track.zip(index).and_then(|(t, i): (_, usize)| t.lines.get(i));
+        let primary_line = line_at(inp.frame.line_idx);
+        let primary_words = primary_line.map_or(&[][..], |l| l.words.as_slice());
+        let primary_language = primary_line.and_then(|l| l.language.as_deref());
+        let primary_spans = primary_line.map_or(&[][..], |l| l.language_spans.as_slice());
         let (primary, primary_spans, primary_shaped) = self.cached_layout(
             LayoutSlot::Primary,
             inp.frame.primary,
@@ -1885,8 +2123,25 @@ impl OverlayRenderer {
             line1_h,
             primary_align,
             primary_words,
+            primary_language,
+            primary_spans,
         )?;
 
+        let secondary_line = match inp.frame.secondary_kind {
+            SecondaryKind::Translation => primary_line,
+            SecondaryKind::NextLine => line_at(inp.frame.line_idx.map(|i| i + 1)),
+            _ => line_at(inp.frame.secondary_line_idx),
+        };
+        let secondary_language = secondary_line.and_then(|line| match inp.frame.secondary_kind {
+            SecondaryKind::Translation => line.translation_language.as_deref(),
+            _ => line.language.as_deref(),
+        });
+        let secondary_spans = match inp.frame.secondary_kind {
+            SecondaryKind::DuetVocal | SecondaryKind::NextLine => {
+                secondary_line.map_or(&[][..], |line| line.language_spans.as_slice())
+            }
+            _ => &[],
+        };
         let secondary_words: &[DesktopLyricWord] = match inp.frame.secondary_kind {
             SecondaryKind::BackgroundVocal => inp
                 .track
@@ -1925,6 +2180,8 @@ impl OverlayRenderer {
                     rom_h,
                     primary_align,
                     &[],
+                    None,
+                    &[],
                 )?
                 .0,
             ),
@@ -1941,6 +2198,8 @@ impl OverlayRenderer {
                     line2_h,
                     secondary_align,
                     secondary_words,
+                    secondary_language,
+                    secondary_spans,
                 )?),
                 _ => None,
             }
@@ -3618,6 +3877,7 @@ impl OverlayState {
             height_px: self.size.1.max(1) as u32,
             scale: self.scale,
             style: self.snap.style,
+            fonts: &self.snap.fonts,
             frame,
             track: track.as_deref(),
             hover_t: self.hover_t,
@@ -3641,6 +3901,25 @@ impl OverlayState {
         if let Some(rom) = frame.romaji {
             fnv_mix(&mut h, &[0xfd]);
             fnv_mix(&mut h, rom.as_bytes());
+        }
+        fnv_mix(&mut h, &[0xfc]);
+        fnv_mix(&mut h, self.snap.fonts.base_path.as_bytes());
+        fnv_mix(&mut h, &[0]);
+        fnv_mix(&mut h, self.snap.fonts.base_family.as_bytes());
+        fnv_mix(&mut h, &[0]);
+        fnv_mix(&mut h, self.snap.fonts.latin_path.as_bytes());
+        fnv_mix(&mut h, &[0]);
+        fnv_mix(&mut h, self.snap.fonts.latin_family.as_bytes());
+        for font in &self.snap.fonts.language_fonts {
+            fnv_mix(&mut h, font.language_tag.as_bytes());
+            fnv_mix(&mut h, font.font_path.as_bytes());
+        }
+        if !self.snap.fonts.language_fonts.is_empty() {
+            fnv_mix(&mut h, &frame.line_idx.unwrap_or(usize::MAX).to_le_bytes());
+            fnv_mix(&mut h, &frame.secondary_line_idx.unwrap_or(usize::MAX).to_le_bytes());
+            if let Some(track) = track {
+                fnv_mix(&mut h, &(track.lines.as_ptr() as usize).to_le_bytes());
+            }
         }
         let mix_sweep = |h: &mut u64, sw: Sweep| {
             let (tag, w, f): (u8, u64, u32) = match sw {
@@ -4062,6 +4341,7 @@ mod tests {
             anchor_sec,
             anchor_at: at,
             style: DesktopLyricsStyle::default(),
+            fonts: DesktopLyricsFonts::default(),
             pos: None,
             pos_epoch: 0,
         }
@@ -4195,6 +4475,7 @@ mod tests {
             anchor_sec: anchor,
             anchor_at: at,
             style: DesktopLyricsStyle::default(),
+            fonts: DesktopLyricsFonts::default(),
             pos: None,
         };
         let mut bridge = DesktopLyricsBridge::default();
@@ -4390,6 +4671,7 @@ mod tests {
             accent: [250, 45, 72],
             ..Default::default()
         };
+        let fonts = DesktopLyricsFonts::default();
         let scale = 1.5f32;
         let (w, h) = overlay_size_px(style.font_size, scale);
         let ta = "Song - Artist";
@@ -4408,6 +4690,7 @@ mod tests {
                 height_px: h as u32,
                 scale,
                 style: DesktopLyricsStyle { locked, ..style },
+                fonts: &fonts,
                 frame,
                 track: Some(&track),
                 hover_t,
@@ -4475,6 +4758,7 @@ mod tests {
                 height_px: h as u32,
                 scale,
                 style: DesktopLyricsStyle { locked: true, ..style },
+                fonts: &fonts,
                 frame,
                 track: Some(&track),
                 hover_t: 0.0,
@@ -4489,6 +4773,84 @@ mod tests {
 
         assert_eq!(renderer.end_draw_errors(), 0, "zero D2D EndDraw errors");
         eprintln!("desktop lyrics render cost per frame: {timings:?}; PNGs in {}", out_dir.display());
+    }
+
+    #[test]
+    fn desktop_lyrics_custom_chinese_and_latin_fonts_load_and_render_mixed_line() {
+        let segoe = Path::new(r"C:\Windows\Fonts\segoeui.ttf");
+        let yahei = Path::new(r"C:\Windows\Fonts\msyh.ttc");
+        if !segoe.is_file() || !yahei.is_file() {
+            return;
+        }
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        }
+        let mut renderer = OverlayRenderer::new().expect("renderer");
+        let japanese = Path::new(r"C:\Windows\Fonts\YuGothR.ttc");
+        let language_fonts = if japanese.is_file() {
+            vec![LanguageLyricsFont {
+                language_tag: "ja".into(),
+                font_path: japanese.to_string_lossy().into_owned(),
+                font_family: crate::d2d_renderer::probe_custom_font_family(japanese).unwrap(),
+            }]
+        } else {
+            Vec::new()
+        };
+        let fonts = DesktopLyricsFonts {
+            base_path: yahei.to_string_lossy().into_owned(),
+            base_family: "Microsoft YaHei UI".into(),
+            latin_path: segoe.to_string_lossy().into_owned(),
+            latin_family: "Segoe UI".into(),
+            language_fonts,
+        };
+        let loaded = load_overlay_fonts(&renderer.dwrite, &fonts);
+        assert!(!loaded.base_family.is_empty());
+        assert!(!loaded.latin_family.is_empty());
+        assert!(
+            loaded.collection.is_some(),
+            "modern DirectWrite should build a combined custom font collection"
+        );
+        drop(loaded);
+
+        let parsed = ParsedLyrics {
+            source_name: "custom-font".into(),
+            source_lang: Some("ja-JP".into()),
+            lines: vec![plain_line(0.0, 3.0, "Hello 世界")],
+            ..Default::default()
+        };
+        let track = DesktopLyricsTrack::from_parsed(&parsed);
+        let style = DesktopLyricsStyle::default();
+        let (w, h) = overlay_size_px(style.font_size, 1.0);
+        let frame = resolve_frame(Some(&track), "Song - Artist", 1.0, true);
+        renderer
+            .render(&OverlayRenderInput {
+                width_px: w as u32,
+                height_px: h as u32,
+                scale: 1.0,
+                style,
+                fonts: &fonts,
+                frame,
+                track: Some(&track),
+                hover_t: 0.0,
+                hovered_button: None,
+                pressed_button: None,
+                playing: true,
+            })
+            .expect("custom font render");
+        if let Some(profile) = fonts.language_fonts.first() {
+            let primary = renderer.primary_layout.as_ref().unwrap();
+            let mut name = [0u16; 128];
+            unsafe { primary.layout.GetFontFamilyName(6, &mut name, None).unwrap(); }
+            let length = name.iter().position(|ch| *ch == 0).unwrap();
+            assert_eq!(String::from_utf16_lossy(&name[..length]), profile.font_family);
+        }
+        let (_, _, px) = renderer.read_pixels().expect("pixels");
+        let ink = px.chunks_exact(4).filter(|p| p[3] > 80).count();
+        assert!(
+            ink > 500,
+            "mixed custom-font line should render visible glyphs, got {ink}"
+        );
+        assert_eq!(renderer.end_draw_errors(), 0);
     }
 
     fn multi_vocal_parsed() -> ParsedLyrics {
@@ -4740,6 +5102,7 @@ mod tests {
         };
         let (w, h) = overlay_size_px_for(base_style.font_size, false, scale);
         let frame_bg = resolve_frame_ex(Some(&track), "Song - Artist", 10.90, true, false, true);
+        let fonts = DesktopLyricsFonts::default();
         let render_case = |r: &mut OverlayRenderer, style: DesktopLyricsStyle, frame: DisplayFrame<'_>| {
             let (cw, ch) = overlay_size_px_for(style.font_size, style.single_line, scale);
             r.render(&OverlayRenderInput {
@@ -4747,6 +5110,7 @@ mod tests {
                 height_px: ch as u32,
                 scale,
                 style,
+                fonts: &fonts,
                 frame,
                 track: Some(&track),
                 hover_t: 0.0,
@@ -4991,6 +5355,7 @@ mod tests {
         };
         let track = DesktopLyricsTrack::from_parsed(&parsed);
         let ta = "Glyph Proof";
+        let fonts = DesktopLyricsFonts::default();
 
         for (t_sec, name) in [(0.35, "11_desktop_lyrics_float_kerning.png"), (7.25, "12_desktop_lyrics_rtl_emoji.png")] {
             let frame = resolve_frame(Some(&track), ta, t_sec, true);
@@ -5000,6 +5365,7 @@ mod tests {
                     height_px: 190,
                     scale: 1.0,
                     style: style.clone(),
+                    fonts: &fonts,
                     frame,
                     track: Some(&track),
                     hover_t: 0.0,

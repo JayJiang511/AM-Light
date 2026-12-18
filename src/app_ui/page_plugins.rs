@@ -4580,24 +4580,17 @@ mod tests {
     }
 
     #[test]
-    fn settings_section_id_has_symmetrical_eight_entries() {
-        assert_eq!(SettingsSectionId::COUNT, 8);
-        assert_eq!(SettingsSectionId::ALL.len(), 8);
-        assert_eq!(SettingsSectionId::HOME_ORDER.len(), 8);
-        assert_eq!(SettingsSectionId::Plugins.index(), 7);
-        assert_eq!(SettingsSectionId::HOME_ORDER[5], SettingsSectionId::Performance);
-        assert_eq!(SettingsSectionId::HOME_ORDER[6], SettingsSectionId::Plugins);
-        assert_eq!(SettingsSectionId::HOME_ORDER[7], SettingsSectionId::About);
-
-        let (rects, grid_h) = super::super::settings_nav::SettingsNavState::compute_category_grid_layout(
-            0.0, 0.0, 700.0,
-        );
-        let plugins_r = rects[SettingsSectionId::Plugins.index()];
-        let about_r = rects[SettingsSectionId::About.index()];
-        assert!((plugins_r.y - about_r.y).abs() < 0.01);
-        assert!((plugins_r.w - about_r.w).abs() < 0.01);
-        assert!((plugins_r.h - about_r.h).abs() < 0.01);
-        assert!((grid_h - 310.0).abs() < 0.01);
+    fn settings_sections_include_general_and_plugins_once() {
+        assert_eq!(SettingsSectionId::COUNT, 9);
+        let order = SettingsSectionId::HOME_ORDER;
+        assert_eq!(order[0], SettingsSectionId::General);
+        assert_eq!(order[6], SettingsSectionId::Performance);
+        assert_eq!(order[7], SettingsSectionId::Plugins);
+        assert_eq!(order[8], SettingsSectionId::About);
+        for (idx, section) in SettingsSectionId::ALL.into_iter().enumerate() {
+            assert_eq!(section.index(), idx);
+            assert_eq!(order.iter().filter(|&&s| s == section).count(), 1);
+        }
     }
 
     #[test]

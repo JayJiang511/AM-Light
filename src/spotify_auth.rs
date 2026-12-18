@@ -27,11 +27,11 @@ const CAPTURED_CLIENT_TOKEN_FALLBACK_TTL_SECS: u64 = 6 * 3600;
 const MAX_CLIENT_TOKEN_TTL_SECS: u64 = 24 * 3600;
 const DPAPI_FILE_MAGIC: &[u8; 6] = b"AMLSP1";
 
-static AUTH_HTTP: Lazy<reqwest::Client> =
-    Lazy::new(|| crate::http_client::spotify_api().clone());
+static AUTH_HTTP: Lazy<crate::http_client::ProxyAwareClient> =
+    Lazy::new(crate::http_client::ProxyAwareClient::spotify_api);
 
-static CLIENT_TOKEN_HTTP: Lazy<reqwest::Client> =
-    Lazy::new(|| crate::http_client::spotify_api().clone());
+static CLIENT_TOKEN_HTTP: Lazy<crate::http_client::ProxyAwareClient> =
+    Lazy::new(crate::http_client::ProxyAwareClient::spotify_api);
 
 /// Monotonically incremented on every sign-out so an in-flight renewal started
 /// before logout can never restore stale credentials.

@@ -76,6 +76,8 @@ pub const WM_APP_SYNC_WINDOW_THEME: u32 = 0x8021;
 pub const WM_APP_SYNC_GLOBAL_HOTKEYS: u32 = 0x8022;
 /// Custom Win32 message posted by the opt-in `WH_KEYBOARD_LL` fallback hook when a bound slot fires.
 pub const WM_APP_GLOBAL_HOTKEY_FALLBACK: u32 = 0x8030;
+/// Open or focus the native Settings window.
+pub const WM_APP_SETTINGS_WINDOW: u32 = 0x8036;
 
 static SMTC_POLL_RESET_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static WIC_DECODE_SEM: once_cell::sync::Lazy<tokio::sync::Semaphore> =
@@ -197,6 +199,7 @@ use std::time::Instant;
 mod actions;
 mod alpha_index;
 mod comments_modal;
+mod compact;
 mod context_menu;
 mod fetch;
 mod helpers;
@@ -212,6 +215,7 @@ mod page_home;
 mod page_local;
 mod page_plugins;
 mod page_settings;
+mod language_fonts;
 mod playback_and_sync;
 mod render_loop;
 mod runtime_ctx;
@@ -220,6 +224,8 @@ mod settings_home;
 mod settings_model;
 pub mod settings_nav;
 mod settings_widgets;
+mod settings_window;
+pub(crate) use settings_window::{SettingsSurface, SettingsWindowCmd, SETTINGS_TITLEBAR_H};
 mod sidebar;
 mod types;
 
@@ -687,6 +693,11 @@ pub struct AppUi {
     pub settings_scroll_to_compat_diag: bool,
     pub settings_scroll_to_local_nas: bool,
     pub settings_nav: settings_nav::SettingsNavState,
+    /// True while the detached Settings window is using the shared settings renderer.
+    pub(crate) settings_window_view: bool,
+    settings_locating: bool,
+    pub(crate) settings_hwnd: usize,
+    pub(crate) pending_settings_section: Option<settings_nav::SettingsSectionId>,
     pub detail_req_seq: u64,
     pub detail_desc_scroll_y: f32,
     pub detail_desc_scroll_target_y: f32,
@@ -770,6 +781,10 @@ pub struct AppUi {
     pub queue_popover_open_spring: lyrics::Spring1D,
     pub more_popover_open_spring: lyrics::Spring1D,
     pub more_popover_submenu_open_spring: lyrics::Spring1D,
+    /// Linear wall-clock animation progress (`0.0..=1.0`, ~520ms open / ~280ms close)
+    /// feeding `compute_liquid_glass_more_pose` without double-easing.
+    pub more_popover_anim_t: f32,
+    pub context_menu_anim_t: f32,
     pub lt_modal_open_spring: lyrics::Spring1D,
     pub transfer_modal_open_spring: lyrics::Spring1D,
     pub update_modal_open_spring: lyrics::Spring1D,
@@ -827,6 +842,7 @@ pub struct AppUi {
     netease_personal_fm_gen: u64,
     netease_personal_fm_last_err_at: Option<Instant>,
     pub custom_source_ui: page_custom_sources::CustomSourceUiState,
+    pub(in crate::app_ui) network_proxy_editor: Option<(NetworkProxyTarget, String)>,
     pub plugins_ui: page_plugins::PluginsUiState,
     pub ui_layout: crate::plugins::ui_layout::UiLayoutManager,
     pub lyrics_canvas_host: crate::plugins::lyrics_canvas::LyricsCanvasHost,

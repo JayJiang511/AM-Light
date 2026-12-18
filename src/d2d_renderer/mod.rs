@@ -308,6 +308,8 @@ pub mod lyrics_glyphs;
 mod squircle;
 mod text_and_lyrics;
 mod types;
+mod language_fonts;
+pub(crate) use language_fonts::LanguageFontSet;
 
 pub use arc_ring::{
     eval_indeterminate_arc_geometry, eval_progress_arc_geometry, ProgressArcGeometry,
@@ -325,6 +327,9 @@ pub use squircle::{
     APPLE_CONTINUOUS_ARC_FULLNESS, APPLE_CONTINUOUS_SHOULDER_MULT, APPLE_CONTINUOUS_SMOOTHING,
 };
 pub use types::*;
+pub(crate) use types::{
+    build_merged_custom_font_collection, probe_custom_font_file, register_gdi_private_font,
+};
 
 pub struct D2DRenderer {
     pub d2d_factory: ID2D1Factory1,
@@ -494,11 +499,14 @@ pub struct D2DRenderer {
     lyrics_latin_letter_spacing: LyricsLatinLetterSpacing,
     lyrics_font_style: LyricsFontStyle,
     lyrics_custom_font_attempted_path: String,
+    lyrics_latin_custom_font_attempted_path: String,
+    language_fonts: LanguageFontSet,
     lyrics_font_rev: u64,
     lyrics_custom_font_rev: u64,
     lyrics_custom_font_collection: Option<IDWriteFontCollection>,
     lyrics_custom_font_has_cjk: bool,
     lyrics_gdi_private_font_path: Option<HSTRING>,
+    lyrics_latin_gdi_private_font_path: Option<HSTRING>,
     glass_disp_maps: IndexLru<(u16, u16, u16), (ID2D1Bitmap1, u32, u32)>,
     liquid_glass_gpu: Option<LiquidGlassGpu>,
     glass_gpu_snapshot_ready: bool,
@@ -929,6 +937,12 @@ impl Drop for D2DRenderer {
                 let _ = RemoveFontResourceExW(&gdi_path, FR_PRIVATE.0, None);
             }
         }
+        if let Some(gdi_path) = self.lyrics_latin_gdi_private_font_path.take() {
+            unsafe {
+                let _ = RemoveFontResourceExW(&gdi_path, FR_PRIVATE.0, None);
+            }
+        }
+        self.language_fonts = LanguageFontSet::default();
         self.custom_font_collection = None;
         if let Some(loader) = self.in_memory_font_loader.take() {
             unsafe {

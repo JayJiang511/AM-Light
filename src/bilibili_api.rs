@@ -47,11 +47,11 @@ const RFC3986_ENCODE_SET: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'.')
     .remove(b'~');
 
-static BILI_HTTP: Lazy<reqwest::Client> =
-    Lazy::new(|| crate::http_client::browser_api().clone());
+static BILI_HTTP: Lazy<crate::http_client::ProxyAwareClient> =
+    Lazy::new(crate::http_client::ProxyAwareClient::browser_api);
 
-static BILI_REDIRECT_HTTP: Lazy<reqwest::Client> =
-    Lazy::new(|| crate::http_client::browser_no_redirect().clone());
+static BILI_REDIRECT_HTTP: Lazy<crate::http_client::ProxyAwareClient> =
+    Lazy::new(crate::http_client::ProxyAwareClient::browser_no_redirect);
 
 #[derive(Clone, Debug)]
 struct CachedBuvid {

@@ -35,8 +35,8 @@ const NE_SONG_DETAIL_FALLBACK_CHUNK_SIZE: usize = 100;
 /// Known NetEase generic disc placeholder image ID returned by legacy/unhydrated song nodes.
 const NE_PLACEHOLDER_PIC_ID: &str = "5639395138885805";
 
-static NE_HTTP: Lazy<reqwest::Client> =
-    Lazy::new(|| crate::http_client::browser_api().clone());
+static NE_HTTP: Lazy<crate::http_client::ProxyAwareClient> =
+    Lazy::new(crate::http_client::ProxyAwareClient::browser_api);
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct NetEaseAccountInfo {

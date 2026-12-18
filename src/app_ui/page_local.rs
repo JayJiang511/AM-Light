@@ -4328,7 +4328,7 @@ impl AppUi {
         y
     }
 
-    fn draw_bili_search_pagination_bar(
+    pub(in crate::app_ui) fn draw_bili_search_pagination_bar(
         &mut self,
         r: &mut D2DRenderer,
         x0: f32,

@@ -1049,6 +1049,15 @@ impl AppUi {
     /// Concise live value summary rendered inside each Settings Home category card.
     pub(in crate::app_ui) fn settings_section_summary(&self, sec: SettingsSectionId) -> String {
         match sec {
+            SettingsSectionId::General => {
+                let language = i18n::translate_ui_text(self.settings.language.autonym());
+                let close = match self.settings.close_window_action {
+                    CloseWindowAction::Ask => "每次询问",
+                    CloseWindowAction::MinimizeToTray => "最小化到托盘",
+                    CloseWindowAction::Exit => "直接退出",
+                };
+                format!("{} · {}", language, i18n::translate_ui_text(close))
+            }
             SettingsSectionId::Sources => {
                 let (_, status_lbl, _) = self.active_backend_connection_status();
                 format!(
@@ -1355,29 +1364,32 @@ impl AppUi {
                 false,
             );
 
-            let cta_lbl = if ready {
-                "账号与配置"
-            } else {
-                "去登录 / 配置"
-            };
-            let cta_w = if ready { 96.0f32 } else { 112.0f32 };
-            let cta_r = RectF::new(
-                cx + cw - 18.0 - cta_w,
-                row_y + (row_h - 30.0) * 0.5,
-                cta_w,
-                30.0,
-            );
-            self.draw_ipad_pill_btn(
-                r,
-                cta_r,
-                cta_lbl,
-                (!ready).then_some(be_accent),
-                false,
-                Some(UiAction::SettingsJumpSection(SettingsSectionId::Sources)),
-            );
-
             let detail_x = badge_r.right() + 10.0;
-            let detail_w = (cta_r.x - 10.0 - detail_x).max(80.0);
+            let detail_w = if self.settings_window_view {
+                (cx + cw - detail_x - 18.0).max(80.0)
+            } else {
+                let cta_lbl = if ready {
+                    "账号与配置"
+                } else {
+                    "去登录 / 配置"
+                };
+                let cta_w = if ready { 96.0f32 } else { 112.0f32 };
+                let cta_r = RectF::new(
+                    cx + cw - 18.0 - cta_w,
+                    row_y + (row_h - 30.0) * 0.5,
+                    cta_w,
+                    30.0,
+                );
+                self.draw_ipad_pill_btn(
+                    r,
+                    cta_r,
+                    cta_lbl,
+                    (!ready).then_some(be_accent),
+                    false,
+                    Some(UiAction::SettingsJumpSection(SettingsSectionId::Sources)),
+                );
+                (cta_r.x - 10.0 - detail_x).max(80.0)
+            };
             r.draw_text(
                 &detail,
                 RectF::new(detail_x, row_y, detail_w, row_h),

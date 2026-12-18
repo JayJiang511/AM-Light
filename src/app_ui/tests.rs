@@ -506,9 +506,17 @@ fn close_window_action_modal_click_guard_and_settings_persistence_roundtrip() {
     ] {
         let mut settings = AppSettings::default();
         settings.close_window_action = action;
+        settings.playback_proxy_enabled = true;
+        settings.playback_proxy_url = "http://127.0.0.1:7890".to_string();
+        settings.update_proxy_enabled = true;
+        settings.update_proxy_url = "http://127.0.0.1:7891".to_string();
         settings.save_to_paths(&paths);
         let loaded = AppSettings::load_from_paths(&paths).expect("load saved settings");
         assert_eq!(loaded.close_window_action, action);
+        assert!(loaded.playback_proxy_enabled);
+        assert_eq!(loaded.playback_proxy_url, "http://127.0.0.1:7890");
+        assert!(loaded.update_proxy_enabled);
+        assert_eq!(loaded.update_proxy_url, "http://127.0.0.1:7891");
     }
     let _ = std::fs::remove_dir_all(&tmp_dir);
 
@@ -3564,8 +3572,17 @@ fn wave2_startup_silence_playhead_floor_viz_ambient_local_font_qq_bili_and_cache
     assert!(ui.settings.lyrics_font_style.lyrics_font_italic);
     ui.settings.lyrics_font_style.lyrics_custom_font_path = "C:\\fonts\\custom.ttf".to_string();
     ui.settings.lyrics_font_style.lyrics_custom_font_family = "Custom Sans".to_string();
+    ui.settings.lyrics_font_style.lyrics_latin_custom_font_path =
+        "C:\\fonts\\custom-latin.ttf".to_string();
+    ui.settings.lyrics_font_style.lyrics_latin_custom_font_family = "Custom Latin".to_string();
     ui.execute_action(UiAction::ResetLyricsCustomFont);
     assert!(!ui.settings.lyrics_font_style.has_custom_font());
+    assert!(ui.settings.lyrics_font_style.has_latin_custom_font());
+    ui.settings.lyrics_font_style.lyrics_custom_font_path = "C:\\fonts\\custom.ttf".to_string();
+    ui.settings.lyrics_font_style.lyrics_custom_font_family = "Custom Sans".to_string();
+    ui.execute_action(UiAction::ResetLyricsLatinCustomFont);
+    assert!(!ui.settings.lyrics_font_style.has_latin_custom_font());
+    assert!(ui.settings.lyrics_font_style.has_custom_font());
 
     // 6. Bilibili Hi-Res route & detail kind compatibility
     assert!(AppUi::is_detail_kind_compatible_with_backend(
@@ -4659,6 +4676,245 @@ fn make_sidebar_test_card(id: &str, kind: &str, title: &str) -> MediaCardItem {
         badge: None,
         track_input: None,
     }
+}
+
+#[test]
+fn compact_player_routes_controls_restore_and_mixed_lyrics_d2d() {
+    use crate::lyrics_view::LyricsHitAction;
+    let _sandbox = crate::paths::ScopedTestDataDir::temp_unique("portrait_player");
+    let (hwnd, com, mut r) = create_offscreen_test_renderer(windows::core::w!("PortraitPlayer"));
+    let mut ui = AppUi::new(0);
+    ui.settings.reduce_motion = true;
+    ui.settings.theme_mode = AppThemeMode::Dark;
+    ui.smtc.title = "風の手紙 • Letters on the Wind".into();
+    ui.smtc.artist = "青い空".into();
+    let art = "compact://sea-change";
+    ui.smtc.artwork_url = Some(art.into());
+    for hero in [false, true] {
+        let pixels = make_procedural_artwork_bgra(512, (201, 63, 104), (39, 66, 118), (233, 181, 70));
+        assert!(r.upload_decoded_artwork(art.into(), pixels, hero));
+    }
+    ui.smtc.position_sec = 17.0;
+    ui.smtc.duration_sec = 243.0;
+    let proof = std::env::var_os("AMLIGHT_COMPACT_PROOF_DIR").map(PathBuf::from);
+    let capture = |r: &D2DRenderer, name: &str| {
+        if let Some(dir) = proof.as_ref() {
+            std::fs::create_dir_all(dir).unwrap();
+            r.save_backbuffer_to_png(&dir.join(name)).unwrap();
+        }
+    };
+    let frame = |ui: &mut AppUi, r: &mut D2DRenderer| {
+        for _ in 0..3 {
+            ui.step_and_render_ex(r, 0.016, true);
+        }
+    };
+    for (width, dpi) in [(420, 1.0f32), (619, 1.75), (620, 1.0), (1080, 1.0)] {
+        r.resize(
+            (width as f32 * dpi).round() as u32,
+            (600.0 * dpi).round() as u32,
+            dpi,
+        );
+        frame(&mut ui, &mut r);
+        assert_eq!(
+            ui.hit_regions
+                .iter()
+                .any(|hit| hit.rect.y > 510.0 && matches!(hit.action, UiAction::FocusSearch)),
+            width < 620
+        );
+    }
+    r.resize(420, 600, 1.0);
+    ui.route = PageRoute::LibPlaylists;
+    frame(&mut ui, &mut r);
+    capture(&r, "library.png");
+    let search = ui
+        .hit_regions
+        .iter()
+        .find(|h| matches!(h.action, UiAction::FocusSearch))
+        .unwrap()
+        .rect;
+    ui.on_mouse_down(search.center_x(), search.center_y());
+    ui.on_mouse_up(search.center_x(), search.center_y());
+    frame(&mut ui, &mut r);
+    assert_eq!(ui.route, PageRoute::Search);
+    assert!(ui.search_box_rect.w > 300.0);
+    ui.search_query = "海".into();
+    ui.search_songs.push(test_track("s", "海の色", "青い空"));
+    frame(&mut ui, &mut r);
+    capture(&r, "search.png");
+    ui.search_focused = false;
+    ui.route = PageRoute::ContainerDetail {
+        kind: "playlists".into(),
+        id: "compact".into(),
+        title_hint: "Sea Change".into(),
+    };
+    ui.detail_data = Some(ContainerDetailData {
+        id: "compact".into(),
+        kind: "playlists".into(),
+        title: "Sea Change".into(),
+        subtitle: "青い空".into(),
+        artwork_url: Some(art.into()),
+        motion_video_url: None,
+        description: String::new(),
+        related_albums: Vec::new(),
+        release_sections: Vec::new(),
+        tracks: (1..30)
+            .map(|i| AgentTrackInput {
+                id: i.to_string(),
+                name: format!("風の手紙 {i}"),
+                artist_name: "青い空".into(),
+                artwork_url: Some(art.into()),
+                ..Default::default()
+            })
+            .collect(),
+    });
+    frame(&mut ui, &mut r);
+    assert!(ui.max_scroll_y > 0.0);
+    capture(&r, "playlist.png");
+    ui.test_base_queue = Some(ui.detail_data.as_ref().unwrap().tracks.clone());
+    ui.on_wheel(-3.0);
+    frame(&mut ui, &mut r);
+    assert!(ui.scroll_y > 0.0);
+    assert!(ui.hit_regions.iter().filter(|hit| matches!(hit.action, UiAction::PlayTrackList { .. }))
+        .all(|hit| hit.rect.y >= TOP_BAR_GUARD_H && hit.rect.bottom() <= 464.1));
+    let menu = ui
+        .hit_regions
+        .iter()
+        .find(|h| matches!(h.action, UiAction::OpenTrackContextMenu { .. }))
+        .unwrap()
+        .rect;
+    ui.on_mouse_down(menu.center_x(), menu.center_y());
+    ui.on_mouse_up(menu.center_x(), menu.center_y());
+    frame(&mut ui, &mut r);
+    assert!(ui.context_menu.as_ref().unwrap().menu_rect.w > 380.0);
+    capture(&r, "sheet.png");
+    ui.execute_action(UiAction::CloseContextMenu);
+    ui.current_lyrics_key = "compact-lyrics".into();
+    ui.current_lyrics = lyrics::parse_lrc_lyrics(
+        "[00:00.00]A little light
+[00:15.00]風の手紙が届く
+[00:22.00]星光照亮海面
+[00:40.00]Across the sea",
+        None,
+        "LRC",
+    );
+    ui.execute_action(UiAction::ToggleLyricsOverlay);
+    frame(&mut ui, &mut r);
+    assert!(ui.lyrics_view.lyrics_column_rect.w > 390.0);
+    capture(&r, "lyrics.png");
+    for (queue, file) in [(false, "cover.png"), (true, "queue.png")] {
+        let rect = ui
+            .lyrics_view
+            .hit_zones
+            .iter()
+            .find(|h| {
+                matches!(
+                    (&h.action, queue),
+                    (LyricsHitAction::ToggleLyricsVisible, false)
+                        | (LyricsHitAction::ToggleLyricsQueue, true)
+                )
+            })
+            .unwrap()
+            .rect;
+        ui.on_mouse_down(rect.center_x(), rect.center_y());
+        ui.on_mouse_up(rect.center_x(), rect.center_y());
+        frame(&mut ui, &mut r);
+        assert_eq!(ui.lyrics_view.show_queue, queue);
+        assert!(!ui.lyrics_view.show_lyrics);
+        if queue {
+            assert!(ui.lyrics_view.hit_zones.iter().any(|hit| matches!(hit.action, LyricsHitAction::JumpLyricsQueueIndex(_))));
+        }
+        capture(&r, file);
+    }
+    assert_eq!(r.total_d2d_end_draw_errors(), 0);
+    drop(ui);
+    drop(r);
+    destroy_offscreen_test_window(hwnd, com);
+}
+
+#[test]
+fn lyrics_language_picker_search_preview_and_independent_reset() {
+    use settings_nav::{SettingsDisclosureSection, SettingsSectionId};
+    let _sandbox = crate::paths::ScopedTestDataDir::temp_unique("language_picker");
+    let (hwnd, com, mut renderer) = create_offscreen_test_renderer(windows::core::w!("FontPicker"));
+    renderer.resize(700, 560, 1.0);
+    let mut ui = AppUi::new(0);
+    ui.route = PageRoute::Settings;
+    ui.execute_action(UiAction::SettingsJumpSection(SettingsSectionId::Lyrics));
+    ui.execute_action(UiAction::ToggleSettingsDisclosure(SettingsDisclosureSection::LyricsTypography));
+    ui.execute_action(UiAction::ToggleLyricsLanguageFontPicker);
+    assert!(ui.language_picker_focused());
+    let opened_height = ui.language_font_height(650.0);
+    ui.execute_action(UiAction::ToggleAllLyricsLanguages);
+    assert!(ui.language_font_height(650.0) > opened_height);
+    ui.execute_action(UiAction::ToggleAllLyricsLanguages);
+    renderer.begin_draw(Theme::settings_canvas_bg());
+    ui.draw_language_font_settings(&mut renderer, 25.0, 80.0, 650.0);
+    renderer.end_draw_and_present(false);
+    if let Some(folder) = std::env::var_os("AM_LIGHT_FONT_PICKER_PROOF") {
+        let folder = PathBuf::from(folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        renderer.save_backbuffer_to_png(&folder.join("language_picker.png")).unwrap();
+    }
+    let korean = ui.hit_regions.iter().find(|hit| {
+        matches!(&hit.action, UiAction::SelectLyricsFontLanguage(tag) if tag == "ko")
+    }).expect("Korean quick pick").rect;
+    ui.on_mouse_down(korean.center_x(), korean.center_y());
+    ui.on_mouse_up(korean.center_x(), korean.center_y());
+    assert_eq!(ui.settings_nav.lyrics_font_language_tag, "ko");
+    ui.execute_action(UiAction::ToggleLyricsLanguageFontPicker);
+    assert!(ui.on_paste_text("俄语"));
+    assert!(ui.language_font_height(650.0) < opened_height);
+    assert!(ui.on_char_input('\r'));
+    assert_eq!(ui.settings_nav.lyrics_font_language_tag, "ru");
+    assert!(!ui.language_picker_focused());
+    for (query, tag) in [("UK", "uk"), ("日本語", "ja"), ("Korean", "ko"), ("俄文", "ru")] {
+        ui.execute_action(UiAction::ToggleLyricsLanguageFontPicker);
+        assert!(ui.on_paste_text(query));
+        assert!(ui.on_char_input('\r'));
+        assert_eq!(ui.settings_nav.lyrics_font_language_tag, tag);
+    }
+    ui.execute_action(UiAction::ToggleLyricsLanguageFontPicker);
+    assert!(ui.on_char_input('j'));
+    assert!(ui.handle_escape_key());
+    assert!(ui.settings_nav.lyrics_font_language_query.is_empty());
+    assert_eq!(ui.settings_nav.lyrics_font_language_tag, "ru");
+    let path = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("Fonts/arial.ttf");
+    for tag in ["ko", "ja", "ko"] {
+        ui.tx.send(AsyncMsg::LyricsLanguageCustomFontImported {
+            language_tag: tag.into(),
+            result: Ok((path.clone(), "Arial".into())),
+        }).unwrap();
+        ui.drain_messages(&mut renderer);
+    }
+    assert_eq!(ui.settings.lyrics_font_style.language_fonts.len(), 2);
+    assert!(ui.settings.lyrics_font_style.language_font("ru").is_none());
+    ui.execute_action(UiAction::ResetLyricsLanguageCustomFont("ja".into()));
+    assert!(ui.settings.lyrics_font_style.language_font("ja").is_none());
+    assert!(ui.settings.lyrics_font_style.language_font("ko").is_some());
+    ui.route = PageRoute::Home;
+    let mut surface = SettingsSurface::default();
+    surface.focus_search(&mut ui);
+    surface.paste(&mut ui, "按语种设置字体");
+    surface.text(&mut ui, '\r');
+    ui.execute_action(UiAction::ToggleLyricsLanguageFontPicker);
+    renderer.resize(980, 720, 1.0);
+    for _ in 0..3 {
+        surface.draw(&mut ui, &mut renderer);
+    }
+    assert_eq!(ui.route, PageRoute::Home);
+    assert!(!ui.language_picker_focused());
+    assert!(!ui.on_char_input('f'));
+    assert!(ui.settings_nav.lyrics_font_language_query.is_empty());
+    if let Some(folder) = std::env::var_os("AM_LIGHT_FONT_PICKER_PROOF") {
+        renderer.save_backbuffer_to_png(&PathBuf::from(folder).join("settings_language_picker.png")).unwrap();
+    }
+    surface.paste(&mut ui, "法语");
+    surface.text(&mut ui, '\r');
+    assert_eq!(ui.settings_nav.lyrics_font_language_tag, "fr");
+    assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
+    drop(ui);
+    drop(renderer);
+    destroy_offscreen_test_window(hwnd, com);
 }
 
 fn create_offscreen_test_renderer(
@@ -8891,6 +9147,22 @@ fn am_exclusive_ui_controls_about_credits_and_real_d2d_proof() {
         )),
         "Settings About must render clickable AMExclusive open-source credit row"
     );
+    assert!(ui.hit_regions.iter().any(|hr| matches!(
+        hr.action,
+        UiAction::TogglePlaybackProxy
+    )));
+    assert!(ui.hit_regions.iter().any(|hr| matches!(
+        hr.action,
+        UiAction::ToggleUpdateProxy
+    )));
+    assert!(ui.hit_regions.iter().any(|hr| matches!(
+        hr.action,
+        UiAction::FocusNetworkProxyUrl(NetworkProxyTarget::Playback)
+    )));
+    assert!(ui.hit_regions.iter().any(|hr| matches!(
+        hr.action,
+        UiAction::FocusNetworkProxyUrl(NetworkProxyTarget::Updates)
+    )));
     if let Some(ref d) = proof_dir {
         renderer
             .save_backbuffer_to_png(&d.join("04_am_exclusive_settings_about_light_1280x820.png"))
@@ -11524,6 +11796,43 @@ fn comments_modal_offscreen_d2d_visual_proof_zero_errors() {
     Theme::set_light_mode(prev_light);
     drop(renderer);
     destroy_offscreen_test_window(hwnd, com_init);
+}
+
+#[test]
+fn playback_and_update_proxy_settings_are_edited_independently() {
+    let mut ui = AppUi::new(0);
+
+    ui.execute_action(UiAction::FocusNetworkProxyUrl(NetworkProxyTarget::Playback));
+    assert!(ui.on_char_input('x'));
+    assert!(ui.handle_escape_key());
+    assert!(ui.network_proxy_editor.is_none());
+    assert!(ui.settings.playback_proxy_url.is_empty());
+
+    ui.execute_action(UiAction::FocusNetworkProxyUrl(NetworkProxyTarget::Playback));
+    assert!(ui.on_paste_text("http://127.0.0.1:7890"));
+    assert!(ui.on_char_input('\r'));
+    assert_eq!(ui.settings.playback_proxy_url, "http://127.0.0.1:7890");
+    ui.execute_action(UiAction::TogglePlaybackProxy);
+    assert!(ui.settings.playback_proxy_enabled);
+
+    ui.execute_action(UiAction::FocusNetworkProxyUrl(NetworkProxyTarget::Updates));
+    assert!(ui.on_paste_text("http://127.0.0.1:7891"));
+    assert!(ui.on_char_input('\r'));
+    assert_eq!(ui.settings.update_proxy_url, "http://127.0.0.1:7891");
+    ui.execute_action(UiAction::ToggleUpdateProxy);
+    assert!(ui.settings.update_proxy_enabled);
+
+    ui.execute_action(UiAction::TogglePlaybackProxy);
+    assert!(!ui.settings.playback_proxy_enabled);
+    assert!(ui.settings.update_proxy_enabled);
+
+    let invalid = crate::http_client::NetworkProxySettings {
+        playback_enabled: true,
+        playback_url: "file:///invalid".to_string(),
+        update_enabled: false,
+        update_url: String::new(),
+    };
+    assert!(crate::http_client::validate_network_proxies(&invalid).is_err());
 }
 
 #[test]
@@ -19732,5 +20041,440 @@ fn polish_batch_local_search_banner_hover_and_comments_proof() {
     assert_eq!(renderer.total_d2d_end_draw_errors(), 0);
     Theme::set_light_mode(prev_light);
     drop(renderer);
+    destroy_offscreen_test_window(hwnd, com_init);
+}
+
+#[test]
+fn dec18_polish_settings_quality_compact_and_liquid_glass_more_proofs() {
+    use crate::am_agent::AgentTrackInput;
+    use crate::audio_viz::StreamAudioSpecs;
+    use crate::d2d_renderer::{AudioQualityBadgeConfig, QualityBadgeFillColor, QualityIconStyle};
+    use crate::lyrics::{LyricLine, ParsedLyrics};
+    use windows::core::w;
+
+    // 1. Verify LiquidGlassDeliverable open/close pose math
+    let target = RectF::new(423.0, 22.0, 227.0, 338.0);
+    let anchor = RectF::new(614.0, 325.5, 32.0, 32.0);
+    let p0 = compute_liquid_glass_more_pose(target, anchor, 28.0, 0.0, false);
+    let p_mid = compute_liquid_glass_more_pose(target, anchor, 28.0, 0.50, false);
+    let p_end = compute_liquid_glass_more_pose(target, anchor, 28.0, 1.0, false);
+    assert!(p0.rect.w < target.w * 0.30, "open starts small at anchor");
+    assert!(p0.content_scale > 2.0, "early open bulges content for glass edge clip");
+    assert!(p0.content_ty < -60.0, "early open shifts content upward");
+    assert!(p_mid.rect.w > target.w * 1.02, "mid open overshoots to ~1.030");
+    assert!(p_end.is_settled && (p_end.rect.w - target.w).abs() < 0.1);
+
+    let c_mid = compute_liquid_glass_more_pose(target, anchor, 28.0, 0.50, true);
+    assert!(c_mid.rect.w < target.w * 0.65, "close shrinks cleanly without overshoot");
+    assert!(c_mid.content_scale > 1.3, "close zooms content while shrinking");
+
+    // 2. Verify AppSettings defaults & upgrade migration keep lyrics_audio_quality_badge OFF by default
+    assert!(
+        !AppSettings::default().lyrics_audio_quality_badge.enabled,
+        "Fresh install must default lyrics audio quality badge to OFF"
+    );
+    let legacy_json = r#"{"storefront":"cn"}"#;
+    let parsed_legacy: AppSettings = serde_json::from_str(legacy_json).expect("legacy settings");
+    assert_eq!(
+        parsed_legacy.lyrics_audio_quality_badge,
+        AudioQualityBadgeConfig::default()
+    );
+    assert!(!parsed_legacy.lyrics_audio_quality_badge.enabled);
+
+    // Upgrade migration: even if a prior pre-migration build persisted `enabled: true` without
+    // `lyrics_quality_badge_default_off_migrated: true`, loading migrates it to OFF once while
+    // preserving explicit user opt-in once migrated.
+    {
+        let mig_dir = crate::paths::ScopedTestDataDir::temp_unique("quality-badge-upgrade-mig");
+        let mig_path = mig_dir.root().join("settings_v2.json");
+        std::fs::write(
+            &mig_path,
+            r#"{"storefront":"cn","lyrics_audio_quality_badge":{"enabled":true}}"#,
+        )
+        .expect("write pre-migration settings");
+        let loaded = AppSettings::load_from_paths(&[mig_path.clone()]).expect("load migrated");
+        assert!(
+            !loaded.lyrics_audio_quality_badge.enabled,
+            "Upgrading from pre-migration settings must not auto-enable audio quality badge"
+        );
+        assert!(loaded.lyrics_quality_badge_default_off_migrated);
+        let mut opted_in = loaded;
+        opted_in.lyrics_audio_quality_badge.enabled = true;
+        opted_in.save_to_paths(&[mig_path.clone()]);
+        let reloaded = AppSettings::load_from_paths(&[mig_path]).expect("reload opted-in");
+        assert!(
+            reloaded.lyrics_audio_quality_badge.enabled,
+            "Explicitly enabling badge after migration must persist across restarts"
+        );
+    }
+
+    let mut custom_s = AppSettings::default();
+    custom_s.lyrics_audio_quality_badge = AudioQualityBadgeConfig {
+        enabled: true,
+        show_icon: false,
+        show_codec: true,
+        show_spec: false,
+        show_bitrate: true,
+        lossless_icon_style: QualityIconStyle::Diamond,
+        hires_icon_style: QualityIconStyle::Badge,
+        hires_icon_gold: false,
+        show_border: true,
+        fill_opacity_pct: 20,
+        fill_color: QualityBadgeFillColor::Cyan,
+    };
+    let rt_json = serde_json::to_string(&custom_s).expect("serialize settings");
+    let rt: AppSettings = serde_json::from_str(&rt_json).expect("deserialize settings");
+    assert_eq!(rt.lyrics_audio_quality_badge, custom_s.lyrics_audio_quality_badge);
+
+    // 3. Real Direct2D offscreen visual proof across Settings, Wide/Narrow Lyrics, Morph, and Popovers
+    let _sandbox = crate::paths::ScopedTestDataDir::temp_unique("dec18-polish");
+    let prev_light = Theme::is_light();
+    let prev_lang = i18n::active_language();
+    Theme::set_light_mode(false);
+    i18n::set_active_language(AppLanguage::ZhCn);
+
+    let out_dir = std::env::var_os("AM_DEC18_POLISH_PROOF").map(std::path::PathBuf::from);
+    if let Some(d) = &out_dir {
+        let _ = std::fs::create_dir_all(d);
+    }
+
+    let (hwnd, com_init, mut r) = create_offscreen_test_renderer(w!("AMLightDec18Polish"));
+    let err_before = r.total_d2d_end_draw_errors();
+    let mut ui = AppUi::new(0);
+    ui.settings.reduce_motion = false;
+    ui.settings.lyrics_audio_quality_badge = AudioQualityBadgeConfig {
+        enabled: true,
+        show_icon: true,
+        show_codec: true,
+        show_spec: true,
+        show_bitrate: true,
+        lossless_icon_style: QualityIconStyle::Wave,
+        hires_icon_style: QualityIconStyle::Badge,
+        hires_icon_gold: true,
+        show_border: false,
+        fill_opacity_pct: 0,
+        fill_color: QualityBadgeFillColor::Auto,
+    };
+    ui.lyrics_view.audio_quality_badge_cfg = ui.settings.lyrics_audio_quality_badge;
+    ui.smtc.active = true;
+    ui.smtc.status = "Playing".to_string();
+    ui.smtc.title = "夜曲 (Hi-Res Master)".to_string();
+    ui.smtc.artist = "周杰伦".to_string();
+    ui.smtc.album = "十一月的萧邦".to_string();
+    ui.smtc.adam_id = Some("12345678".to_string());
+    ui.smtc.position_sec = 42.0;
+    ui.smtc.duration_sec = 226.0;
+    ui.smtc.audio_quality = Some("Hi-Res 无损 ALAC · 24-bit/192 kHz · 4608 kbps".to_string());
+    ui.smtc.stream_specs = Some(StreamAudioSpecs {
+        codec: "ALAC".to_string(),
+        sample_rate_hz: 192_000,
+        bit_depth: Some(24),
+        bitrate_kbps: 4608,
+        hires_catalog_trait: true,
+        ..Default::default()
+    });
+    ui.current_lyrics = Some(ParsedLyrics {
+        lines: vec![
+            LyricLine {
+                start_sec: 35.0,
+                end_sec: 41.0,
+                text: "一群嗜血的蚂蚁 被腐肉所吸引".to_string(),
+                translation: Some("A swarm of bloodthirsty ants drawn to decay".to_string()),
+                ..Default::default()
+            },
+            LyricLine {
+                start_sec: 41.0,
+                end_sec: 47.0,
+                text: "我面无表情 看孤独的风景".to_string(),
+                translation: Some("Expressionless, I watch the lonely scenery".to_string()),
+                ..Default::default()
+            },
+            LyricLine {
+                start_sec: 47.0,
+                end_sec: 53.0,
+                text: "失去你 爱恨开始分明".to_string(),
+                translation: Some("Losing you makes love and hate unmistakable".to_string()),
+                ..Default::default()
+            },
+        ],
+        is_syllable_synced: false,
+        ..Default::default()
+    });
+    ui.current_lyrics_key = "proof-nocturne".to_string();
+    ui.hybrid_queue = vec![
+        AgentTrackInput {
+            id: "12345678".to_string(),
+            name: "夜曲 (Hi-Res Master)".to_string(),
+            artist_name: "周杰伦".to_string(),
+            album_name: "十一月的萧邦".to_string(),
+            duration_sec: 226.0,
+            ..Default::default()
+        },
+        AgentTrackInput {
+            id: "87654321".to_string(),
+            name: "晴天".to_string(),
+            artist_name: "周杰伦".to_string(),
+            album_name: "叶惠美".to_string(),
+            duration_sec: 269.0,
+            ..Default::default()
+        },
+    ];
+
+    // Shot 1: Standalone Frameless Settings Window (Lyrics section with new Audio Quality controls)
+    {
+        r.resize(980, 720, 1.0);
+        let mut surface = SettingsSurface::default();
+        ui.pending_settings_section = Some(settings_nav::SettingsSectionId::Lyrics);
+        surface.open(&mut ui);
+        surface.draw_ex(&mut ui, &mut r, false);
+        surface.wheel(&mut ui, -3.5);
+        for _ in 0..45 {
+            surface.draw_ex(&mut ui, &mut r, false);
+        }
+        if let Some(d) = &out_dir {
+            r.save_backbuffer_to_png(&d.join("01_settings_frameless_lyrics_quality.png"))
+                .expect("save 01");
+        }
+    }
+
+    // Shot 2: Wide Lyrics Mode (1280x800) with Unified Hi-Res Quality Badge
+    r.resize(1280, 800, 1.0);
+    ui.show_lyrics_overlay = true;
+    ui.lyrics_open_spring.snap(1.0);
+    ui.lyrics_view.show_lyrics = true;
+    ui.lyrics_view.show_queue = false;
+    for _ in 0..24 {
+        ui.step_and_render_ex(&mut r, 1.0 / 60.0, false);
+    }
+    if let Some(d) = &out_dir {
+        r.save_backbuffer_to_png(&d.join("02_lyrics_wide_unified_quality_badge.png"))
+            .expect("save 02");
+    }
+
+    // Shot 3: Wide -> Narrow Smooth Layout Morph (mid-transition frame)
+    r.resize(480, 760, 1.0);
+    for _ in 0..6 {
+        ui.step_and_render_ex(&mut r, 1.0 / 60.0, false);
+    }
+    let morph_v = ui.lyrics_view.portrait_mode_spring.value;
+    assert!(
+        morph_v > 0.08 && morph_v < 0.95,
+        "wide -> narrow must transition smoothly via portrait_mode_spring (got {morph_v})"
+    );
+    if let Some(d) = &out_dir {
+        r.save_backbuffer_to_png(&d.join("03_lyrics_wide_to_narrow_morph_mid.png"))
+            .expect("save 03");
+    }
+
+    // Settle into narrow mode with cover-only hero, then click Show Lyrics -> blur fade-in
+    ui.lyrics_view.show_lyrics = false;
+    ui.lyrics_view.show_queue = false;
+    for _ in 0..45 {
+        ui.step_and_render_ex(&mut r, 1.0 / 60.0, false);
+    }
+    assert!(ui.lyrics_view.portrait_mode_spring.value > 0.98);
+    assert!(ui.lyrics_view.compact_detail_spring.value < 0.05);
+
+    // Click Show Lyrics -> verify blur-fade-in (`lyrics_reveal_progress` restarts + springs animate)
+    ui.lyrics_view.show_lyrics = true;
+    ui.step_and_render_ex(&mut r, 1.0 / 60.0, false);
+    for _ in 0..5 {
+        ui.step_and_render_ex(&mut r, 1.0 / 60.0, false);
+    }
+    assert!(
+        ui.lyrics_view.lyrics_reveal_progress < 0.85,
+        "opening lyrics in narrow mode must trigger blur-fade-in reveal (got {})",
+        ui.lyrics_view.lyrics_reveal_progress
+    );
+    if let Some(d) = &out_dir {
+        r.save_backbuffer_to_png(&d.join("04_lyrics_narrow_blur_fade_mid.png"))
+            .expect("save 04");
+    }
+
+    for _ in 0..50 {
+        ui.step_and_render_ex(&mut r, 1.0 / 60.0, false);
+    }
+    if let Some(d) = &out_dir {
+        r.save_backbuffer_to_png(&d.join("05_lyrics_narrow_settled_quality_badge.png"))
+            .expect("save 05");
+    }
+
+    // Click Queue in narrow mode -> verify smooth fade-in via queue_panel_spring
+    ui.lyrics_view.show_queue = true;
+    for _ in 0..6 {
+        ui.step_and_render_ex(&mut r, 1.0 / 60.0, false);
+    }
+    let q_mid = ui.lyrics_view.queue_panel_spring.value;
+    assert!(
+        q_mid > 0.05 && q_mid < 0.95,
+        "opening queue in narrow mode must fade in smoothly (got {q_mid})"
+    );
+    if let Some(d) = &out_dir {
+        r.save_backbuffer_to_png(&d.join("06_lyrics_narrow_queue_fade_mid.png"))
+            .expect("save 06");
+    }
+
+    // Shot 7 & 8: Lyrics Three-Dots Floating Popover (LiquidGlassDeliverable style + mid-open bulge)
+    r.resize(1280, 800, 1.0);
+    ui.lyrics_view.show_queue = false;
+    ui.lyrics_view.show_lyrics = true;
+    for _ in 0..45 {
+        ui.step_and_render_ex(&mut r, 1.0 / 60.0, false);
+    }
+    let dots_anchor = ui.lyrics_view.last_draw_dots_btn_rect;
+    ui.context_menu = Some(ContextMenuState::new(
+        dots_anchor,
+        ContextMenuTarget::NowPlaying,
+        true,
+    ));
+    ui.context_menu_open_spring.snap(0.0);
+    ui.context_menu_anim_t = 0.0;
+    AppUi::trigger_open_spring(&mut ui.context_menu_open_spring, false);
+    for _ in 0..6 {
+        ui.step_and_render_ex(&mut r, 1.0 / 60.0, false);
+    }
+    // Verify slower ~520ms linear open timeline (~100ms in -> anim_t ~ 0.19, not yet settled)
+    assert!(
+        ui.context_menu_anim_t > 0.10 && ui.context_menu_anim_t < 0.35,
+        "opening animation should advance smoothly over ~520ms (got {})",
+        ui.context_menu_anim_t
+    );
+    if let Some(d) = &out_dir {
+        r.save_backbuffer_to_png(&d.join("07_more_popover_lyrics_open_mid.png"))
+            .expect("save 07");
+    }
+    for _ in 0..40 {
+        ui.step_and_render_ex(&mut r, 1.0 / 60.0, false);
+    }
+    let np_menu_w = ui.context_menu.as_ref().expect("NowPlaying menu").menu_rect.w;
+    assert!(
+        np_menu_w >= 220.0 && np_menu_w <= 256.0,
+        "NowPlaying popover width should follow demo compact bounds (got {np_menu_w})"
+    );
+    // Open floating cascading "显示与外观选项" submenu matching Artist submenu style
+    ui.execute_action(UiAction::ToggleContextDisplaySubmenu);
+    for _ in 0..25 {
+        ui.step_and_render_ex(&mut r, 1.0 / 60.0, false);
+    }
+    let disp_sub_r = ui.context_menu.as_ref().expect("NowPlaying menu").submenu_rect;
+    assert!(
+        disp_sub_r.w > 150.0 && disp_sub_r.h > 140.0,
+        "Display & Appearance submenu must render as floating cascading popover (got {:?})",
+        disp_sub_r
+    );
+    if let Some(d) = &out_dir {
+        r.save_backbuffer_to_png(&d.join("08_more_popover_lyrics_settled.png"))
+            .expect("save 08");
+    }
+
+    // Shot 9: Mini-Player Three-Dots Floating Popover (compact demo-like width + 2-row Sleep Timer)
+    ui.context_menu = None;
+    ui.closing_context_menu = None;
+    ui.context_menu_open_spring.snap(0.0);
+    ui.context_menu_anim_t = 0.0;
+    ui.show_lyrics_overlay = false;
+    ui.lyrics_open_spring.snap(0.0);
+    ui.show_more_popover = true;
+    ui.more_popover_open_spring.snap(1.0);
+    ui.more_popover_anim_t = 1.0;
+    ui.step_and_render_ex(&mut r, 1.0 / 60.0, false);
+    assert!(
+        ui.more_popover_rect.w >= 220.0 && ui.more_popover_rect.w <= 256.0,
+        "Mini-player more popover width must be compact & demo-like (got {})",
+        ui.more_popover_rect.w
+    );
+    if let Some(d) = &out_dir {
+        r.save_backbuffer_to_png(&d.join("09_more_popover_mini_settled.png"))
+            .expect("save 09");
+    }
+
+    // Shot 10: Near-square small wide-mode window (650x640, no lyrics) keeps generous cover + non-gold Hi-Res badge
+    ui.show_more_popover = false;
+    ui.more_popover_open_spring.snap(0.0);
+    ui.more_popover_anim_t = 0.0;
+    ui.settings.lyrics_audio_quality_badge.hires_icon_gold = false;
+    ui.settings.lyrics_audio_quality_badge.show_border = true;
+    ui.settings.lyrics_audio_quality_badge.fill_opacity_pct = 20;
+    ui.settings.lyrics_audio_quality_badge.fill_color = QualityBadgeFillColor::Cyan;
+    ui.lyrics_view.audio_quality_badge_cfg = ui.settings.lyrics_audio_quality_badge;
+    r.resize(650, 640, 1.0);
+    ui.show_lyrics_overlay = true;
+    ui.lyrics_open_spring.snap(1.0);
+    ui.lyrics_view.show_lyrics = false;
+    ui.lyrics_view.show_queue = false;
+    for _ in 0..45 {
+        ui.step_and_render_ex(&mut r, 1.0 / 60.0, false);
+    }
+    let sq_cov = ui.lyrics_view.last_draw_cover_rect_for_test();
+    assert!(
+        sq_cov.w >= 270.0,
+        "Centered cover in 650x640 near-square window without lyrics must stay generous (got {:.1})",
+        sq_cov.w
+    );
+    if let Some(d) = &out_dir {
+        r.save_backbuffer_to_png(&d.join("10_lyrics_square_no_lyrics_cover_and_monochrome_hires.png"))
+            .expect("save 10");
+    }
+
+    // Shot 11: Wide lyrics flat controls + clicking bottom-right translate button opens 3-item Liquid Glass popover
+    r.resize(1200, 760, 1.0);
+    ui.lyrics_view.show_lyrics = true;
+    ui.lyrics_view.show_queue = false;
+    for _ in 0..35 {
+        ui.step_and_render_ex(&mut r, 1.0 / 60.0, false);
+    }
+    let tr_btn = ui.lyrics_view.last_draw_translate_btn_rect;
+    assert!(tr_btn.w > 20.0 && tr_btn.h > 20.0, "Translate button rect recorded");
+    ui.handle_lyrics_action(LyricsHitAction::OpenTranslationMenu(tr_btn));
+    assert!(matches!(
+        ui.context_menu.as_ref().map(|m| &m.target),
+        Some(ContextMenuTarget::LyricsTranslate)
+    ));
+    ui.context_menu_open_spring.snap(1.0);
+    ui.context_menu_anim_t = 1.0;
+    ui.step_and_render_ex(&mut r, 1.0 / 60.0, false);
+    assert!(
+        ui.hit_regions
+            .iter()
+            .any(|h| matches!(h.action, UiAction::ToggleLyricsShowTranslation)),
+        "Translate popover must expose translation toggle"
+    );
+    assert!(
+        ui.hit_regions
+            .iter()
+            .any(|h| matches!(h.action, UiAction::ToggleLyricsShowRomaji)),
+        "Translate popover must expose pronunciation/romaji toggle"
+    );
+    assert!(
+        ui.hit_regions.iter().any(|h| matches!(
+            h.action,
+            UiAction::OpenSettingsSubpage(settings_nav::SettingsSectionId::Lyrics)
+        )),
+        "Translate popover must expose go-to-settings item"
+    );
+    if let Some(d) = &out_dir {
+        r.save_backbuffer_to_png(&d.join("11_lyrics_translate_popover.png"))
+            .expect("save 11");
+    }
+    // Verify toggling romaji keeps popover open and updates both settings & lyrics_view
+    assert!(ui.settings.lyrics_show_romaji && ui.lyrics_view.show_romaji);
+    ui.execute_action(UiAction::ToggleLyricsShowRomaji);
+    assert!(!ui.settings.lyrics_show_romaji && !ui.lyrics_view.show_romaji);
+    assert!(
+        ui.context_menu.is_some(),
+        "Toggling pronunciation inside translate popover keeps popover open"
+    );
+    ui.context_menu = None;
+    ui.closing_context_menu = None;
+
+    assert_eq!(
+        r.total_d2d_end_draw_errors(),
+        err_before,
+        "Zero Direct2D EndDraw errors allowed across all offscreen proofs"
+    );
+
+    Theme::set_light_mode(prev_light);
+    i18n::set_active_language(prev_lang);
+    drop(r);
     destroy_offscreen_test_window(hwnd, com_init);
 }

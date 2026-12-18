@@ -48,8 +48,9 @@ const MF_SOURCE_READERF_ENDOFSTREAM: u32 = 0x0000_0002;
 const MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED: u32 = 0x0000_0020;
 const MF_SOURCE_READERF_STREAMTICK: u32 = 0x0000_0100;
 
-static STREAM_HTTP: Lazy<reqwest::Client> =
-    Lazy::new(|| crate::http_client::cdn_media().clone());
+fn stream_http_client() -> std::sync::Arc<reqwest::Client> {
+    crate::http_client::cdn_media()
+}
 
 static WAKE_HWND: AtomicUsize = AtomicUsize::new(0);
 static NATIVE_STATE_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -1776,7 +1777,7 @@ async fn download_stream_to_cache_with_key_for_gen(
                 return Err(format!("{STREAM_DOWNLOAD_CANCELLED_PREFIX}superseded"));
             }
             let req = apply_stream_headers(
-                STREAM_HTTP.get(cand_url),
+                stream_http_client().get(cand_url),
                 &referer,
                 cookie.as_deref(),
                 &extra_headers,
@@ -2657,7 +2658,7 @@ async fn send_upstream_with_failover(
         let idx = (start_idx + attempt) % total_cands;
         let url = &cfg.candidate_urls[idx];
         let mut req = apply_stream_headers(
-            STREAM_HTTP.request(method.clone(), url),
+            stream_http_client().request(method.clone(), url),
             &cfg.referer,
             cfg.cookie.as_deref(),
             &cfg.extra_headers,
@@ -4143,7 +4144,7 @@ pub async fn probe_progressive_stream(
                 return Err(DOWNLOAD_CANCELLED_ERR.to_string());
             }
             let req = apply_stream_headers(
-                STREAM_HTTP.get(url),
+                stream_http_client().get(url),
                 &referer,
                 cookie.as_deref(),
                 &extra_headers,

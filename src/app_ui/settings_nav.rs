@@ -8,40 +8,47 @@ use crate::theme::{Color, RectF};
 pub const SETTINGS_HOME_CARD_RADIUS: f32 = 16.0;
 pub const SETTINGS_SUBPAGE_HEADER_H: f32 = 46.0;
 pub const CATEGORY_GRID_TWO_COL_BREAKPOINT_W: f32 = 440.0;
+pub const SETTINGS_WINDOW_INITIAL_WIDTH: f32 = 980.0;
+pub const SETTINGS_WINDOW_INITIAL_HEIGHT: f32 = 720.0;
+pub const SETTINGS_WINDOW_MIN_WIDTH: f32 = 760.0;
+pub const SETTINGS_WINDOW_MIN_HEIGHT: f32 = 560.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(usize)]
 pub enum SettingsSectionId {
-    Sources = 0,
-    Audio = 1,
-    Appearance = 2,
-    Performance = 3,
-    Lyrics = 4,
-    Visualizer = 5,
-    About = 6,
+    General = 0,
+    Sources = 1,
+    Audio = 2,
+    Appearance = 3,
+    Performance = 4,
+    Lyrics = 5,
+    Visualizer = 6,
     Plugins = 7,
+    About = 8,
 }
 
 impl SettingsSectionId {
-    pub const COUNT: usize = 8;
+    pub const COUNT: usize = 9;
 
     /// Discriminant-ordered array (indexed by `SettingsSectionId::index()`).
     pub const ALL: [SettingsSectionId; Self::COUNT] = [
+        SettingsSectionId::General,
         SettingsSectionId::Sources,
         SettingsSectionId::Audio,
         SettingsSectionId::Appearance,
         SettingsSectionId::Performance,
         SettingsSectionId::Lyrics,
         SettingsSectionId::Visualizer,
-        SettingsSectionId::About,
         SettingsSectionId::Plugins,
+        SettingsSectionId::About,
     ];
 
     /// Visual display order for the Settings Home 2-column category card grid.
     pub const HOME_ORDER: [SettingsSectionId; Self::COUNT] = [
+        SettingsSectionId::General,
         SettingsSectionId::Sources,
-        SettingsSectionId::Appearance,
         SettingsSectionId::Audio,
+        SettingsSectionId::Appearance,
         SettingsSectionId::Lyrics,
         SettingsSectionId::Visualizer,
         SettingsSectionId::Performance,
@@ -57,13 +64,14 @@ impl SettingsSectionId {
     #[inline]
     pub const fn full_title(self) -> &'static str {
         match self {
-            Self::Sources => "音源与账号登录",
-            Self::Appearance => "外观与材质",
-            Self::Audio => "音频与播放",
+            Self::General => "常规设置",
+            Self::Sources => "音源与账号",
+            Self::Appearance => "外观与主题",
+            Self::Audio => "播放与音频",
             Self::Lyrics => "歌词与桌面歌词",
-            Self::Visualizer => "可视化",
+            Self::Visualizer => "可视化与动态封面",
             Self::Performance => "性能与缓存",
-            Self::Plugins => "插件与扩展",
+            Self::Plugins => "插件",
             Self::About => "关于与更新",
         }
     }
@@ -71,6 +79,7 @@ impl SettingsSectionId {
     #[inline]
     pub const fn short_title(self) -> &'static str {
         match self {
+            Self::General => "常规设置",
             Self::Sources => "音乐源",
             Self::Audio => "音频",
             Self::Appearance => "外观",
@@ -85,6 +94,7 @@ impl SettingsSectionId {
     #[inline]
     pub const fn icon(self) -> SfIcon {
         match self {
+            Self::General => SfIcon::Gear,
             Self::Sources => SfIcon::MusicNote,
             Self::Audio => SfIcon::Speaker,
             Self::Appearance => SfIcon::SparklesOutline,
@@ -99,6 +109,13 @@ impl SettingsSectionId {
     #[inline]
     pub const fn badge_accent(self, is_light: bool) -> Color {
         match self {
+            Self::General => {
+                if is_light {
+                    Color::rgb(71, 85, 105)
+                } else {
+                    Color::rgb(148, 163, 184)
+                }
+            }
             Self::Sources => {
                 if is_light {
                     Color::rgb(225, 45, 74)
@@ -235,6 +252,11 @@ pub struct SettingsNavState {
     pub category_card_rects: [RectF; SettingsSectionId::COUNT],
     pub category_grid_height: f32,
     pub disclosures: [bool; SettingsDisclosureSection::COUNT],
+    pub lyrics_font_language_tag: String,
+    pub lyrics_font_language_picker_open: bool,
+    pub lyrics_font_show_all: bool,
+    pub lyrics_font_language_query: String,
+    pub lyrics_font_language_search_focused: bool,
 }
 
 impl Default for SettingsNavState {
@@ -255,6 +277,11 @@ impl SettingsNavState {
             category_card_rects: [RectF::default(); SettingsSectionId::COUNT],
             category_grid_height: 310.0,
             disclosures: [false; SettingsDisclosureSection::COUNT],
+            lyrics_font_language_tag: "ja".to_string(),
+            lyrics_font_language_picker_open: false,
+            lyrics_font_show_all: false,
+            lyrics_font_language_query: String::new(),
+            lyrics_font_language_search_focused: false,
         }
     }
 
@@ -276,12 +303,22 @@ impl SettingsNavState {
     #[inline]
     pub fn toggle_disclosure(&mut self, sec: SettingsDisclosureSection) {
         let idx = sec.index();
-        self.disclosures[idx] = !self.disclosures[idx];
+        self.set_disclosure_open(sec, !self.disclosures[idx]);
     }
 
     #[inline]
     pub fn set_disclosure_open(&mut self, sec: SettingsDisclosureSection, open: bool) {
         self.disclosures[sec.index()] = open;
+        if sec == SettingsDisclosureSection::LyricsTypography && !open {
+            self.close_language_picker();
+        }
+    }
+
+    pub(super) fn close_language_picker(&mut self) {
+        self.lyrics_font_language_picker_open = false;
+        self.lyrics_font_show_all = false;
+        self.lyrics_font_language_search_focused = false;
+        self.lyrics_font_language_query.clear();
     }
 
     /// Computes the Settings Home category grid layout, indexed by `SettingsSectionId::index()`
@@ -362,6 +399,7 @@ impl SettingsNavState {
             self.home_scroll_y = (*scroll_y).max(0.0);
         }
         let changed = self.active_subpage != Some(section);
+        self.close_language_picker();
         self.active_subpage = Some(section);
         *scroll_y = 0.0;
         *scroll_target_y = 0.0;
@@ -376,6 +414,7 @@ impl SettingsNavState {
     }
 
     pub fn open_subpage_instant(&mut self, section: SettingsSectionId) {
+        self.close_language_picker();
         self.active_subpage = Some(section);
         self.subpage_trans_dir = 1.0;
         self.subpage_trans_spring.snap(1.0);
@@ -393,6 +432,7 @@ impl SettingsNavState {
         }
         self.active_subpage = None;
         let restored = self.home_scroll_y.max(0.0);
+        self.close_language_picker();
         *scroll_y = restored;
         *scroll_target_y = restored;
         *scroll_vel_y = 0.0;

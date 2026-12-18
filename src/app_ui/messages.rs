@@ -1244,6 +1244,55 @@ impl AppUi {
                         self.set_banner(format!("导入歌词字体失败: {err_msg}"), true);
                     }
                 },
+                AsyncMsg::LyricsLatinCustomFontImported(res) => match res {
+                    Ok((managed_path, family)) => {
+                        self.settings
+                            .lyrics_font_style
+                            .lyrics_latin_custom_font_path =
+                            managed_path.to_string_lossy().to_string();
+                        self.settings
+                            .lyrics_font_style
+                            .lyrics_latin_custom_font_family = family.clone();
+                        self.settings.lyrics_font_style =
+                            self.settings.lyrics_font_style.normalized();
+                        let _ = renderer.set_lyrics_font_style(&self.settings.lyrics_font_style);
+                        self.lyrics_view.invalidate_layout_cache();
+                        self.save_settings();
+                        self.set_banner(format!("已导入西文歌词字体：{family}"), false);
+                    }
+                    Err(err_msg) => {
+                        self.set_banner(format!("导入西文歌词字体失败: {err_msg}"), true);
+                    }
+                },
+                AsyncMsg::LyricsLanguageCustomFontImported {
+                    language_tag,
+                    result,
+                } => match result {
+                    Ok((managed_path, family)) => {
+                        let profile = crate::d2d_renderer::LanguageLyricsFont {
+                            language_tag: language_tag.clone(),
+                            font_path: managed_path.to_string_lossy().into_owned(),
+                            font_family: family.clone(),
+                        };
+                        let fonts = &mut self.settings.lyrics_font_style.language_fonts;
+                        if let Some(existing) = fonts.iter_mut().find(|font| {
+                            font.language_tag.eq_ignore_ascii_case(&language_tag)
+                        }) {
+                            *existing = profile;
+                        } else {
+                            fonts.push(profile);
+                        }
+                        self.settings.lyrics_font_style =
+                            self.settings.lyrics_font_style.normalized();
+                        let _ = renderer.set_lyrics_font_style(&self.settings.lyrics_font_style);
+                        self.lyrics_view.invalidate_layout_cache();
+                        self.save_settings();
+                        self.set_banner(format!("已导入自定义歌词字体：{family}"), false);
+                    }
+                    Err(error) => {
+                        self.set_banner(format!("导入歌词字体失败: {error}"), true);
+                    }
+                },
                 AsyncMsg::AmUploadAudioFilesPicked {
                     target_playlist_id: _,
                     paths,

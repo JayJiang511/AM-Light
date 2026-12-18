@@ -882,6 +882,8 @@ pub fn parse_plugin_lyrics_doc(
                         start_sec,
                         end_sec,
                         text,
+                        language: None,
+                        language_spans: Vec::new(),
                         syllables,
                         word_cjk_units,
                         char_units,
@@ -891,6 +893,7 @@ pub fn parse_plugin_lyrics_doc(
                         bg_word_cjk_units: Vec::new(),
                         bg_char_units: Vec::new(),
                         translation: clean_opt_text(pl.translation),
+                        translation_language: None,
                         romaji: clean_opt_text(pl.romaji),
                         is_duet_secondary: is_secondary_vocal(pl.vocal_part.as_deref()),
                         is_rtl,
@@ -2273,6 +2276,7 @@ am.register({
         assert_eq!(frame.secondary, Some("你好"));
 
         let style = DesktopLyricsStyle::default();
+        let fonts = crate::desktop_lyrics::DesktopLyricsFonts::default();
         let (w, h) = overlay_size_px(style.font_size, 1.0);
         let mut renderer = OverlayRenderer::new().expect("overlay renderer");
         renderer
@@ -2281,6 +2285,7 @@ am.register({
                 height_px: h as u32,
                 scale: 1.0,
                 style,
+                fonts: &fonts,
                 frame,
                 track: Some(&track),
                 hover_t: 0.0,

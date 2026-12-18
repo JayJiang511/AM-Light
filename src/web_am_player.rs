@@ -29,7 +29,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_GETTEXTLENGTH, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
 };
 
-static WEB_AM_HTTP: Lazy<reqwest::Client> =
+static WEB_AM_HTTP: Lazy<std::sync::Arc<reqwest::Client>> =
     Lazy::new(|| crate::http_client::local_cdp().clone());
 
 static WAKE_HWND: AtomicUsize = AtomicUsize::new(0);

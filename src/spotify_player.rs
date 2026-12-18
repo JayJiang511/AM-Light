@@ -55,11 +55,12 @@ const IDLE_SHUTDOWN_SECS: u64 = 300; // 5 minutes
 const PREFETCH_TTL_SECS: u64 = 600; // 10 minutes
 const MIRROR_TTL_SECS: u64 = 23 * 3600;
 
-static CDP_LOCAL_HTTP: Lazy<reqwest::Client> =
+static CDP_LOCAL_HTTP: Lazy<std::sync::Arc<reqwest::Client>> =
     Lazy::new(|| crate::http_client::local_cdp().clone());
 
-static CDN_HTTP: Lazy<reqwest::Client> =
-    Lazy::new(|| crate::http_client::spotify_cdn_media().clone());
+fn spotify_cdn_http_client() -> std::sync::Arc<reqwest::Client> {
+    crate::http_client::spotify_cdn_media()
+}
 
 static WAKE_HWND: AtomicUsize = AtomicUsize::new(0);
 static SPOTIFY_ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -883,7 +884,7 @@ async fn fetch_segment_bytes(
     let range_hdr = byte_range.map(|(s, e)| format!("bytes={s}-{e}"));
 
     let try_url = |u: String, rh: Option<String>| async move {
-        let mut req = CDN_HTTP.get(&u);
+        let mut req = spotify_cdn_http_client().get(&u);
         if let Some(r) = rh {
             req = req.header("Range", r);
         }

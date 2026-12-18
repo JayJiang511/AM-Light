@@ -9,7 +9,7 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicIsize, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 const AM_LIGHT_EXE_BYTES: &[u8] =
@@ -117,6 +117,33 @@ static H_INSTALL_BTN: AtomicIsize = AtomicIsize::new(0);
 static H_FONT_TITLE: AtomicIsize = AtomicIsize::new(0);
 static H_FONT_BODY: AtomicIsize = AtomicIsize::new(0);
 static GUI_AM_UPGRADE_NOTICE: OnceLock<Option<String>> = OnceLock::new();
+static PENDING_GUI_LAUNCH: Mutex<Option<PendingGuiLaunch>> = Mutex::new(None);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PendingGuiLaunch {
+    target_exe: PathBuf,
+    work_dir: PathBuf,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum GuiPostInstallAction {
+    CloseAndLaunch(PendingGuiLaunch),
+    ShowSummaryAndClose(String),
+}
+
+fn set_pending_gui_launch(pending: Option<PendingGuiLaunch>) {
+    let mut slot = PENDING_GUI_LAUNCH
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    *slot = pending;
+}
+
+fn take_pending_gui_launch() -> Option<PendingGuiLaunch> {
+    let mut slot = PENDING_GUI_LAUNCH
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    slot.take()
+}
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -1247,7 +1274,6 @@ struct InstallOpts {
     dir: PathBuf,
     desktop_shortcut: bool,
     startmenu_shortcut: bool,
-    launch_after: bool,
     register_app: bool,
     auto_download_silent_install: Option<bool>,
     write_summary: bool,
@@ -1402,12 +1428,100 @@ fn perform_install(opts: &InstallOpts) -> Result<PathBuf, String> {
         write_install_summary_txt(&opts.dir, APP_VERSION, am_ver);
     }
 
-    if opts.launch_after {
-        let _ = std::process::Command::new(&target_exe)
-            .current_dir(&opts.dir)
-            .spawn();
-    }
     Ok(target_exe)
+}
+
+fn launch_installed_app(target_exe: &Path, work_dir: &Path) -> Result<(), String> {
+    std::process::Command::new(target_exe)
+        .current_dir(work_dir)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| {
+            format!(
+                "AM Light 已成功安装到：\n{}\n\n但自动启动失败（{}）：{e}",
+                work_dir.display(),
+                target_exe.display()
+            )
+        })
+}
+
+fn plan_gui_post_install(
+    launch_after: bool,
+    target_exe: PathBuf,
+    install_dir: &Path,
+    am_ver: Option<(u16, u16, u16, u16)>,
+) -> GuiPostInstallAction {
+    if launch_after {
+        GuiPostInstallAction::CloseAndLaunch(PendingGuiLaunch {
+            target_exe,
+            work_dir: install_dir.to_path_buf(),
+        })
+    } else {
+        GuiPostInstallAction::ShowSummaryAndClose(build_install_complete_message(
+            APP_VERSION,
+            install_dir,
+            am_ver,
+        ))
+    }
+}
+
+unsafe fn complete_gui_install_on_window<F>(
+    hwnd: *mut c_void,
+    h_stat: *mut c_void,
+    launch_after: bool,
+    target_exe: PathBuf,
+    install_dir: &Path,
+    am_ver: Option<(u16, u16, u16, u16)>,
+    mut show_summary: F,
+) where
+    F: FnMut(*mut c_void, &str),
+{
+    if !h_stat.is_null() {
+        let _ = SetWindowTextW(h_stat, to_w("安装成功！").as_ptr());
+    }
+    match plan_gui_post_install(launch_after, target_exe, install_dir, am_ver) {
+        GuiPostInstallAction::CloseAndLaunch(pending) => {
+            set_pending_gui_launch(Some(pending));
+            let _ = DestroyWindow(hwnd);
+        }
+        GuiPostInstallAction::ShowSummaryAndClose(complete_msg) => {
+            set_pending_gui_launch(None);
+            show_summary(hwnd, &complete_msg);
+            let _ = DestroyWindow(hwnd);
+        }
+    }
+}
+
+fn finish_pending_gui_launch<F>(mut on_error: F) -> Result<bool, String>
+where
+    F: FnMut(&str),
+{
+    let Some(pending) = take_pending_gui_launch() else {
+        return Ok(false);
+    };
+    match launch_installed_app(&pending.target_exe, &pending.work_dir) {
+        Ok(()) => Ok(true),
+        Err(err) => {
+            on_error(&err);
+            Err(err)
+        }
+    }
+}
+
+fn complete_silent_install<F>(
+    install_result: Result<PathBuf, String>,
+    install_dir: &Path,
+    launch_after: bool,
+    mut launch_fn: F,
+) -> Result<(), String>
+where
+    F: FnMut(&Path, &Path) -> Result<(), String>,
+{
+    let target_exe = install_result?;
+    if launch_after {
+        launch_fn(&target_exe, install_dir)?;
+    }
+    Ok(())
 }
 
 fn build_elevated_silent_update_args(
@@ -1908,13 +2022,13 @@ unsafe extern "system" fn setup_wnd_proc(
                     };
                     let auto_upd = SendMessageW(h_chk_u, BM_GETCHECK, 0, 0)
                         == BST_CHECKED as isize;
+                    let launch_after =
+                        SendMessageW(h_chk_l, BM_GETCHECK, 0, 0) == BST_CHECKED as isize;
                     let opts = InstallOpts {
                         dir,
                         desktop_shortcut: SendMessageW(h_chk_d, BM_GETCHECK, 0, 0)
                             == BST_CHECKED as isize,
                         startmenu_shortcut: SendMessageW(h_chk_s, BM_GETCHECK, 0, 0)
-                            == BST_CHECKED as isize,
-                        launch_after: SendMessageW(h_chk_l, BM_GETCHECK, 0, 0)
                             == BST_CHECKED as isize,
                         register_app: true,
                         auto_download_silent_install: Some(auto_upd),
@@ -1926,18 +2040,28 @@ unsafe extern "system" fn setup_wnd_proc(
                     UpdateWindow(hwnd);
 
                     match perform_install(&opts) {
-                        Ok(_) => {
-                            let _ = SetWindowTextW(h_stat, to_w("安装成功！").as_ptr());
-                            let am_ver = detect_installed_apple_music_version();
-                            let complete_msg =
-                                build_install_complete_message(APP_VERSION, &opts.dir, am_ver);
-                            MessageBoxW(
+                        Ok(target_exe) => {
+                            let am_ver = if launch_after {
+                                None
+                            } else {
+                                detect_installed_apple_music_version()
+                            };
+                            complete_gui_install_on_window(
                                 hwnd,
-                                to_w(&complete_msg).as_ptr(),
-                                to_w("安装完成").as_ptr(),
-                                MB_OK | MB_ICONINFORMATION,
+                                h_stat,
+                                launch_after,
+                                target_exe,
+                                &opts.dir,
+                                am_ver,
+                                |owner, complete_msg| {
+                                    MessageBoxW(
+                                        owner,
+                                        to_w(complete_msg).as_ptr(),
+                                        to_w("安装完成").as_ptr(),
+                                        MB_OK | MB_ICONINFORMATION,
+                                    );
+                                },
                             );
-                            let _ = DestroyWindow(hwnd);
                         }
                         Err(e) => {
                             let _ = EnableWindow(h_btn, 1);
@@ -2002,6 +2126,7 @@ unsafe extern "system" fn setup_wnd_proc(
 }
 
 fn run_gui_installer() {
+    set_pending_gui_launch(None);
     unsafe {
         let _ = CoInitializeEx(null_mut(), 2);
         let icc = INITCOMMONCONTROLSEX {
@@ -2074,6 +2199,15 @@ fn run_gui_installer() {
             let _ = DispatchMessageW(&msg);
         }
         CoUninitialize();
+
+        let _ = finish_pending_gui_launch(|err| {
+            MessageBoxW(
+                null_mut(),
+                to_w(err).as_ptr(),
+                to_w("启动失败").as_ptr(),
+                MB_OK | MB_ICONERROR,
+            );
+        });
     }
 }
 
@@ -2185,16 +2319,23 @@ fn main() {
     }
 
     if silent {
+        let launch_after = !no_launch;
         let opts = InstallOpts {
             dir: dir_override.or(target_dir_override).unwrap_or_else(default_install_dir),
             desktop_shortcut: !no_shortcuts,
             startmenu_shortcut: !no_shortcuts,
-            launch_after: !no_launch,
             register_app: !no_shortcuts,
             auto_download_silent_install: None,
             write_summary: true,
         };
-        if perform_install(&opts).is_err() {
+        if complete_silent_install(
+            perform_install(&opts),
+            &opts.dir,
+            launch_after,
+            launch_installed_app,
+        )
+        .is_err()
+        {
             std::process::exit(1);
         }
         return;
@@ -2396,5 +2537,220 @@ mod tests {
             bad_body[32] ^= 0xFF;
         }
         assert!(decode_embedded_payload(&bad_body).is_err());
+    }
+
+    static GUI_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn IsWindow(hwnd: *mut c_void) -> i32;
+    }
+
+    unsafe extern "system" fn test_hidden_wnd_proc(
+        hwnd: *mut c_void,
+        msg: u32,
+        w_param: usize,
+        l_param: isize,
+    ) -> isize {
+        if msg == WM_DESTROY {
+            PostQuitMessage(0);
+            return 0;
+        }
+        DefWindowProcW(hwnd, msg, w_param, l_param)
+    }
+
+    unsafe fn create_hidden_test_window() -> *mut c_void {
+        let hinst = GetModuleHandleW(null());
+        let cls_name = to_w("AMLightInstallerTestHiddenWnd");
+        let wc = WNDCLASSEXW {
+            cb_size: size_of::<WNDCLASSEXW>() as u32,
+            style: 0,
+            lpfn_wnd_proc: test_hidden_wnd_proc,
+            cb_cls_extra: 0,
+            cb_wnd_extra: 0,
+            h_instance: hinst,
+            h_icon: null_mut(),
+            h_cursor: null_mut(),
+            hbr_background: null_mut(),
+            lpsz_menu_name: null(),
+            lpsz_class_name: cls_name.as_ptr(),
+            h_icon_sm: null_mut(),
+        };
+        let _ = RegisterClassExW(&wc);
+        let hwnd = CreateWindowExW(
+            0,
+            cls_name.as_ptr(),
+            to_w("AM Light Test Hidden").as_ptr(),
+            0,
+            0,
+            0,
+            1,
+            1,
+            null_mut(),
+            null_mut(),
+            hinst,
+            null_mut(),
+        );
+        assert!(!hwnd.is_null(), "hidden test window must be created");
+        hwnd
+    }
+
+    unsafe fn drain_message_loop_until_quit() {
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            let _ = TranslateMessage(&msg);
+            let _ = DispatchMessageW(&msg);
+        }
+    }
+
+    #[test]
+    fn gui_checked_launch_closes_window_before_spawning_without_summary_dialog() {
+        let _guard = GUI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        set_pending_gui_launch(None);
+
+        let fake_target = PathBuf::from(r"C:\Windows\System32\rundll32.exe");
+        assert!(
+            fake_target.exists(),
+            "expected harmless Windows GUI binary at {}",
+            fake_target.display()
+        );
+        let work_dir = std::env::temp_dir();
+        let mut summary_shown = false;
+        let mut error_shown = false;
+
+        unsafe {
+            let hwnd = create_hidden_test_window();
+            assert_ne!(IsWindow(hwnd), 0);
+
+            complete_gui_install_on_window(
+                hwnd,
+                null_mut(),
+                true,
+                fake_target.clone(),
+                &work_dir,
+                None,
+                |_, _| {
+                    summary_shown = true;
+                },
+            );
+
+            assert!(!summary_shown, "checked launch must skip completion MessageBox");
+            drain_message_loop_until_quit();
+            assert_eq!(
+                IsWindow(hwnd),
+                0,
+                "installer window must already be closed before spawning target"
+            );
+        }
+
+        let launch_res = finish_pending_gui_launch(|_| {
+            error_shown = true;
+        });
+        assert_eq!(launch_res, Ok(true));
+        assert!(!error_shown);
+        assert_eq!(take_pending_gui_launch(), None);
+    }
+
+    #[test]
+    fn gui_checked_launch_surfaces_spawn_failure_after_closing_window() {
+        let _guard = GUI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        set_pending_gui_launch(None);
+
+        let work_dir = std::env::temp_dir();
+        let missing_target = work_dir.join("am-light-nonexistent-launch-target-999999.exe");
+        let mut summary_shown = false;
+        let mut reported_error: Option<String> = None;
+
+        unsafe {
+            let hwnd = create_hidden_test_window();
+            assert_ne!(IsWindow(hwnd), 0);
+
+            complete_gui_install_on_window(
+                hwnd,
+                null_mut(),
+                true,
+                missing_target.clone(),
+                &work_dir,
+                None,
+                |_, _| {
+                    summary_shown = true;
+                },
+            );
+            assert!(!summary_shown);
+            drain_message_loop_until_quit();
+            assert_eq!(IsWindow(hwnd), 0);
+        }
+
+        let launch_res = finish_pending_gui_launch(|err| {
+            reported_error = Some(err.to_string());
+        });
+        assert!(launch_res.is_err());
+        let err_text = reported_error.expect("launch failure must invoke error callback");
+        assert!(err_text.contains(&missing_target.to_string_lossy().into_owned()));
+        assert!(err_text.contains(&work_dir.to_string_lossy().into_owned()));
+    }
+
+    #[test]
+    fn gui_unchecked_launch_preserves_completion_summary_and_skips_spawn() {
+        let _guard = GUI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        set_pending_gui_launch(None);
+
+        let dir = Path::new(r"C:\Users\Test\AppData\Local\Programs\AM-Light");
+        let target = dir.join("AM-Light.exe");
+        let mut captured_summary: Option<String> = None;
+
+        unsafe {
+            let hwnd = create_hidden_test_window();
+            assert_ne!(IsWindow(hwnd), 0);
+
+            complete_gui_install_on_window(
+                hwnd,
+                null_mut(),
+                false,
+                target,
+                dir,
+                Some((1, 1536, 28741, 0)),
+                |owner, msg| {
+                    assert_eq!(owner, hwnd);
+                    captured_summary = Some(msg.to_string());
+                },
+            );
+            drain_message_loop_until_quit();
+            assert_eq!(IsWindow(hwnd), 0);
+        }
+
+        let summary = captured_summary.expect("unchecked launch must show completion summary");
+        assert!(summary.contains(APP_VERSION));
+        assert!(summary.contains(&dir.to_string_lossy().into_owned()));
+        assert!(summary.contains("1.1536.28741.0"));
+        assert_eq!(finish_pending_gui_launch(|_| {}), Ok(false));
+    }
+
+    #[test]
+    fn silent_install_respects_no_launch_flag_and_propagates_launch_failure() {
+        let dir = Path::new(r"C:\Users\Test\AppData\Local\Programs\AM-Light");
+        let target = dir.join("AM-Light.exe");
+
+        let mut launched = false;
+        let res_no_launch =
+            complete_silent_install(Ok(target.clone()), dir, false, |_, _| {
+                launched = true;
+                Ok(())
+            });
+        assert_eq!(res_no_launch, Ok(()));
+        assert!(!launched, "--no-launch must not spawn");
+
+        let mut seen: Option<(PathBuf, PathBuf)> = None;
+        let res_launch = complete_silent_install(Ok(target.clone()), dir, true, |exe, cwd| {
+            seen = Some((exe.to_path_buf(), cwd.to_path_buf()));
+            Ok(())
+        });
+        assert_eq!(res_launch, Ok(()));
+        assert_eq!(seen, Some((target.clone(), dir.to_path_buf())));
+
+        let res_fail = complete_silent_install(Ok(target), dir, true, |_, _| {
+            Err("spawn failed".to_string())
+        });
+        assert_eq!(res_fail, Err("spawn failed".to_string()));
     }
 }

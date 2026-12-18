@@ -19,6 +19,135 @@ pub const MAX_FROSTED_GLASS_RESOLUTION: f32 = 1.00;
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize,
 )]
+#[serde(rename_all = "snake_case")]
+pub enum QualityIconStyle {
+    #[default]
+    Wave,
+    Badge,
+    Diamond,
+    Minimal,
+}
+
+impl QualityIconStyle {
+    pub const ALL: [Self; 4] = [Self::Wave, Self::Badge, Self::Diamond, Self::Minimal];
+
+    #[inline]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Wave => "波浪",
+            Self::Badge => "徽章",
+            Self::Diamond => "菱形",
+            Self::Minimal => "极简",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AudioQualityTier {
+    Standard,
+    DolbyAtmos,
+    Lossless,
+    HiResLossless,
+}
+
+fn default_badge_true() -> bool {
+    true
+}
+
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum QualityBadgeFillColor {
+    #[default]
+    Auto,
+    White,
+    Gold,
+    Accent,
+    Cyan,
+    Dark,
+}
+
+impl QualityBadgeFillColor {
+    pub const ALL: [Self; 6] = [
+        Self::Auto,
+        Self::White,
+        Self::Gold,
+        Self::Accent,
+        Self::Cyan,
+        Self::Dark,
+    ];
+
+    #[inline]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "自动",
+            Self::White => "纯白",
+            Self::Gold => "金色",
+            Self::Accent => "主题色",
+            Self::Cyan => "冰蓝",
+            Self::Dark => "暗色",
+        }
+    }
+
+    #[inline]
+    pub fn swatch_color(self) -> Color {
+        match self {
+            Self::Auto => Color::rgb(225, 228, 236),
+            Self::White => Color::rgb(255, 255, 255),
+            Self::Gold => Color::rgb(245, 222, 147),
+            Self::Accent => Theme::accent(),
+            Self::Cyan => Color::rgb(100, 210, 255),
+            Self::Dark => Color::rgb(26, 28, 36),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct AudioQualityBadgeConfig {
+    pub enabled: bool,
+    #[serde(default = "default_badge_true")]
+    pub show_icon: bool,
+    pub show_codec: bool,
+    pub show_spec: bool,
+    pub show_bitrate: bool,
+    pub lossless_icon_style: QualityIconStyle,
+    pub hires_icon_style: QualityIconStyle,
+    #[serde(default = "default_badge_true")]
+    pub hires_icon_gold: bool,
+    /// Whether to draw an outer pill border around the badge (default `false`: borderless).
+    #[serde(default)]
+    pub show_border: bool,
+    /// Translucent pill fill opacity percentage (`0..=80`, default `0`: clean borderless text/icon).
+    #[serde(default)]
+    pub fill_opacity_pct: u8,
+    /// Tint color for the optional border and translucent fill.
+    #[serde(default)]
+    pub fill_color: QualityBadgeFillColor,
+}
+
+impl Default for AudioQualityBadgeConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            show_icon: true,
+            show_codec: true,
+            show_spec: true,
+            show_bitrate: true,
+            lossless_icon_style: QualityIconStyle::Wave,
+            hires_icon_style: QualityIconStyle::Wave,
+            hires_icon_gold: true,
+            show_border: false,
+            fill_opacity_pct: 0,
+            fill_color: QualityBadgeFillColor::Auto,
+        }
+    }
+}
+
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize,
+)]
 pub enum UiSurfaceStyle {
     #[default]
     LiquidGlass,
@@ -207,7 +336,7 @@ impl LyricsFontWeightPreset {
     }
 }
 
-/// Serializable typography configuration for the Lyrics page (scale, weight, italic, custom font).
+/// Serializable typography configuration for the Lyrics page (scale, weight, italic, custom fonts).
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct LyricsFontStyle {
@@ -221,6 +350,21 @@ pub struct LyricsFontStyle {
     pub lyrics_custom_font_path: String,
     /// Resolved DirectWrite display family name of the active custom font (empty = system default).
     pub lyrics_custom_font_family: String,
+    /// Imported custom font file path for Western/Latin lyrics (empty = use base font/default).
+    pub lyrics_latin_custom_font_path: String,
+    /// Resolved DirectWrite display family name of the active Western/Latin custom font.
+    pub lyrics_latin_custom_font_family: String,
+    /// Language-specific lyric font overrides keyed by normalized BCP-47 language tags.
+    #[serde(default)]
+    pub language_fonts: Vec<LanguageLyricsFont>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct LanguageLyricsFont {
+    pub language_tag: String,
+    pub font_path: String,
+    pub font_family: String,
 }
 
 impl Default for LyricsFontStyle {
@@ -231,6 +375,9 @@ impl Default for LyricsFontStyle {
             lyrics_font_italic: false,
             lyrics_custom_font_path: String::new(),
             lyrics_custom_font_family: String::new(),
+            lyrics_latin_custom_font_path: String::new(),
+            lyrics_latin_custom_font_family: String::new(),
+            language_fonts: Vec::new(),
         }
     }
 }
@@ -251,12 +398,40 @@ impl LyricsFontStyle {
         } else {
             self.lyrics_custom_font_family.trim().to_string()
         };
+        let latin_path = self.lyrics_latin_custom_font_path.trim().to_string();
+        let latin_family = if latin_path.is_empty() {
+            String::new()
+        } else {
+            self.lyrics_latin_custom_font_family.trim().to_string()
+        };
+        let mut language_fonts = Vec::with_capacity(self.language_fonts.len());
+        for profile in &self.language_fonts {
+            let language_tag = profile.language_tag.trim().replace('_', "-");
+            let font_path = profile.font_path.trim().to_string();
+            if language_tag.is_empty() || font_path.is_empty() {
+                continue;
+            }
+            if language_fonts
+                .iter()
+                .any(|existing: &LanguageLyricsFont| existing.language_tag.eq_ignore_ascii_case(&language_tag))
+            {
+                continue;
+            }
+            language_fonts.push(LanguageLyricsFont {
+                language_tag,
+                font_family: profile.font_family.trim().to_string(),
+                font_path,
+            });
+        }
         Self {
             lyrics_font_scale: scale,
             lyrics_font_weight: weight,
             lyrics_font_italic: self.lyrics_font_italic,
             lyrics_custom_font_path: path,
             lyrics_custom_font_family: family,
+            lyrics_latin_custom_font_path: latin_path,
+            lyrics_latin_custom_font_family: latin_family,
+            language_fonts,
         }
     }
 
@@ -273,6 +448,34 @@ impl LyricsFontStyle {
     #[inline]
     pub fn has_custom_font(&self) -> bool {
         !self.lyrics_custom_font_path.trim().is_empty()
+    }
+
+    #[inline]
+    pub fn has_latin_custom_font(&self) -> bool {
+        !self.lyrics_latin_custom_font_path.trim().is_empty()
+    }
+
+    #[inline]
+    pub fn has_any_custom_font(&self) -> bool {
+        self.has_custom_font() || self.has_latin_custom_font() || !self.language_fonts.is_empty()
+    }
+
+    pub fn language_font(&self, language_tag: &str) -> Option<&LanguageLyricsFont> {
+        let mut tag = language_tag.trim().replace('_', "-").to_ascii_lowercase();
+        while !tag.is_empty() {
+            if let Some(profile) = self
+                .language_fonts
+                .iter()
+                .find(|profile| profile.language_tag.eq_ignore_ascii_case(&tag))
+            {
+                return Some(profile);
+            }
+            let Some((parent, _)) = tag.rsplit_once('-') else {
+                break;
+            };
+            tag = parent.to_string();
+        }
+        None
     }
 }
 
@@ -502,6 +705,125 @@ pub(in crate::d2d_renderer) unsafe fn extract_dwrite_family_and_cjk(col: &IDWrit
         return Some((family_name, has_cjk));
     }
     None
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct CustomFontProbe {
+    pub(crate) family: String,
+    pub(crate) has_cjk: bool,
+}
+
+/// Probes one font file in isolation to validate it and extract its real DirectWrite family name
+/// plus whether the primary face contains CJK glyphs.
+pub(crate) fn probe_custom_font_file(
+    dwrite: &IDWriteFactory,
+    path: &Path,
+) -> Result<CustomFontProbe, String> {
+    let _ = validate_custom_font_file_basics(path)?;
+    let path_h = HSTRING::from(path.as_os_str());
+    unsafe {
+        if let (Ok(factory5), Ok(factory3)) = (
+            dwrite.cast::<IDWriteFactory5>(),
+            dwrite.cast::<IDWriteFactory3>(),
+        ) {
+            let font_file = dwrite
+                .CreateFontFileReference(&path_h, None)
+                .map_err(|e| format!("DirectWrite 无法打开字体文件: {e}"))?;
+            let probe_builder = factory5
+                .CreateFontSetBuilder()
+                .map_err(|e| format!("创建字体集构建器失败: {e}"))?;
+            probe_builder
+                .AddFontFile(&font_file)
+                .map_err(|e| format!("字体文件格式无效或已损坏: {e}"))?;
+            let probe_set = probe_builder
+                .CreateFontSet()
+                .map_err(|e| format!("解析字体集失败: {e}"))?;
+            if probe_set.GetFontCount() == 0 {
+                return Err("字体文件中未检测到可用的字形面".to_string());
+            }
+            let probe_col1 = factory3
+                .CreateFontCollectionFromFontSet(&probe_set)
+                .map_err(|e| format!("创建字体集合失败: {e}"))?;
+            let probe_col: IDWriteFontCollection = probe_col1
+                .cast()
+                .map_err(|e| format!("转换字体集合接口失败: {e}"))?;
+            let (family, has_cjk) = extract_dwrite_family_and_cjk(&probe_col)
+                .ok_or_else(|| "无法从字体文件中解析字体家族名称".to_string())?;
+            return Ok(CustomFontProbe { family, has_cjk });
+        }
+        let bytes = std::fs::read(path).map_err(|e| format!("读取字体文件失败: {e}"))?;
+        let family = parse_opentype_family_name(&bytes)
+            .ok_or_else(|| "无法解析字体家族名称（文件可能损坏）".to_string())?;
+        Ok(CustomFontProbe {
+            family,
+            has_cjk: false,
+        })
+    }
+}
+
+/// Builds a single DirectWrite collection containing the optional bundled Inter face, any valid
+/// custom lyric font files, and the Windows System Font Set. Keeping both custom fonts in one
+/// collection lets a text layout resolve per-range family overrides for mixed CJK/Latin lyrics.
+///
+/// Returns `Ok(None)` on older Windows builds lacking `IDWriteFactory5`/`IDWriteFactory3`, where
+/// callers fall back to process-private GDI registration.
+pub(crate) fn build_merged_custom_font_collection(
+    dwrite: &IDWriteFactory,
+    paths: &[&Path],
+    in_memory_loader: Option<&IDWriteInMemoryFontFileLoader>,
+) -> Result<Option<IDWriteFontCollection>, String> {
+    unsafe {
+        let (Ok(factory5), Ok(factory3)) = (
+            dwrite.cast::<IDWriteFactory5>(),
+            dwrite.cast::<IDWriteFactory3>(),
+        ) else {
+            return Ok(None);
+        };
+        let builder = factory5
+            .CreateFontSetBuilder()
+            .map_err(|e| format!("创建合并字体集失败: {e}"))?;
+        if let Some(loader) = in_memory_loader {
+            if let Ok(inter_file) = loader.CreateInMemoryFontFileReference(
+                dwrite,
+                INTER_FONT_BYTES.as_ptr() as *const c_void,
+                INTER_FONT_BYTES.len() as u32,
+                None::<&windows::core::IUnknown>,
+            ) {
+                let _ = builder.AddFontFile(&inter_file);
+            }
+        }
+        for path in paths {
+            let path_h = HSTRING::from(path.as_os_str());
+            let font_file = dwrite
+                .CreateFontFileReference(&path_h, None)
+                .map_err(|e| format!("DirectWrite 无法打开字体文件: {e}"))?;
+            builder
+                .AddFontFile(&font_file)
+                .map_err(|e| format!("注册自定义字体失败: {e}"))?;
+        }
+        if let Ok(sys_set) = factory3.GetSystemFontSet() {
+            let _ = builder.AddFontSet(&sys_set);
+        }
+        let merged_set = builder
+            .CreateFontSet()
+            .map_err(|e| format!("构建合并字体集失败: {e}"))?;
+        let merged_col1 = factory3
+            .CreateFontCollectionFromFontSet(&merged_set)
+            .map_err(|e| format!("创建合并字体集合失败: {e}"))?;
+        let merged_col: IDWriteFontCollection = merged_col1
+            .cast()
+            .map_err(|e| format!("转换合并字体集合失败: {e}"))?;
+        Ok(Some(merged_col))
+    }
+}
+
+pub(crate) fn register_gdi_private_font(path: &Path) -> Result<HSTRING, String> {
+    let path_h = HSTRING::from(path.as_os_str());
+    let added = unsafe { AddFontResourceExW(&path_h, FR_PRIVATE, None) };
+    if added == 0 {
+        return Err("系统无法私密加载该字体文件".to_string());
+    }
+    Ok(path_h)
 }
 
 /// Loads a custom `.ttf`/`.otf`/`.ttc` file into a merged DirectWrite `IDWriteFontCollection`
@@ -952,6 +1274,74 @@ pub fn compute_latin_spacing_runs(
         } else if let Some(prev) = cur_run.take() {
             runs.push(prev);
         }
+    }
+    if let Some(last) = cur_run {
+        runs.push(last);
+    }
+    runs
+}
+
+/// Computes coalesced UTF-16 `(start_u16, len_u16)` runs for applying the optional Western/Latin
+/// custom font family on mixed-script lyrics. Latin letters/numbers/punctuation and adjacent
+/// whitespace or combining marks are included. CJK, emoji, RTL, and other fallback scripts remain
+/// on the base font so they keep their configured CJK/fallback typography.
+pub fn compute_latin_font_runs(text: &str) -> Vec<(u32, u32)> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let chars: Vec<(char, u32, u32)> = {
+        let mut v = Vec::with_capacity(text.len());
+        let mut u16_pos = 0u32;
+        for ch in text.chars() {
+            let u16_len = ch.len_utf16() as u32;
+            v.push((ch, u16_pos, u16_len));
+            u16_pos += u16_len;
+        }
+        v
+    };
+    let is_combining = |c: char| {
+        matches!(
+            c as u32,
+            0x0300..=0x036F
+                | 0x1AB0..=0x1AFF
+                | 0x1DC0..=0x1DFF
+                | 0x20D0..=0x20FF
+        )
+    };
+    let mut runs: Vec<(u32, u32)> = Vec::new();
+    let mut cur_run: Option<(u32, u32)> = None;
+    let mut prev_in_run = false;
+    for (i, &(ch, u16_pos, u16_len)) in chars.iter().enumerate() {
+        let include = if is_latin_spacing_glyph(ch) {
+            true
+        } else if ch.is_whitespace() && ch != '\n' && ch != '\r' {
+            let left_latin = chars[..i]
+                .iter()
+                .rev()
+                .find(|(c, _, _)| !c.is_whitespace())
+                .is_some_and(|(c, _, _)| is_latin_spacing_glyph(*c));
+            let right_latin = chars[i + 1..]
+                .iter()
+                .find(|(c, _, _)| !c.is_whitespace())
+                .is_some_and(|(c, _, _)| is_latin_spacing_glyph(*c));
+            left_latin || right_latin
+        } else {
+            is_combining(ch) && prev_in_run
+        };
+        if include {
+            if let Some((rs, rl)) = cur_run.as_mut() {
+                if *rs + *rl == u16_pos {
+                    *rl += u16_len;
+                    prev_in_run = true;
+                    continue;
+                }
+                runs.push((*rs, *rl));
+            }
+            cur_run = Some((u16_pos, u16_len));
+        } else if let Some(prev) = cur_run.take() {
+            runs.push(prev);
+        }
+        prev_in_run = include;
     }
     if let Some(last) = cur_run {
         runs.push(last);

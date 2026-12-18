@@ -6,6 +6,12 @@ impl AppUi {
     pub fn execute_action(&mut self, act: UiAction) {
         crate::watchdog::record_ui_action(ui_action_label(&act));
         let _busy_action = crate::watchdog::begin_ui_busy(crate::watchdog::UiStage::Action, 0);
+        if !matches!(
+            &act,
+            UiAction::FocusNetworkProxyUrl(_) | UiAction::SaveNetworkProxyUrl(_)
+        ) {
+            self.network_proxy_editor = None;
+        }
         match act {
             UiAction::SwallowClick => {}
             UiAction::WindowMinimize => {
@@ -61,7 +67,8 @@ impl AppUi {
                 self.set_minimal_mode(!self.minimal_mode);
             }
             UiAction::ExitMinimalModeAndOpenLyrics => {
-                let exiting_from_narrow = self.minimal_mode && self.last_win_w < 640.0;
+                let exiting_from_narrow =
+                    self.minimal_mode && self.last_win_w < Theme::WINDOW_MIN_WIDTH - 0.5;
                 if self.minimal_mode {
                     self.set_minimal_mode(false);
                 }
@@ -71,7 +78,7 @@ impl AppUi {
                 }
                 if self.pending_open_lyrics_after_minimal_exit {
                     // Hold the visual expand animation at 0.0 until the Win32 restore resize widens
-                    // the window to `>= 640` DIP so no squished minimal-mode Lyrics frame paints.
+                    // the window to its normal minimum width.
                     self.lyrics_open_spring.snap(0.0);
                 }
             }
@@ -613,6 +620,7 @@ impl AppUi {
                     self.more_popover_artist_submenu_open = false;
                     self.more_popover_submenu_scroll_y = 0.0;
                     self.more_popover_submenu_open_spring.snap(0.0);
+                    self.more_popover_anim_t = if self.settings.reduce_motion { 1.0 } else { 0.0 };
                     Self::trigger_open_spring(
                         &mut self.more_popover_open_spring,
                         self.settings.reduce_motion,
@@ -2043,9 +2051,9 @@ impl AppUi {
                 }
             }
             UiAction::OpenSettingsForLocalNas => {
-                self.navigate_to(PageRoute::Settings);
-                self.settings_nav
-                    .open_subpage_instant(settings_nav::SettingsSectionId::Sources);
+                self.execute_action(UiAction::OpenSettingsSubpage(
+                    settings_nav::SettingsSectionId::Sources,
+                ));
                 self.settings_scroll_to_local_nas = true;
                 self.nas_editor.open = true;
                 if self.nas_editor.kind == LocalSourceKind::LocalFolder {
@@ -2416,6 +2424,10 @@ impl AppUi {
                 open_external_browser(drm_fix::DRM_FIX_REPO_URL);
             }
             UiAction::OpenSettingsToDiagnostics => {
+                if self.request_settings_window(Some(settings_nav::SettingsSectionId::Sources)) {
+                    self.settings_scroll_to_compat_diag = true;
+                    return;
+                }
                 if self.route == PageRoute::Settings {
                     self.refresh_amp_compat_async(false);
                     if self.recent_playback_mismatches.is_empty() {
@@ -3179,6 +3191,26 @@ impl AppUi {
                     self.save_settings();
                 }
             }
+            UiAction::ToggleLyricsShowTranslation => {
+                if self.lyrics_view.toggle_translation_from_button() {
+                    self.settings.lyrics_show_translation = self.lyrics_view.show_translation;
+                    if self.wake_hwnd != 0 {
+                        self.save_settings();
+                    }
+                }
+                self.settled_home_baseline_valid = false;
+                self.backdrop_fp.valid = false;
+            }
+            UiAction::ToggleLyricsShowRomaji => {
+                self.settings.lyrics_show_romaji = !self.settings.lyrics_show_romaji;
+                self.lyrics_view.show_romaji = self.settings.lyrics_show_romaji;
+                self.lyrics_view.invalidate_layout_cache();
+                self.settled_home_baseline_valid = false;
+                self.backdrop_fp.valid = false;
+                if self.wake_hwnd != 0 {
+                    self.save_settings();
+                }
+            }
             UiAction::SetLyricsFontScale(scale) => {
                 let snapped = (scale * 20.0).round() / 20.0;
                 self.settings.lyrics_font_style.lyrics_font_scale = snapped.clamp(
@@ -3214,7 +3246,9 @@ impl AppUi {
                     self.save_settings();
                 }
             }
-            UiAction::ImportLyricsCustomFont => {
+            action @ (UiAction::ImportLyricsCustomFont
+                | UiAction::ImportLyricsLatinCustomFont
+                | UiAction::ImportLyricsLanguageCustomFont(_)) => {
                 if FILE_DIALOG_OPEN
                     .compare_exchange(
                         false,
@@ -3227,28 +3261,27 @@ impl AppUi {
                     return;
                 }
                 let tx = self.tx.clone();
-                let hwnd = self.wake_hwnd;
+                let owner = self.dialog_owner();
+                let wake_hwnd = self.wake_hwnd;
                 self.rt.spawn(async move {
-                    let picked = tokio::task::spawn_blocking(move || {
-                        let res = d2d_renderer::pick_custom_font_file(hwnd);
-                        restore_foreground_window_best_effort(hwnd);
-                        res
+                    let result = tokio::task::spawn_blocking(move || {
+                        let picked = d2d_renderer::pick_custom_font_file(owner);
+                        restore_foreground_window_best_effort(owner);
+                        picked.map(|path| d2d_renderer::import_custom_font_file(&path))
                     })
                     .await
-                    .ok()
-                    .flatten();
+                    .unwrap_or_else(|e| Some(Err(format!("字体导入任务异常: {e}"))));
                     FILE_DIALOG_OPEN.store(false, std::sync::atomic::Ordering::Release);
-                    let Some(src_path) = picked else {
-                        return;
+                    let Some(result) = result else { return };
+                    let msg = match action {
+                        UiAction::ImportLyricsLanguageCustomFont(language_tag) => {
+                            AsyncMsg::LyricsLanguageCustomFontImported { language_tag, result }
+                        }
+                        UiAction::ImportLyricsLatinCustomFont => AsyncMsg::LyricsLatinCustomFontImported(result),
+                        _ => AsyncMsg::LyricsCustomFontImported(result),
                     };
-                    let imported = tokio::task::spawn_blocking(move || {
-                        d2d_renderer::import_custom_font_file(&src_path)
-                    })
-                    .await
-                    .map_err(|e| format!("字体导入任务异常: {e}"))
-                    .and_then(|r| r);
-                    let _ = tx.send(AsyncMsg::LyricsCustomFontImported(imported));
-                    Self::post_ui_wake(hwnd);
+                    let _ = tx.send(msg);
+                    Self::post_ui_wake(wake_hwnd);
                 });
             }
             UiAction::ResetLyricsCustomFont => {
@@ -3259,6 +3292,51 @@ impl AppUi {
                     self.save_settings();
                 }
                 self.set_banner("已恢复默认歌词字体".to_string(), false);
+            }
+            UiAction::ResetLyricsLatinCustomFont => {
+                self.settings
+                    .lyrics_font_style
+                    .lyrics_latin_custom_font_path
+                    .clear();
+                self.settings
+                    .lyrics_font_style
+                    .lyrics_latin_custom_font_family
+                    .clear();
+                self.lyrics_view.invalidate_layout_cache();
+                if self.wake_hwnd != 0 {
+                    self.save_settings();
+                }
+                self.set_banner("已恢复默认西文字体".to_string(), false);
+            }
+            UiAction::ToggleLyricsLanguageFontPicker => {
+                if self.settings_nav.lyrics_font_language_picker_open {
+                    self.settings_nav.close_language_picker();
+                } else {
+                    self.settings_nav.lyrics_font_language_picker_open = true;
+                    self.settings_nav.lyrics_font_language_search_focused = true;
+                }
+            }
+            UiAction::ToggleAllLyricsLanguages => {
+                self.settings_nav.lyrics_font_show_all = !self.settings_nav.lyrics_font_language_query.is_empty()
+                    || !self.settings_nav.lyrics_font_show_all;
+                self.settings_nav.lyrics_font_language_query.clear();
+                self.settings_nav.lyrics_font_language_search_focused = true;
+            }
+            UiAction::FocusLyricsLanguageSearch => {
+                self.settings_nav.lyrics_font_language_picker_open = true;
+                self.settings_nav.lyrics_font_language_search_focused = true;
+            }
+            UiAction::SelectLyricsFontLanguage(language_tag) => {
+                self.settings_nav.lyrics_font_language_tag = language_tag;
+                self.settings_nav.close_language_picker();
+            }
+            UiAction::ResetLyricsLanguageCustomFont(language_tag) => {
+                self.settings.lyrics_font_style.language_fonts.retain(|font| {
+                    !font.language_tag.eq_ignore_ascii_case(&language_tag)
+                });
+                self.lyrics_view.invalidate_layout_cache();
+                self.save_settings();
+                self.set_banner("已恢复该语种的默认字体".to_string(), false);
             }
             UiAction::CycleLyricsSourceFromMenu => {
                 self.handle_lyrics_action(LyricsHitAction::CycleLyricsSource);
@@ -3301,6 +3379,105 @@ impl AppUi {
                 }
                 self.lyrics_view.tagged_emphasis_fx = self.settings.lyrics_tagged_emphasis_fx;
                 self.lyrics_view.auto_emphasis_fx = self.settings.lyrics_auto_emphasis_fx;
+                self.settled_home_baseline_valid = false;
+                self.backdrop_fp.valid = false;
+                if self.wake_hwnd != 0 {
+                    self.save_settings();
+                }
+            }
+            UiAction::ToggleLyricsAudioQualityBadge => {
+                self.settings.lyrics_audio_quality_badge.enabled =
+                    !self.settings.lyrics_audio_quality_badge.enabled;
+                self.lyrics_view.audio_quality_badge_cfg =
+                    self.settings.lyrics_audio_quality_badge;
+                self.settled_home_baseline_valid = false;
+                self.backdrop_fp.valid = false;
+                if self.wake_hwnd != 0 {
+                    self.save_settings();
+                }
+            }
+            UiAction::ToggleLyricsQualityField(field) => {
+                let cfg = &mut self.settings.lyrics_audio_quality_badge;
+                match field {
+                    0 => cfg.show_codec = !cfg.show_codec,
+                    1 => cfg.show_spec = !cfg.show_spec,
+                    2 => cfg.show_bitrate = !cfg.show_bitrate,
+                    _ => {}
+                }
+                self.lyrics_view.audio_quality_badge_cfg = *cfg;
+                self.settled_home_baseline_valid = false;
+                self.backdrop_fp.valid = false;
+                if self.wake_hwnd != 0 {
+                    self.save_settings();
+                }
+            }
+            UiAction::SetLyricsLosslessIconStyle(style) => {
+                self.settings.lyrics_audio_quality_badge.lossless_icon_style = style;
+                self.lyrics_view.audio_quality_badge_cfg =
+                    self.settings.lyrics_audio_quality_badge;
+                self.settled_home_baseline_valid = false;
+                self.backdrop_fp.valid = false;
+                if self.wake_hwnd != 0 {
+                    self.save_settings();
+                }
+            }
+            UiAction::SetLyricsHiResIconStyle(style) => {
+                self.settings.lyrics_audio_quality_badge.hires_icon_style = style;
+                self.lyrics_view.audio_quality_badge_cfg =
+                    self.settings.lyrics_audio_quality_badge;
+                self.settled_home_baseline_valid = false;
+                self.backdrop_fp.valid = false;
+                if self.wake_hwnd != 0 {
+                    self.save_settings();
+                }
+            }
+            UiAction::ToggleLyricsHiResIconGold => {
+                self.settings.lyrics_audio_quality_badge.hires_icon_gold =
+                    !self.settings.lyrics_audio_quality_badge.hires_icon_gold;
+                self.lyrics_view.audio_quality_badge_cfg =
+                    self.settings.lyrics_audio_quality_badge;
+                self.settled_home_baseline_valid = false;
+                self.backdrop_fp.valid = false;
+                if self.wake_hwnd != 0 {
+                    self.save_settings();
+                }
+            }
+            UiAction::ToggleLyricsQualityShowIcon => {
+                self.settings.lyrics_audio_quality_badge.show_icon =
+                    !self.settings.lyrics_audio_quality_badge.show_icon;
+                self.lyrics_view.audio_quality_badge_cfg =
+                    self.settings.lyrics_audio_quality_badge;
+                self.settled_home_baseline_valid = false;
+                self.backdrop_fp.valid = false;
+                if self.wake_hwnd != 0 {
+                    self.save_settings();
+                }
+            }
+            UiAction::ToggleLyricsQualityShowBorder => {
+                self.settings.lyrics_audio_quality_badge.show_border =
+                    !self.settings.lyrics_audio_quality_badge.show_border;
+                self.lyrics_view.audio_quality_badge_cfg =
+                    self.settings.lyrics_audio_quality_badge;
+                self.settled_home_baseline_valid = false;
+                self.backdrop_fp.valid = false;
+                if self.wake_hwnd != 0 {
+                    self.save_settings();
+                }
+            }
+            UiAction::SetLyricsQualityFillOpacity(pct) => {
+                self.settings.lyrics_audio_quality_badge.fill_opacity_pct = pct.min(80);
+                self.lyrics_view.audio_quality_badge_cfg =
+                    self.settings.lyrics_audio_quality_badge;
+                self.settled_home_baseline_valid = false;
+                self.backdrop_fp.valid = false;
+                if self.wake_hwnd != 0 {
+                    self.save_settings();
+                }
+            }
+            UiAction::SetLyricsQualityFillColor(col) => {
+                self.settings.lyrics_audio_quality_badge.fill_color = col;
+                self.lyrics_view.audio_quality_badge_cfg =
+                    self.settings.lyrics_audio_quality_badge;
                 self.settled_home_baseline_valid = false;
                 self.backdrop_fp.valid = false;
                 if self.wake_hwnd != 0 {
@@ -3563,6 +3740,96 @@ impl AppUi {
             }
             UiAction::CheckForUpdates => {
                 self.trigger_update_check_async(true);
+            }
+            UiAction::TogglePlaybackProxy => {
+                let enable = !self.settings.playback_proxy_enabled;
+                if enable && self.settings.playback_proxy_url.trim().is_empty() {
+                    self.execute_action(UiAction::FocusNetworkProxyUrl(
+                        NetworkProxyTarget::Playback,
+                    ));
+                    return;
+                }
+                self.settings.playback_proxy_enabled = enable;
+                match self.apply_network_proxy_settings() {
+                    Ok(()) => {
+                        if self.wake_hwnd != 0 {
+                            self.save_settings();
+                        }
+                    }
+                    Err(error) => {
+                        self.settings.playback_proxy_enabled = !enable;
+                        self.set_banner(error, true);
+                    }
+                }
+            }
+            UiAction::ToggleUpdateProxy => {
+                let enable = !self.settings.update_proxy_enabled;
+                if enable && self.settings.update_proxy_url.trim().is_empty() {
+                    self.execute_action(UiAction::FocusNetworkProxyUrl(
+                        NetworkProxyTarget::Updates,
+                    ));
+                    return;
+                }
+                self.settings.update_proxy_enabled = enable;
+                match self.apply_network_proxy_settings() {
+                    Ok(()) => {
+                        if self.wake_hwnd != 0 {
+                            self.save_settings();
+                        }
+                    }
+                    Err(error) => {
+                        self.settings.update_proxy_enabled = !enable;
+                        self.set_banner(error, true);
+                    }
+                }
+            }
+            UiAction::FocusNetworkProxyUrl(target) => {
+                let url = match target {
+                    NetworkProxyTarget::Playback => &self.settings.playback_proxy_url,
+                    NetworkProxyTarget::Updates => &self.settings.update_proxy_url,
+                };
+                self.network_proxy_editor = Some((target, url.clone()));
+                self.set_banner(
+                    "输入 HTTP 或 HTTPS 代理地址，按 Enter 保存，Esc 取消。".to_string(),
+                    false,
+                );
+            }
+            UiAction::SaveNetworkProxyUrl(target) => {
+                let Some((editing_target, url)) = self.network_proxy_editor.as_ref() else {
+                    return;
+                };
+                if *editing_target != target {
+                    return;
+                }
+                let url = url.trim().to_string();
+                let previous_url = match target {
+                    NetworkProxyTarget::Playback => {
+                        std::mem::replace(&mut self.settings.playback_proxy_url, url)
+                    }
+                    NetworkProxyTarget::Updates => {
+                        std::mem::replace(&mut self.settings.update_proxy_url, url)
+                    }
+                };
+                match self.apply_network_proxy_settings() {
+                    Ok(()) => {
+                        self.network_proxy_editor = None;
+                        if self.wake_hwnd != 0 {
+                            self.save_settings();
+                        }
+                        self.set_banner("代理地址已保存".to_string(), false);
+                    }
+                    Err(error) => {
+                        match target {
+                            NetworkProxyTarget::Playback => {
+                                self.settings.playback_proxy_url = previous_url
+                            }
+                            NetworkProxyTarget::Updates => {
+                                self.settings.update_proxy_url = previous_url
+                            }
+                        }
+                        self.set_banner(error, true);
+                    }
+                }
             }
             UiAction::ToggleAutoCheckUpdates => {
                 self.settings.auto_check_updates = !self.settings.auto_check_updates;
@@ -4055,15 +4322,41 @@ impl AppUi {
                     }
                 }
             }
+            UiAction::ToggleContextDisplaySubmenu => {
+                let mut opened = false;
+                let mut switched = false;
+                if let Some(cm) = &mut self.context_menu {
+                    switched = cm.show_artist_submenu || cm.show_sort_submenu;
+                    cm.show_display_submenu = !cm.show_display_submenu;
+                    if cm.show_display_submenu {
+                        cm.show_playlist_submenu = false;
+                        cm.show_artist_submenu = false;
+                        cm.show_sort_submenu = false;
+                        cm.last_floating_submenu = 3;
+                        cm.submenu_scroll_y = 0.0;
+                        opened = true;
+                    }
+                }
+                if opened {
+                    if switched && !self.settings.reduce_motion {
+                        self.context_submenu_open_spring.snap(0.35);
+                    }
+                    Self::trigger_open_spring(
+                        &mut self.context_submenu_open_spring,
+                        self.settings.reduce_motion,
+                    );
+                }
+            }
             UiAction::ToggleContextArtistSubmenu => {
                 let mut opened = false;
                 let mut switched = false;
-                if let Some(ref mut cm) = self.context_menu {
-                    switched = cm.show_sort_submenu;
+                if let Some(cm) = &mut self.context_menu {
+                    switched = cm.show_sort_submenu || cm.show_display_submenu;
                     cm.show_artist_submenu = !cm.show_artist_submenu;
                     if cm.show_artist_submenu {
                         cm.show_playlist_submenu = false;
                         cm.show_sort_submenu = false;
+                        cm.show_display_submenu = false;
                         cm.last_floating_submenu = 2;
                         cm.submenu_scroll_y = 0.0;
                         opened = true;
@@ -4985,6 +5278,9 @@ impl AppUi {
                 self.banner_hover_last_at = None;
             }
             UiAction::SettingsJumpSection(section) => {
+                if self.request_settings_window(Some(section)) {
+                    return;
+                }
                 if matches!(
                     section,
                     settings_nav::SettingsSectionId::Plugins
@@ -5015,6 +5311,11 @@ impl AppUi {
                 }
             }
             UiAction::OpenSettingsSubpage(section) => {
+                self.context_menu = None;
+                self.listen_together.modal_open = false;
+                if self.request_settings_window(Some(section)) {
+                    return;
+                }
                 if matches!(
                     section,
                     settings_nav::SettingsSectionId::Plugins
@@ -5023,7 +5324,6 @@ impl AppUi {
                 ) {
                     self.ensure_plugins_loaded();
                 }
-                self.listen_together.modal_open = false;
                 if self.route == PageRoute::Settings {
                     self.settings_nav.open_subpage(
                         section,
@@ -5055,7 +5355,8 @@ impl AppUi {
                     return;
                 }
                 let tx = self.tx.clone();
-                let hwnd = self.wake_hwnd;
+                let hwnd = self.dialog_owner();
+                let wake_hwnd = self.wake_hwnd;
                 self.rt.spawn(async move {
                     let picked = tokio::task::spawn_blocking(move || {
                         let res = crate::plugins::theme_and_presets::pick_open_theme_pack_dialog(hwnd);
@@ -5077,7 +5378,7 @@ impl AppUi {
                     .map_err(|e| format!("读取主题包任务异常: {e}"))
                     .and_then(|r| r);
                     let _ = tx.send(AsyncMsg::ThemePackImported(loaded));
-                    Self::post_ui_wake(hwnd);
+                    Self::post_ui_wake(wake_hwnd);
                 });
             }
             UiAction::ExportThemePackFile => {
@@ -5107,7 +5408,8 @@ impl AppUi {
                 };
                 let pack = self.settings.export_theme_pack_v2(meta);
                 let tx = self.tx.clone();
-                let hwnd = self.wake_hwnd;
+                let hwnd = self.dialog_owner();
+                let wake_hwnd = self.wake_hwnd;
                 self.rt.spawn(async move {
                     let picked = tokio::task::spawn_blocking(move || {
                         let res = crate::plugins::theme_and_presets::pick_save_theme_pack_dialog(
@@ -5134,7 +5436,7 @@ impl AppUi {
                     .map_err(|e| format!("导出主题包任务异常: {e}"))
                     .and_then(|r| r);
                     let _ = tx.send(AsyncMsg::ThemePackExported(saved));
-                    Self::post_ui_wake(hwnd);
+                    Self::post_ui_wake(wake_hwnd);
                 });
             }
             UiAction::ApplyDiscoveredThemePlugin(id) => {
@@ -5164,7 +5466,8 @@ impl AppUi {
                     return;
                 }
                 let tx = self.tx.clone();
-                let hwnd = self.wake_hwnd;
+                let hwnd = self.dialog_owner();
+                let wake_hwnd = self.wake_hwnd;
                 self.rt.spawn(async move {
                     let picked = tokio::task::spawn_blocking(move || {
                         let res =
@@ -5187,7 +5490,7 @@ impl AppUi {
                     .map_err(|e| format!("读取歌词预设任务异常: {e}"))
                     .and_then(|r| r);
                     let _ = tx.send(AsyncMsg::LyricsPresetImported(loaded));
-                    Self::post_ui_wake(hwnd);
+                    Self::post_ui_wake(wake_hwnd);
                 });
             }
             UiAction::ExportLyricsPresetFile => {
@@ -5206,7 +5509,8 @@ impl AppUi {
                     crate::plugins::theme_and_presets::LyricsPresetMeta::default(),
                 );
                 let tx = self.tx.clone();
-                let hwnd = self.wake_hwnd;
+                let hwnd = self.dialog_owner();
+                let wake_hwnd = self.wake_hwnd;
                 self.rt.spawn(async move {
                     let picked = tokio::task::spawn_blocking(move || {
                         let res = crate::plugins::theme_and_presets::pick_save_lyrics_preset_dialog(
@@ -5237,7 +5541,7 @@ impl AppUi {
                     .map_err(|e| format!("导出歌词预设任务异常: {e}"))
                     .and_then(|r| r);
                     let _ = tx.send(AsyncMsg::LyricsPresetExported(saved));
-                    Self::post_ui_wake(hwnd);
+                    Self::post_ui_wake(wake_hwnd);
                 });
             }
             UiAction::ApplyDiscoveredLyricsPlugin(id) => {
@@ -5386,6 +5690,14 @@ impl AppUi {
                 }
             }
             Err(e) => self.set_banner(format!("应用歌词预设失败：{e}"), true),
+        }
+    }
+
+    pub(crate) fn dialog_owner(&self) -> usize {
+        if self.settings_window_view && self.settings_hwnd != 0 {
+            self.settings_hwnd
+        } else {
+            self.wake_hwnd
         }
     }
 }

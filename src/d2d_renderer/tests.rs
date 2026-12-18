@@ -786,7 +786,11 @@ fn lyrics_font_style_normalization_and_weight_presets() {
     assert!(!def.lyrics_font_italic);
     assert!(def.lyrics_custom_font_path.is_empty());
     assert!(def.lyrics_custom_font_family.is_empty());
+    assert!(def.lyrics_latin_custom_font_path.is_empty());
+    assert!(def.lyrics_latin_custom_font_family.is_empty());
     assert!(!def.has_custom_font());
+    assert!(!def.has_latin_custom_font());
+    assert!(!def.has_any_custom_font());
     assert_eq!(def.weight_preset(), LyricsFontWeightPreset::Bold);
 
     // Scale clamping & NaN/Inf sanitization + weight snapping
@@ -796,6 +800,9 @@ fn lyrics_font_style_normalization_and_weight_presets() {
         lyrics_font_italic: true,
         lyrics_custom_font_path: "  ".to_string(),
         lyrics_custom_font_family: "Stale".to_string(),
+        lyrics_latin_custom_font_path: "  ".to_string(),
+        lyrics_latin_custom_font_family: "Stale Latin".to_string(),
+        language_fonts: Vec::new(),
     }
     .normalized();
     assert_eq!(weird.lyrics_font_scale, LYRICS_FONT_SCALE_MAX);
@@ -803,6 +810,10 @@ fn lyrics_font_style_normalization_and_weight_presets() {
     assert!(weird.lyrics_font_italic);
     assert!(weird.lyrics_custom_font_path.is_empty());
     assert!(weird.lyrics_custom_font_family.is_empty());
+    assert!(weird.lyrics_latin_custom_font_path.is_empty());
+    assert!(weird.lyrics_latin_custom_font_family.is_empty());
+    assert!(!weird.has_latin_custom_font());
+    assert!(!weird.has_any_custom_font());
 
     let nan_style = LyricsFontStyle {
         lyrics_font_scale: f32::NAN,
@@ -838,6 +849,15 @@ fn lyrics_font_style_normalization_and_weight_presets() {
     // Serde round-trip & empty JSON object defaults
     let empty_de: LyricsFontStyle = serde_json::from_str("{}").expect("serde default");
     assert_eq!(empty_de, LyricsFontStyle::default());
+    let legacy_de: LyricsFontStyle = serde_json::from_str(
+        r#"{"lyrics_font_scale":1.2,"lyrics_font_weight":600,"lyrics_font_italic":true,"lyrics_custom_font_path":"C:\\fonts\\cjk.ttf","lyrics_custom_font_family":"CJK Sans"}"#,
+    )
+    .expect("legacy lyrics font style without latin fields");
+    assert_eq!(legacy_de.lyrics_custom_font_family, "CJK Sans");
+    assert!(legacy_de.has_custom_font());
+    assert!(!legacy_de.has_latin_custom_font());
+    assert!(legacy_de.lyrics_latin_custom_font_path.is_empty());
+    assert!(legacy_de.lyrics_latin_custom_font_family.is_empty());
     let json = serde_json::to_string(&weird).expect("serialize");
     let back: LyricsFontStyle = serde_json::from_str(&json).expect("deserialize");
     assert_eq!(back, weird);
@@ -855,6 +875,21 @@ fn lyrics_font_style_normalization_and_weight_presets() {
         parsed_inter.contains("Inter"),
         "expected Inter family from OpenType name table, got '{parsed_inter}'"
     );
+}
+
+#[test]
+fn lyrics_latin_font_runs_cover_western_glyphs_without_touching_cjk_or_emoji() {
+    assert_eq!(compute_latin_font_runs("Hello 世界"), vec![(0, 6)]);
+    assert_eq!(compute_latin_font_runs("世界 Hello"), vec![(2, 6)]);
+    assert_eq!(
+        compute_latin_font_runs("Hello 🎵 World"),
+        vec![(0, 6), (8, 6)]
+    );
+    assert_eq!(compute_latin_font_runs("Café naïve"), vec![(0, 10)]);
+    assert_eq!(compute_latin_font_runs("e\u{0301}lan"), vec![(0, 5)]);
+    assert!(compute_latin_font_runs("爱又像一场旅行").is_empty());
+    assert!(compute_latin_font_runs("世界 你好").is_empty());
+    assert!(compute_latin_font_runs("🎵🔥").is_empty());
 }
 
 #[test]
@@ -1054,6 +1089,114 @@ fn custom_font_import_validation_and_live_dwrite_lyrics_styling() {
     assert!(renderer
         .create_lyrics_text_layout("恢复默认字体 Fallback", 28.0, 700, 520.0, TextAlign::Left)
         .is_some());
+
+    // 4. Independent Western/Latin custom font loaded alongside the base/Chinese font.
+    let layout_family_at = |layout: &IDWriteTextLayout, pos: u32| -> String {
+        unsafe {
+            let mut len = 0u32;
+            if layout.GetFontFamilyNameLength(pos, &mut len, None).is_err() || len == 0 {
+                return String::new();
+            }
+            let mut buf = vec![0u16; (len as usize) + 1];
+            if layout.GetFontFamilyName(pos, &mut buf, None).is_err() {
+                return String::new();
+            }
+            String::from_utf16_lossy(&buf[..(len as usize)])
+        }
+    };
+    let latin_src = [r"C:\Windows\Fonts\segoeui.ttf", r"C:\Windows\Fonts\arial.ttf"]
+        .into_iter()
+        .find(|p| Path::new(p).is_file());
+    let latin_font = latin_src.and_then(|src| {
+        import_custom_font_file_into(Path::new(src), &dst_dir).ok()
+    });
+    if let Some((latin_path, latin_family)) = latin_font {
+        let style = LyricsFontStyle {
+            lyrics_font_scale: 1.0,
+            lyrics_font_weight: 700,
+            lyrics_font_italic: false,
+            lyrics_custom_font_path: managed_str.clone(),
+            lyrics_custom_font_family: family_name.clone(),
+            lyrics_latin_custom_font_path: latin_path.to_string_lossy().into_owned(),
+            lyrics_latin_custom_font_family: latin_family.clone(),
+            language_fonts: Vec::new(),
+        };
+        let resolved_base = renderer
+            .set_lyrics_font_style(&style)
+            .expect("load base + latin custom fonts");
+        assert_eq!(resolved_base, Some(family_name.clone()));
+        assert_eq!(
+            renderer.lyrics_latin_custom_font_family(),
+            Some(latin_family.as_str())
+        );
+        let (mixed_layout, _) = renderer
+            .create_lyrics_text_layout("Hello 世界", 28.0, 700, 520.0, TextAlign::Left)
+            .expect("mixed-script custom font layout");
+        assert_eq!(layout_family_at(&mixed_layout, 0), latin_family);
+        assert_eq!(layout_family_at(&mixed_layout, 6), family_name);
+        let (latin_line_layout, _) = renderer
+            .create_lyrics_text_layout("Hello world", 28.0, 700, 520.0, TextAlign::Left)
+            .expect("western-only custom font layout");
+        assert_eq!(layout_family_at(&latin_line_layout, 0), latin_family);
+
+        let japanese = Path::new(r"C:\Windows\Fonts\YuGothR.ttc");
+        if japanese.is_file() {
+            let family = probe_custom_font_family(japanese).expect("Japanese family");
+            let mut localized = style.clone();
+            localized.language_fonts.push(LanguageLyricsFont {
+                language_tag: "ja".into(),
+                font_path: japanese.to_string_lossy().into_owned(),
+                font_family: family.clone(),
+            });
+            renderer.set_lyrics_font_style(&localized).expect("Japanese font");
+            let revision = renderer.lyrics_font_revision();
+            let (line, _) = renderer.create_lyrics_text_layout_localized(
+                "夜空の歌 ABC 星", 28.0, 700, 520.0, TextAlign::Left,
+                LyricsLatinLetterSpacing::Standard, Some("ja-JP"), &[(9, 1, "zh".into())],
+            ).expect("localized layout");
+            assert_eq!(layout_family_at(&line, 0), family);
+            assert_eq!(layout_family_at(&line, 2), family);
+            assert_eq!(layout_family_at(&line, 5), latin_family);
+            assert_eq!(layout_family_at(&line, 9), family_name);
+            renderer.set_lyrics_font_style(&localized).expect("reuse fonts");
+            assert_eq!(renderer.lyrics_font_revision(), revision);
+            localized.language_fonts.push(LanguageLyricsFont {
+                language_tag: "ko".into(),
+                font_path: missing.to_string_lossy().into_owned(),
+                font_family: "Missing".into(),
+            });
+            assert!(renderer.set_lyrics_font_style(&localized).is_err());
+            let rev = renderer.lyrics_font_revision();
+            renderer.set_lyrics_font_style(&localized).expect("cached missing language font");
+            assert_eq!(renderer.lyrics_font_revision(), rev);
+            let (line, _) = renderer.create_lyrics_text_layout(
+                "夜空の歌", 28.0, 700, 520.0, TextAlign::Left,
+            ).expect("untagged Japanese fallback");
+            assert_eq!(layout_family_at(&line, 0), family);
+            renderer.set_lyrics_font_style(&style).expect("reset language overrides");
+        }
+
+        // Resetting the base font preserves the independent Latin override.
+        renderer.reset_lyrics_custom_font();
+        assert_eq!(renderer.lyrics_custom_font_family(), None);
+        assert_eq!(
+            renderer.lyrics_latin_custom_font_family(),
+            Some(latin_family.as_str())
+        );
+        let (latin_only_layout, _) = renderer
+            .create_lyrics_text_layout("Hello 世界", 28.0, 700, 520.0, TextAlign::Left)
+            .expect("latin-only custom font layout");
+        assert_eq!(layout_family_at(&latin_only_layout, 0), latin_family);
+        assert_ne!(layout_family_at(&latin_only_layout, 6), latin_family);
+
+        // Resetting Latin leaves no custom lyrics font active.
+        renderer.reset_lyrics_latin_custom_font();
+        assert_eq!(renderer.lyrics_latin_custom_font_family(), None);
+        let (plain_layout, _) = renderer
+            .create_lyrics_text_layout("Hello 世界", 28.0, 700, 520.0, TextAlign::Left)
+            .expect("plain layout after latin reset");
+        assert_ne!(layout_family_at(&plain_layout, 0), latin_family);
+    }
 
     drop(renderer);
     unsafe {

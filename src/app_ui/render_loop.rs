@@ -313,12 +313,12 @@ impl AppUi {
         self.last_win_w = win_w;
         self.last_win_h = win_h;
         if self.pending_open_lyrics_after_minimal_exit
-            && (!self.show_lyrics_overlay || win_w >= 640.0)
+            && (!self.show_lyrics_overlay || win_w >= Theme::WINDOW_MIN_WIDTH - 0.5)
         {
             self.pending_open_lyrics_after_minimal_exit = false;
         }
         let defer_lyrics_paint_for_minimal_restore =
-            self.pending_open_lyrics_after_minimal_exit && win_w < 640.0;
+            self.pending_open_lyrics_after_minimal_exit && win_w < Theme::WINDOW_MIN_WIDTH - 0.5;
         let is_narrow = win_w < Theme::SIDEBAR_AUTO_COLLAPSE_WIDTH;
         if !is_narrow {
             self.narrow_sidebar_overlay_open = false;
@@ -465,16 +465,32 @@ impl AppUi {
         if let Some(ref cm) = self.context_menu {
             self.closing_context_menu = Some(cm.clone());
         }
-        if !Self::step_overlay_spring(
+        let ctx_open = self.context_menu.is_some();
+        if rm {
+            self.context_menu_anim_t = if ctx_open { 1.0 } else { 0.0 };
+        } else if ctx_open {
+            if self.context_menu_open_spring.value >= 0.998
+                && self.context_menu_open_spring.velocity.abs() < 0.001
+                && self.context_menu_anim_t == 0.0
+            {
+                self.context_menu_anim_t = 1.0;
+            } else {
+                self.context_menu_anim_t = (self.context_menu_anim_t + dt / 0.52).min(1.0);
+            }
+        } else {
+            self.context_menu_anim_t = (self.context_menu_anim_t - dt / 0.28).max(0.0);
+        }
+        let ctx_spring_alive = Self::step_overlay_spring(
             &mut self.context_menu_open_spring,
-            self.context_menu.is_some(),
-            280.0,
-            23.0,
+            ctx_open,
+            220.0,
+            26.0,
             420.0,
-            40.0,
+            41.0,
             dt,
             rm,
-        ) {
+        );
+        if !ctx_spring_alive && self.context_menu_anim_t <= 0.006 {
             self.closing_context_menu = None;
         }
         let want_ctx_sub = self
@@ -509,13 +525,27 @@ impl AppUi {
         if !self.show_more_popover {
             self.more_popover_artist_submenu_open = false;
         }
+        if rm {
+            self.more_popover_anim_t = if self.show_more_popover { 1.0 } else { 0.0 };
+        } else if self.show_more_popover {
+            if self.more_popover_open_spring.value >= 0.998
+                && self.more_popover_open_spring.velocity.abs() < 0.001
+                && self.more_popover_anim_t == 0.0
+            {
+                self.more_popover_anim_t = 1.0;
+            } else {
+                self.more_popover_anim_t = (self.more_popover_anim_t + dt / 0.52).min(1.0);
+            }
+        } else {
+            self.more_popover_anim_t = (self.more_popover_anim_t - dt / 0.28).max(0.0);
+        }
         let _ = Self::step_overlay_spring(
             &mut self.more_popover_open_spring,
             self.show_more_popover,
-            280.0,
-            23.0,
+            220.0,
+            26.0,
             420.0,
-            40.0,
+            41.0,
             dt,
             rm,
         );
@@ -1219,7 +1249,8 @@ impl AppUi {
             && motion_on
             && !self.visible_home_motion_targets.is_empty()
             && self.last_home_scroll_at.elapsed() < std::time::Duration::from_millis(90);
-        let was_settled_home_candidate = self.route == PageRoute::Home
+        let compact = win_w < Theme::COMPACT_WIDTH;
+        let was_settled_home_candidate = !compact && self.route == PageRoute::Home
             && lyr_open_t <= 0.004
             && self.settled_home_baseline_valid
             && !ui_motion_other_than_fade
@@ -1429,10 +1460,19 @@ impl AppUi {
                 is_playing_now,
                 self.latest_viz_snap.bass_energy,
                 pal,
-                win_h - 84.0,
+                if win_w < Theme::COMPACT_WIDTH {
+                    crate::lyrics_view::compact_lyrics_column(win_rect).h
+                } else {
+                    win_h - 84.0
+                },
                 raw_dt,
                 self.settings.reduce_motion,
                 self.settings.lyrics_latin_by_word,
+            );
+            self.lyrics_view.step_responsive_layout(
+                win_w,
+                raw_dt,
+                self.settings.reduce_motion,
             );
             let idle_sec = self.last_mouse_move_at.elapsed().as_secs_f32();
             let effective_lyrics_immersive =
@@ -1483,7 +1523,8 @@ impl AppUi {
             self.draw_minimal_mode_window(r, win_rect);
             if self.context_menu.is_some()
                 || (self.closing_context_menu.is_some()
-                    && self.context_menu_open_spring.value > 0.012)
+                    && (self.context_menu_open_spring.value > 0.012
+                        || self.context_menu_anim_t > 0.008))
             {
                 self.draw_context_menu(r, win_rect);
             }
@@ -1660,7 +1701,8 @@ impl AppUi {
             self.draw_bili_video_lyrics_pill(r, win_rect, 1.0, backdrop_off);
             if self.context_menu.is_some()
                 || (self.closing_context_menu.is_some()
-                    && self.context_menu_open_spring.value > 0.012)
+                    && (self.context_menu_open_spring.value > 0.012
+                        || self.context_menu_anim_t > 0.008))
             {
                 let snap_ctx = !backdrop_off && !self.effective_lyrics_view_engine().is_builtin();
                 if snap_ctx {
@@ -2010,15 +2052,21 @@ impl AppUi {
             }
         }
 
-        self.draw_main_content_layer(r, content_area, win_rect, pre_drew_custom_bg);
+        if compact && !on_visualizer_page {
+            self.draw_compact_content(r, win_rect);
+        } else {
+            self.draw_main_content_layer(r, content_area, win_rect, pre_drew_custom_bg);
+        }
         let top_clip = if self.route == PageRoute::Settings {
             self.settings_nav.top_guard_bottom()
         } else {
             TOP_BAR_GUARD_H
         };
         clip_hit_regions_below_topbar(&mut self.hit_regions, top_clip);
-        self.draw_alpha_index_overlay(r, content_area);
-        self.draw_page_scrollbar_overlay(r, content_area);
+        if !compact {
+            self.draw_alpha_index_overlay(r, content_area);
+            self.draw_page_scrollbar_overlay(r, content_area);
+        }
 
         // Immediately sync URL-keyed viewport motion slots & scroll-active prefetch window right after drawing Home!
         // - Already-cached MP4s & warm-paused slots activate IMMEDIATELY (0ms debounce) even while fast scrolling!
@@ -2280,7 +2328,7 @@ impl AppUi {
                 r.begin_glass_backdrop_snapshot_strips_ex(
                     false,
                     top_strip_dip,
-                    82.0,
+                    if compact { 154.0 } else { 82.0 },
                     top_bar_solid_bg,
                     dirty_mask,
                 );
@@ -2294,7 +2342,11 @@ impl AppUi {
             };
             let hit_len_before_chrome = self.hit_regions.len();
             self.draw_top_floating_nav(r, content_area, nav_sb_t);
-            self.draw_floating_mini_player(r, content_area);
+            if compact && !viz_fullscreen {
+                self.draw_compact_dock(r, win_rect);
+            } else {
+                self.draw_floating_mini_player(r, content_area);
+            }
             // Gate invisible/nearly-hidden floating chrome hit regions in fullscreen Visualizer!
             if chrome_hud_alpha <= 0.20 {
                 self.hit_regions.truncate(hit_len_before_chrome);
@@ -2327,7 +2379,10 @@ impl AppUi {
             self.draw_queue_popover(r, content_area);
         }
         self.draw_plugin_status_pills(r, content_area);
-        if self.show_more_popover || self.more_popover_open_spring.value > 0.012 {
+        if self.show_more_popover
+            || self.more_popover_open_spring.value > 0.012
+            || self.more_popover_anim_t > 0.008
+        {
             self.draw_more_popover(r, content_area);
         }
         if (self.show_output_device_popover || self.output_device_popover_open_spring.value > 0.012)
@@ -2351,7 +2406,9 @@ impl AppUi {
             self.local_batch.playlist_menu_rect = RectF::default();
         }
         if self.context_menu.is_some()
-            || (self.closing_context_menu.is_some() && self.context_menu_open_spring.value > 0.012)
+            || (self.closing_context_menu.is_some()
+                && (self.context_menu_open_spring.value > 0.012
+                    || self.context_menu_anim_t > 0.008))
         {
             self.draw_context_menu(r, win_rect);
         }

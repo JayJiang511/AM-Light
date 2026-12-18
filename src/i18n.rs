@@ -1267,10 +1267,20 @@ static EXACT_TABLE: Lazy<HashMap<&'static str, [&'static str; 4]>> = Lazy::new(|
         ("歌词字体粗细", ["歌詞字體粗細", "Lyrics Font Weight", "歌詞フォントの太さ", "가사 글꼴 굵기"]),
         ("歌词斜体显示", ["歌詞斜體顯示", "Italic Lyrics", "歌詞を斜体表示", "가사 기울임꼴 표시"]),
         ("自定义歌词字体", ["自訂歌詞字體", "Custom Lyrics Font", "カスタム歌詞フォント", "사용자 지정 가사 글꼴"]),
+        ("中文歌词字体", ["中文歌詞字體", "Chinese Lyrics Font", "中国語歌詞フォント", "중국어 가사 글꼴"]),
+        ("西文歌词字体", ["西文歌詞字體", "Western Lyrics Font", "欧文歌詞フォント", "라틴 문자 가사 글꼴"]),
+        ("按语种设置字体", ["依語言設定字體", "Fonts by Language", "言語別フォント", "언어별 글꼴"]),
+        ("更多语种", ["更多語言", "More", "その他", "더 보기"]),
+        ("搜索语种", ["搜尋語言", "Search languages", "言語を検索", "언어 검색"]),
+        ("全部语种", ["全部語言", "All languages", "すべての言語", "모든 언어"]),
+        ("常用语种", ["常用語言", "Common", "よく使う言語", "주요 언어"]),
+        ("没有匹配的语种", ["找不到相符的語言", "No matching languages", "一致する言語がありません", "일치하는 언어 없음"]),
+        ("已恢复该语种的默认字体", ["已還原此語言的預設字體", "Default font restored for this language", "この言語のフォントを既定に戻しました", "이 언어의 기본 글꼴을 복원했습니다"]),
         ("自定义字体", ["自訂字體", "Custom Font", "カスタムフォント", "사용자 지정 글꼴"]),
         ("导入字体...", ["匯入字體...", "Import Font...", "フォントを読み込む...", "글꼴 가져오기..."]),
         ("恢复默认", ["恢復預設", "Reset Default", "既定に戻す", "기본값 복원"]),
         ("已恢复默认歌词字体", ["已恢復預設歌詞字體", "Restored default lyrics font", "歌詞フォントを既定に戻しました", "기본 가사 글꼴로 복원했습니다"]),
+        ("已恢复默认西文字体", ["已恢復預設西文字體", "Restored default Western lyrics font", "欧文歌詞フォントを既定に戻しました", "기본 라틴 문자 가사 글꼴로 복원했습니다"]),
         ("细体", ["細體", "Light", "細字", "가늘게"]),
         ("常规", ["常規", "Regular", "標準", "보통"]),
         ("中等", ["中等", "Medium", "中字", "중간"]),
@@ -1776,6 +1786,89 @@ static EXACT_TABLE: Lazy<HashMap<&'static str, [&'static str; 4]>> = Lazy::new(|
             "Check for Updates on Launch",
             "起動時に自動でアップデート確認",
             "시작 시 자동으로 업데이트 확인"
+        ]),
+        ("常规设置", ["一般設定", "General", "一般", "일반"]),
+        ("界面槽位布局", ["介面槽位佈局", "Interface layout", "インターフェイスの配置", "화면 레이아웃"]),
+        ("内置默认布局", ["內建預設佈局", "Default layout", "標準レイアウト", "기본 레이아웃"]),
+        ("关闭主窗口", ["關閉主視窗", "Close main window", "メイン画面を閉じる", "기본 창 닫기"]),
+        ("音源与账号", ["音源與帳號", "Sources & Accounts", "音源とアカウント", "음원 및 계정"]),
+        ("播放与音频", ["播放與音訊", "Playback & Audio", "再生とオーディオ", "재생 및 오디오"]),
+        ("外观与主题", ["外觀與主題", "Appearance & Themes", "外観とテーマ", "모양 및 테마"]),
+        ("实验性功能，不保证在后续版本中继续可用", ["實驗性功能，不保證在後續版本中繼續可用", "Experimental. Plugins may stop working in future versions.", "実験的な機能です。今後のバージョンで動作しなくなる可能性があります。", "실험적 기능입니다. 이후 버전에서 작동하지 않을 수 있습니다."]),
+        ("您可能在找", ["您可能在找", "Related settings", "関連する設定", "관련 설정"]),
+        ("搜索设置", ["搜尋設定", "Search settings", "設定を検索", "설정 검색"]),
+        ("未找到匹配的设置", ["找不到符合的設定", "No matching settings", "一致する設定がありません", "일치하는 설정이 없습니다"]),
+        ("搜索结果", ["搜尋結果", "Search results", "検索結果", "검색 결과"]),
+        ("语言与窗口", ["語言與視窗", "Language & Window", "言語とウインドウ", "언어 및 창"]),
+        ("快捷键", ["快速鍵", "Keyboard shortcuts", "キーボードショートカット", "단축키"]),
+        ("网络代理", ["網路代理", "Network proxies", "ネットワークプロキシ", "네트워크 프록시"]),
+        ("请先选择对应的音源或启用相关选项", ["請先選擇對應的音源或啟用相關選項", "Select the matching source or enable the related option first.", "対応する音源を選択するか、関連オプションを有効にしてください。", "먼저 해당 음원을 선택하거나 관련 옵션을 활성화하세요."]),
+        ("毛玻璃边框", ["磨砂玻璃邊框", "Frosted glass borders", "すりガラスの境界線", "반투명 유리 테두리"]),
+        ("播放代理服务器", [
+            "播放代理伺服器",
+            "Playback Proxy",
+            "再生プロキシ",
+            "재생 프록시"
+        ]),
+        ("播放代理地址", [
+            "播放代理位址",
+            "Playback Proxy Address",
+            "再生プロキシアドレス",
+            "재생 프록시 주소"
+        ]),
+        ("检查更新使用代理", [
+            "檢查更新使用代理",
+            "Use Proxy for Updates",
+            "更新確認にプロキシを使用",
+            "업데이트 확인에 프록시 사용"
+        ]),
+        ("更新代理地址", [
+            "更新代理位址",
+            "Update Proxy Address",
+            "更新プロキシアドレス",
+            "업데이트 프록시 주소"
+        ]),
+        ("点击编辑，支持 HTTP 或 HTTPS", [
+            "點擊編輯，支援 HTTP 或 HTTPS",
+            "Click to edit. HTTP or HTTPS.",
+            "クリックして編集。HTTP または HTTPS。",
+            "눌러서 편집하세요. HTTP 또는 HTTPS."
+        ]),
+        ("输入 HTTP 或 HTTPS 代理地址，按 Enter 保存，Esc 取消。", [
+            "輸入 HTTP 或 HTTPS 代理位址，按 Enter 儲存，Esc 取消。",
+            "Enter an HTTP or HTTPS proxy address. Press Enter to save or Esc to cancel.",
+            "HTTP または HTTPS のプロキシアドレスを入力し、Enter で保存、Esc でキャンセル。",
+            "HTTP 또는 HTTPS 프록시 주소를 입력하고 Enter로 저장하거나 Esc로 취소하세요."
+        ]),
+        ("代理地址已保存", [
+            "代理位址已儲存",
+            "Proxy address saved",
+            "プロキシアドレスを保存しました",
+            "프록시 주소를 저장했습니다"
+        ]),
+        ("代理服务器地址无效", [
+            "代理伺服器位址無效",
+            "Invalid proxy server address",
+            "プロキシサーバーアドレスが無効です",
+            "프록시 서버 주소가 잘못되었습니다"
+        ]),
+        ("代理服务器地址仅支持 HTTP 或 HTTPS URL", [
+            "代理伺服器位址僅支援 HTTP 或 HTTPS URL",
+            "Proxy server address must use HTTP or HTTPS",
+            "プロキシサーバーには HTTP または HTTPS の URL を指定してください",
+            "프록시 서버 주소는 HTTP 또는 HTTPS URL이어야 합니다"
+        ]),
+        ("请先填写代理服务器地址", [
+            "請先填寫代理伺服器位址",
+            "Enter a proxy server address first",
+            "先にプロキシサーバーアドレスを入力してください",
+            "먼저 프록시 서버 주소를 입력하세요"
+        ]),
+        ("播放代理仅用于音乐源请求和音频流。更新代理仅用于检查、下载更新。输入代理地址后按 Enter 保存。", [
+            "播放代理僅用於音樂來源請求和音訊串流。更新代理僅用於檢查、下載更新。輸入代理位址後按 Enter 儲存。",
+            "The playback proxy handles music-source requests and audio streams. The update proxy handles update checks and downloads. Press Enter to save an address.",
+            "再生プロキシは音楽ソースへのリクエストと音声ストリームに、更新プロキシは更新確認とダウンロードに使用します。アドレスを入力して Enter で保存します。",
+            "재생 프록시는 음악 소스 요청과 오디오 스트림에, 업데이트 프록시는 업데이트 확인과 다운로드에 사용합니다. 주소를 입력하고 Enter를 눌러 저장하세요."
         ]),
         ("自动下载更新并在下次启动时静默安装", [
             "自動下載更新並在下次啟動時靜默安裝",
@@ -5623,8 +5716,20 @@ pub fn translate_ui_text_for<'a>(input: &'a str, lang: ResolvedLang) -> Cow<'a, 
         let p = pick(lang, ["已匯入自訂歌詞字體：", "Imported custom lyrics font: ", "カスタム歌詞フォントを読み込みました：", "사용자 지정 가사 글꼴을 가져왔습니다: "]);
         return Cow::Owned(format!("{p}{fam}"));
     }
+    if let Some(fam) = input.strip_prefix("已导入西文歌词字体：") {
+        let p = pick(lang, ["已匯入西文歌詞字體：", "Imported Western lyrics font: ", "欧文歌詞フォントを読み込みました：", "라틴 문자 가사 글꼴을 가져왔습니다: "]);
+        return Cow::Owned(format!("{p}{fam}"));
+    }
     if let Some(err) = input.strip_prefix("导入歌词字体失败: ") {
         let p = pick(lang, ["匯入歌詞字體失敗: ", "Failed to import lyrics font: ", "歌詞フォントの読み込みに失敗しました: ", "가사 글꼴 가져오기 실패: "]);
+        return Cow::Owned(format!("{p}{err}"));
+    }
+    if let Some(err) = input.strip_prefix("导入西文歌词字体失败: ") {
+        let p = pick(lang, ["匯入西文歌詞字體失敗: ", "Failed to import Western lyrics font: ", "欧文歌詞フォントの読み込みに失敗しました: ", "라틴 문자 가사 글꼴 가져오기 실패: "]);
+        return Cow::Owned(format!("{p}{err}"));
+    }
+    if let Some(err) = input.strip_prefix("代理服务器地址无效: ") {
+        let p = pick(lang, ["代理伺服器位址無效: ", "Invalid proxy server address: ", "プロキシサーバーアドレスが無効です: ", "프록시 서버 주소가 잘못되었습니다: "]);
         return Cow::Owned(format!("{p}{err}"));
     }
     if let Some(rest) = input.strip_prefix("前往艺人 · ") {
@@ -7408,6 +7513,14 @@ mod tests {
             "Spotify 音频引擎未启动，请先点击「打开 Spotify 登录窗口」",
             "正在关闭 Spotify 音频引擎...",
             "关闭音频引擎",
+            "播放代理服务器",
+            "播放代理地址",
+            "检查更新使用代理",
+            "更新代理地址",
+            "点击编辑，支持 HTTP 或 HTTPS",
+            "输入 HTTP 或 HTTPS 代理地址，按 Enter 保存，Esc 取消。",
+            "代理地址已保存",
+            "播放代理仅用于音乐源请求和音频流。更新代理仅用于检查、下载更新。输入代理地址后按 Enter 保存。",
             "提示：尚未登录 Spotify 账号，将先在 Spotify 曲库逐首匹配（登录后可自动写入云端歌单）。",
             "已连接 Spotify 账号：将自动逐首匹配 Spotify 曲库并新建云端歌单。",
         ];
@@ -7591,10 +7704,20 @@ mod tests {
             "歌词字体粗细",
             "歌词斜体显示",
             "自定义歌词字体",
+            "中文歌词字体",
+            "西文歌词字体",
+            "按语种设置字体",
+            "更多语种",
+            "搜索语种",
+            "全部语种",
+            "常用语种",
+            "没有匹配的语种",
+            "已恢复该语种的默认字体",
             "自定义字体",
             "导入字体...",
             "恢复默认",
             "已恢复默认歌词字体",
+            "已恢复默认西文字体",
             "全局媒体快捷键",
             "独立于 Windows 媒体键，后台或托盘时直接控制播放",
             "播放 / 暂停",
@@ -7709,6 +7832,8 @@ mod tests {
             "获取歌单曲目失败: timeout",
             "已导入自定义歌词字体：Noto Serif SC",
             "导入歌词字体失败: invalid magic",
+            "已导入西文歌词字体：Segoe UI",
+            "导入西文歌词字体失败: invalid magic",
         ];
         for sample in templates {
             assert_eq!(translate_ui_text_for(sample, ResolvedLang::ZhCn), sample);
