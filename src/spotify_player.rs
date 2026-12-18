@@ -83,6 +83,76 @@ static LIFECYCLE_LOCK: Lazy<tokio::sync::Mutex<()>> = Lazy::new(|| tokio::sync::
 /// `zero_render_edge_refresh_once`, `logout_async`).
 static LOGIN_PROFILE_LOCK: Lazy<tokio::sync::Mutex<()>> = Lazy::new(|| tokio::sync::Mutex::new(()));
 
+// Keep rate limiting independent of the browser host and playback generations.
+// A rejected local request never extends this window or reaches the upstream server.
+#[derive(Default)]
+struct LicenseCooldown {
+    blocked_at: Option<Instant>,
+    delay: Duration,
+    consecutive_429: u32,
+}
+
+impl LicenseCooldown {
+    fn remaining(&self, now: Instant) -> Option<u64> {
+        let elapsed = now.saturating_duration_since(self.blocked_at?);
+        let remaining = self.delay.checked_sub(elapsed)?;
+        if remaining.is_zero() {
+            return None;
+        }
+        Some(remaining.as_secs().saturating_add(u64::from(remaining.subsec_nanos() != 0)))
+    }
+
+    fn record_429(&mut self, now: Instant, wall_now: SystemTime, retry_after: Option<&str>) {
+        self.consecutive_429 = self.consecutive_429.saturating_add(1);
+        let fallback = 1800u64 * (1u64 << self.consecutive_429.saturating_sub(1).min(2));
+        let delay = retry_after
+            .and_then(|value| retry_after_seconds(value, wall_now))
+            .unwrap_or(fallback)
+            .max(1);
+        self.blocked_at = Some(now);
+        self.delay = Duration::from_secs(delay);
+    }
+
+    fn record_success(&mut self) {
+        *self = Self::default();
+    }
+}
+
+// Retry-After allows delta-seconds or an IMF-fixdate. Parse the latter without
+// a new dependency; malformed values fall back to the conservative cooldown.
+fn retry_after_seconds(value: &str, wall_now: SystemTime) -> Option<u64> {
+    let value = value.trim();
+    if let Ok(seconds) = value.parse::<u64>() {
+        return Some(seconds);
+    }
+    let parts: Vec<_> = value.split_ascii_whitespace().collect();
+    if parts.len() != 6 || !parts[0].ends_with(',') || parts[5] != "GMT" {
+        return None;
+    }
+    let day = parts[1].parse::<u64>().ok()?;
+    let month = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+        .iter().position(|&m| m == parts[2])?;
+    let year = parts[3].parse::<u64>().ok()?;
+    if !(1970..=9999).contains(&year) {
+        return None;
+    }
+    let leap = |y: u64| y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+    let mut months = [31u64, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    if leap(year) { months[1] = 29; }
+    if day == 0 || day > months[month] { return None; }
+    let clock: Vec<u64> = parts[4].split(':').map(str::parse).collect::<Result<_, _>>().ok()?;
+    if clock.len() != 3 || clock[0] > 23 || clock[1] > 59 || clock[2] > 59 {
+        return None;
+    }
+    let days = (1970..year).map(|y| if leap(y) { 366u64 } else { 365 }).sum::<u64>()
+        + months[..month].iter().sum::<u64>() + day - 1;
+    let target = UNIX_EPOCH + Duration::from_secs(days * 86400 + clock[0] * 3600 + clock[1] * 60 + clock[2]);
+    Some(target.duration_since(wall_now).map(|d| d.as_secs().saturating_add(u64::from(d.subsec_nanos() != 0))).unwrap_or(0))
+}
+
+static LICENSE_GATE: Lazy<tokio::sync::Mutex<LicenseCooldown>> =
+    Lazy::new(|| tokio::sync::Mutex::new(LicenseCooldown::default()));
+
 const RUNTIME_LOCK_TIMEOUT: Duration = Duration::from_secs(3);
 const CDP_WRITE_TIMEOUT: Duration = Duration::from_secs(3);
 const CDP_WRITE_TIMEOUT_ERR: &str = "Edge CDP 写入超时";
@@ -1030,6 +1100,7 @@ const MICRO_PLAYER_HTML: &str = r#"<!doctype html>
     if (!session) return;
     session.alive = false;
     try { session.abort.abort(); } catch (_) {}
+    try { session.licenseAbort.abort(); } catch (_) {}
     clearInterval(session.pumpTimer);
     clearInterval(session.timeTimer);
     if (session.keySessions) {
@@ -1064,11 +1135,17 @@ const MICRO_PLAYER_HTML: &str = r#"<!doctype html>
     await session.audio.setMediaKeys(keys);
 
     const requestLicense = async (initDataType, initData, isPreload) => {
-      if (!session.alive || !initData || initData.byteLength === 0) return;
+      if (!session.alive || session.licenseRateLimited || !initData || initData.byteLength === 0) return;
       const u8 = initData instanceof Uint8Array ? initData : new Uint8Array(initData);
       const dedupKey = (initDataType || 'cenc') + ':' + bytesToHex(u8);
-      if (session.requestedInitKeys.has(dedupKey)) return;
+      const origin = isPreload ? 'manifest' : 'encrypted';
+      if (session.requestedInitKeys.has(dedupKey)) {
+        postEvent({ gen: session.gen, type: 'diag', t: session.audio.currentTime || 0, code: 0, msg: 'license_init_duplicate origin=' + origin });
+        return;
+      }
       session.requestedInitKeys.add(dedupKey);
+      postEvent({ gen: session.gen, type: 'diag', t: session.audio.currentTime || 0, code: 0, msg: 'license_init origin=' + origin + ' init_count=' + session.requestedInitKeys.size });
+      const requestSeq = session.requestedInitKeys.size;
       const ks = keys.createSession('temporary');
       session.keySessions.push(ks);
       ks.addEventListener('keystatuseschange', () => {
@@ -1082,20 +1159,34 @@ const MICRO_PLAYER_HTML: &str = r#"<!doctype html>
         }
       });
       ks.addEventListener('message', async (me) => {
-        if (!session.alive) return;
+        if (!session.alive || session.licenseRateLimited) return;
+        const signal = session.licenseAbort.signal;
+        postEvent({ gen: session.gen, type: 'diag', t: session.audio.currentTime || 0, code: 0, msg: 'license_message origin=' + origin + ' request=' + requestSeq + ' type=' + me.messageType });
         try {
           const resp = await fetch('/license?gen=' + session.gen, {
             method: 'POST',
             headers: Object.assign({ 'Content-Type': 'application/octet-stream' }, HDRS),
             body: me.message,
+            signal,
           });
+          if (!session.alive || session.licenseRateLimited || signal.aborted) return;
+          postEvent({ gen: session.gen, type: 'diag', t: session.audio.currentTime || 0, code: resp.status, msg: 'license_response request=' + requestSeq + ' status=' + resp.status });
           if (!resp.ok) {
+            if (resp.status === 429) {
+              // No automatic retries or new requests for this failed generation.
+              session.licenseRateLimited = true;
+              session.wantPlay = false;
+              session.audio.pause();
+              session.licenseAbort.abort();
+            }
             postEvent({ gen: session.gen, type: 'error', t: session.audio.currentTime || 0, code: resp.status, msg: 'license http=' + resp.status });
             return;
           }
           const lic = new Uint8Array(await resp.arrayBuffer());
+          if (!session.alive || session.licenseRateLimited || signal.aborted) return;
           await ks.update(lic);
         } catch (err) {
+          if (!session.alive || signal.aborted || session.licenseRateLimited) return;
           postEvent({ gen: session.gen, type: 'error', t: session.audio.currentTime || 0, code: 0, msg: 'license err: ' + err });
         }
       });
@@ -1242,6 +1333,8 @@ const MICRO_PLAYER_HTML: &str = r#"<!doctype html>
       alive: true,
       wantPlay: effectiveWantPlay,
       abort: new AbortController(),
+      licenseAbort: new AbortController(),
+      licenseRateLimited: false,
       nextIdx: findSegmentIndex(meta.segments, effectiveInitPos),
       fetching: false,
       seeking: false,
@@ -1286,6 +1379,22 @@ const MICRO_PLAYER_HTML: &str = r#"<!doctype html>
     };
     session.maybeResumePlayback = maybeResumePlayback;
 
+    // Diagnostic-only: do not log media URLs, auth headers, or key material.
+    const bufferDiag = (reason) => {
+      if (!session.alive || cur !== session) return;
+      const ranges = [];
+      for (let i = 0; i < Math.min(audio.buffered.length, 6); i++) {
+        ranges.push(audio.buffered.start(i).toFixed(2) + '-' + audio.buffered.end(i).toFixed(2));
+      }
+      postEvent({ gen, type: 'diag', t: audio.currentTime || 0, code: 0,
+        msg: reason + ' next_idx=' + session.nextIdx + '/' + meta.segments.length +
+          ' buffered=' + (ranges.join(',') || 'empty') + ' ready=' + audio.readyState +
+          ' fetching=' + session.fetching + ' seeking=' + session.seeking +
+          ' sb_updating=' + !!(session.sb && session.sb.updating) + ' ms=' + ms.readyState });
+    };
+    audio.addEventListener('waiting', () => bufferDiag('buffer_waiting'));
+    audio.addEventListener('stalled', () => bufferDiag('buffer_stalled'));
+
     for (const evName of ['playing', 'pause', 'waiting', 'seeked']) {
       audio.addEventListener(evName, () => {
         if (cur === session && session.alive) {
@@ -1304,7 +1413,7 @@ const MICRO_PLAYER_HTML: &str = r#"<!doctype html>
     });
 
     const pump = async () => {
-      if (!session.alive || !session.sb || session.fetching || session.seeking || session.endedStream) return;
+      if (!session.alive || session.licenseRateLimited || !session.sb || session.fetching || session.seeking || session.endedStream) return;
       if (ms.readyState === 'closed') return;
       const myAbort = session.abort;
       const tNow = audio.currentTime || 0;
@@ -1383,6 +1492,7 @@ const MICRO_PLAYER_HTML: &str = r#"<!doctype html>
         }
         if (!session.alive || session.abort !== myAbort || session.seeking) return;
         session.nextIdx = idx + 1;
+        if (idx < 4) bufferDiag('segment_appended idx=' + idx);
         snapOverPrimingGap(audio);
         maybeResumePlayback();
       } catch (err) {
@@ -1520,6 +1630,7 @@ const MICRO_PLAYER_HTML: &str = r#"<!doctype html>
       });
     } else if (cmd.op === 'play') {
       if (cur && (!cmd.gen || cur.gen === cmd.gen)) {
+        if (cur.licenseRateLimited) return;
         cur.wantPlay = true;
         cur.audio.play().catch(() => {});
       } else if (!cur && loadingGen && (!cmd.gen || cmd.gen === loadingGen)) {
@@ -2117,6 +2228,7 @@ struct ActiveGenMedia {
     media: ResolvedSpotifyMedia,
     explicit_cred: Option<String>,
     downgrade_triggered: AtomicBool,
+    license_rate_limited: AtomicBool,
 }
 
 struct ActivePollGuard {
@@ -3237,6 +3349,9 @@ async fn handle_micro_http_connection(
             }
             ("POST", "/license") => {
                 let gen_id = parse_query_u64(query, "gen").unwrap_or(0);
+                // Serialize upstream requests. Recheck generation after waiting:
+                // a queued request may have been superseded by a track change.
+                let mut gate = LICENSE_GATE.lock().await;
                 let active = host
                     .gens
                     .lock()
@@ -3244,68 +3359,100 @@ async fn handle_micro_http_connection(
                     .and_then(|m| m.get(&gen_id).cloned());
                 match active {
                     None => {
+                        drop(gate);
                         write_http_response(&mut stream, "410 Gone", "text/plain", b"stale gen")
                             .await
                     }
+                    Some(_) if *stop_rx.borrow() => {
+                        drop(gate);
+                        write_http_response(&mut stream, "410 Gone", "text/plain", b"stale host")
+                            .await
+                    }
                     Some(gmedia) => {
-                        match spotify_api::spclient_post_bytes(
-                            "/widevine-license/v1/audio/license",
-                            &req_body,
-                            "application/octet-stream",
-                            gmedia.explicit_cred.as_deref(),
-                        )
-                        .await
-                        {
-                            Ok((200, bytes, _)) => {
-                                crate::logger::info(
-                                    "spotify",
-                                    &format!(
-                                        "Widevine license granted: gen={} track={} bitrate={}k resp={}B",
-                                        gmedia.gen,
-                                        gmedia.media.track_id,
-                                        gmedia.media.bitrate_bps / 1000,
-                                        bytes.len()
-                                    ),
-                                );
-                                write_http_response(
-                                    &mut stream,
-                                    "200 OK",
-                                    "application/octet-stream",
-                                    &bytes,
-                                )
-                                .await
+                        if let Some(wait) = gate.remaining(Instant::now()) {
+                            gmedia.license_rate_limited.store(true, Ordering::Release);
+                            drop(gate);
+                            crate::logger::info("spotify", &format!("Widevine local cooldown: gen={} remaining={wait}s", gmedia.gen));
+                            handle_license_rejection(&gmedia, 429, Some(&wait.to_string()));
+                            write_http_response(&mut stream, "429 Too Many Requests", "text/plain", b"authorization cooldown").await
+                        } else if gmedia.license_rate_limited.load(Ordering::Acquire) {
+                            drop(gate);
+                            write_http_response(&mut stream, "410 Gone", "text/plain", b"rejected generation").await
+                        } else {
+                            let outcome = spotify_api::spclient_post_bytes(
+                                "/widevine-license/v1/audio/license",
+                                &req_body,
+                                "application/octet-stream",
+                                gmedia.explicit_cred.as_deref(),
+                            )
+                            .await;
+                            match &outcome {
+                                Ok((429, _, retry_after)) => {
+                                    gate.record_429(Instant::now(), SystemTime::now(), retry_after.as_deref());
+                                    let wait = gate.remaining(Instant::now()).unwrap_or(1);
+                                    crate::logger::warn("spotify", &format!("Widevine cooldown opened: {wait}s"));
+                                }
+                                Ok((200, _, _)) => gate.record_success(),
+                                _ => {}
                             }
-                            Ok((status, bytes, retry_after)) => {
-                                handle_license_rejection(&gmedia, status, retry_after.as_deref());
-                                let status_line = match status {
-                                    401 => "401 Unauthorized",
-                                    403 => "403 Forbidden",
-                                    429 => "429 Too Many Requests",
-                                    _ => "502 Bad Gateway",
-                                };
-                                write_http_response(
-                                    &mut stream,
-                                    status_line,
-                                    "application/octet-stream",
-                                    &bytes,
-                                )
-                                .await
+                            let remaining = gate.remaining(Instant::now());
+                            if remaining.is_some() {
+                                gmedia.license_rate_limited.store(true, Ordering::Release);
                             }
-                            Err(e) => {
-                                crate::logger::error(
-                                    "spotify",
-                                    &format!(
-                                        "Widevine license network error: gen={} track={} err={e}",
-                                        gmedia.gen, gmedia.media.track_id
-                                    ),
-                                );
-                                write_http_response(
-                                    &mut stream,
-                                    "502 Bad Gateway",
-                                    "text/plain",
-                                    e.as_bytes(),
-                                )
-                                .await
+                            drop(gate);
+                            match outcome {
+                                Ok((200, bytes, _)) => {
+                                    crate::logger::info(
+                                        "spotify",
+                                        &format!(
+                                            "Widevine license granted: gen={} track={} bitrate={}k resp={}B",
+                                            gmedia.gen,
+                                            gmedia.media.track_id,
+                                            gmedia.media.bitrate_bps / 1000,
+                                            bytes.len()
+                                        ),
+                                    );
+                                    write_http_response(
+                                        &mut stream,
+                                        "200 OK",
+                                        "application/octet-stream",
+                                        &bytes,
+                                    )
+                                    .await
+                                }
+                                Ok((status, bytes, retry_after)) => {
+                                    let remaining = remaining.map(|seconds| seconds.to_string());
+                                    handle_license_rejection(&gmedia, status, remaining.as_deref().or(retry_after.as_deref()));
+                                    let status_line = match status {
+                                        401 => "401 Unauthorized",
+                                        403 => "403 Forbidden",
+                                        429 => "429 Too Many Requests",
+                                        _ => "502 Bad Gateway",
+                                    };
+                                    write_http_response(
+                                        &mut stream,
+                                        status_line,
+                                        "application/octet-stream",
+                                        &bytes,
+                                    )
+                                    .await
+                                }
+                                Err(e) => {
+                                    crate::logger::error(
+                                        "spotify",
+                                        &format!(
+                                            "Widevine license network error: gen={} track={} err={e}",
+                                            gmedia.gen, gmedia.media.track_id
+                                        ),
+                                    );
+                                    write_http_response(
+                                        &mut stream,
+                                        "502 Bad Gateway",
+                                        "text/plain",
+                                        e.as_bytes(),
+                                    )
+                                    .await
+                                }
                             }
                         }
                     }
@@ -3496,6 +3643,9 @@ fn should_trigger_free_downgrade(
 }
 
 fn handle_license_rejection(gmedia: &Arc<ActiveGenMedia>, status: u16, retry_after: Option<&str>) {
+    if status == 429 {
+        gmedia.license_rate_limited.store(true, Ordering::Release);
+    }
     if should_trigger_free_downgrade(
         status,
         gmedia.media.has_lower_fallback,
@@ -3593,6 +3743,7 @@ fn handle_license_rejection(gmedia: &Arc<ActiveGenMedia>, status: u16, retry_aft
                 g.raw_pos_at = None;
                 g.idle_since = Some(Instant::now());
                 g.last_state.status = "Paused".to_string();
+                g.last_state.sampled_at = None;
                 Some((g.last_state.clone(), build_status_from_runtime(&g)))
             } else {
                 None
@@ -3669,6 +3820,13 @@ fn handle_micro_player_event(host: &Arc<MicroHostState>, ev: &Value) {
             return;
         }
         if gen != 0 && gen != g.active_gen {
+            return;
+        }
+        // A late playing/ended event cannot revive or advance a rejected session.
+        if matches!(ev_type, "playing" | "time" | "ended")
+            && host.gens.lock().ok().and_then(|m| m.get(&gen).cloned())
+                .is_some_and(|media| media.license_rate_limited.load(Ordering::Acquire))
+        {
             return;
         }
         let clamped_pos = if g.last_state.duration_sec > 0.0 {
@@ -4496,6 +4654,7 @@ async fn load_and_play_single_track(
                 media: media.clone(),
                 explicit_cred: explicit_cred.map(str::to_string),
                 downgrade_triggered: AtomicBool::new(false),
+                license_rate_limited: AtomicBool::new(false),
             });
             // Atomically update `host.gens` + enqueue `"load"` while holding `RUNTIME` so rapid
             // Prev/Next tasks can never interleave and wipe a newer generation's media.
@@ -4799,6 +4958,19 @@ pub async fn control(
             let want_play = if act == "play" { true } else { !was_playing };
             if let Some(host) = host_opt {
                 if want_play {
+                    let rate_limited = host.gens.lock().ok()
+                        .and_then(|m| m.get(&cur_gen).cloned())
+                        .is_some_and(|media| media.license_rate_limited.load(Ordering::Acquire));
+                    if rate_limited {
+                        let remaining = LICENSE_GATE.lock().await.remaining(Instant::now());
+                        if let Some(wait) = remaining {
+                            return Err(format!("Spotify 播放授权请求过于频繁 (429)，请等待 {wait} 秒后重试"));
+                        }
+                        // A rejected EME session must not be resumed; a user retry
+                        // starts a fresh generation and requests normal authorization.
+                        let track = resume_track.ok_or_else(|| "Spotify 播放队列为空".to_string())?;
+                        return load_and_play_single_track(track, resume_pos, true, cred_opt.as_deref()).await;
+                    }
                     host.push_command(json!({ "op": "play", "gen": cur_gen }));
                     let state_snap = RUNTIME
                         .lock_timeout(RUNTIME_LOCK_TIMEOUT, "spotify_player::control.play")
@@ -7535,6 +7707,7 @@ https://cdn-a.spotifycdn.com/audio/abcdef0123456789?__token__=sig2
                 },
                 explicit_cred: None,
                 downgrade_triggered: AtomicBool::new(false),
+                license_rate_limited: AtomicBool::new(false),
             })
         };
 
@@ -7760,5 +7933,52 @@ https://cdn-a.spotifycdn.com/audio/abcdef0123456789?__token__=sig2
         update_cached_queue(&[]);
         update_cached_state(&SmtcState::default());
         update_cached_status(&SpotifyWebStatus::default());
+    }
+}
+
+
+#[cfg(test)]
+mod license_cooldown_tests {
+    use super::*;
+    #[test]
+    fn honors_retry_after_and_does_not_extend_on_blocked_checks() {
+        let start = Instant::now();
+        let mut gate = LicenseCooldown::default();
+        assert_eq!(gate.remaining(start), None);
+        gate.record_429(start, UNIX_EPOCH, Some("120"));
+        assert_eq!(gate.remaining(start + Duration::from_secs(30)), Some(90));
+        assert_eq!(gate.remaining(start + Duration::from_secs(120)), None);
+    }
+    #[test]
+    fn fallback_backs_off_conservatively() {
+        let start = Instant::now();
+        let mut gate = LicenseCooldown::default();
+        gate.record_429(start, UNIX_EPOCH, None);
+        assert_eq!(gate.remaining(start), Some(1800));
+        let next = start + Duration::from_secs(1800);
+        gate.record_429(next, UNIX_EPOCH, None);
+        assert_eq!(gate.remaining(next), Some(3600));
+        gate.record_success();
+        gate.record_429(next + Duration::from_secs(3600), UNIX_EPOCH, None);
+        assert_eq!(gate.remaining(next + Duration::from_secs(3600)), Some(1800));
+    }
+    #[test]
+    fn accepts_http_date_and_malformed_uses_fallback() {
+        let start = Instant::now();
+        let mut gate = LicenseCooldown::default();
+        gate.record_429(start, UNIX_EPOCH + Duration::from_secs(784111700), Some("Sun, 06 Nov 1994 08:49:37 GMT"));
+        assert_eq!(gate.remaining(start), Some(77));
+        let mut gate = LicenseCooldown::default();
+        gate.record_429(start, UNIX_EPOCH, Some("nonsense"));
+        assert_eq!(gate.remaining(start), Some(1800));
+    }
+    #[test]
+    fn rounds_remaining_up_and_never_uses_zero_delay() {
+        let start = Instant::now();
+        let mut gate = LicenseCooldown::default();
+        gate.record_429(start, UNIX_EPOCH, Some("0"));
+        assert_eq!(gate.remaining(start), Some(1));
+        assert_eq!(gate.remaining(start + Duration::from_millis(999)), Some(1));
+        assert_eq!(gate.remaining(start + Duration::from_secs(1)), None);
     }
 }
