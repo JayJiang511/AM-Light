@@ -203,9 +203,9 @@ impl LoopbackHttpRangeMediaSource {
     const IO_TIMEOUT: StdDuration = StdDuration::from_secs(12);
 
     pub(crate) fn open(url: &str) -> Result<Self, String> {
-        let parsed = url::Url::parse(url).map_err(|e| format!("无效的 OGG 流地址: {e}"))?;
+        let parsed = url::Url::parse(url).map_err(|e| format!("无效的本地音频流地址: {e}"))?;
         if !matches!(parsed.scheme(), "http") {
-            return Err(format!("Loopback OGG 读取仅支持本地 Range 代理 URL: {url}"));
+            return Err(format!("本地 Range 代理读取仅支持 HTTP URL: {url}"));
         }
         let host = parsed.host_str().unwrap_or("127.0.0.1");
         let port = parsed.port().unwrap_or(80);
@@ -225,7 +225,7 @@ impl LoopbackHttpRangeMediaSource {
         };
         // Prime initial 64 KiB block + discover `total_len` from Content-Range / Content-Length.
         src.fill_buffer(0)
-            .map_err(|e| format!("读取 OGG 代理流失败: {e}"))?;
+            .map_err(|e| format!("读取本地音频代理流失败: {e}"))?;
         Ok(src)
     }
 
@@ -295,7 +295,7 @@ impl LoopbackHttpRangeMediaSource {
         if status != 206 && status != 200 {
             return Err(io::Error::new(
                 io::ErrorKind::Other,
-                format!("OGG HTTP Range proxy returned status {status}"),
+                format!("HTTP Range proxy returned status {status}"),
             ));
         }
         let body = &raw[hdr_end + 4..];

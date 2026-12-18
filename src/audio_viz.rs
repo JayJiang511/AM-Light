@@ -3899,18 +3899,53 @@ static TEMPO_RESET: AtomicBool = AtomicBool::new(false);
 static INSPECTOR_PAUSED: AtomicBool = AtomicBool::new(false);
 static AUTO_RESET_SILENCE: AtomicBool = AtomicBool::new(true);
 static FORCE_REBIND_CAPTURE: AtomicBool = AtomicBool::new(false);
+static SYNTHETIC_MODE_LOCK: Lazy<Mutex<()>> = Lazy::new(|| Mutex::new(()));
+static SYNTHETIC_MODE_MANUAL: AtomicBool = AtomicBool::new(false);
+static SYNTHETIC_MODE_LEASES: AtomicUsize = AtomicUsize::new(0);
 static SYNTHETIC_MODE_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+fn sync_synthetic_mode_locked() {
+    let next = SYNTHETIC_MODE_MANUAL.load(Ordering::Acquire)
+        || SYNTHETIC_MODE_LEASES.load(Ordering::Acquire) > 0;
+    let prev = SYNTHETIC_MODE_ACTIVE.swap(next, Ordering::AcqRel);
+    if prev != next {
+        if !next {
+            FORCE_REBIND_CAPTURE.store(true, Ordering::Release);
+        }
+        notify_worker_wake();
+    }
+}
 
 /// Enables or disables synthetic audio mode. When active, the WASAPI loopback worker pauses
 /// writing to shared visualization/forensic buffers so standalone studio generators or tests
 /// can drive `push_synthetic_audio_batch` without racing live hardware loopback.
 pub fn set_synthetic_mode_active(active: bool) {
-    let prev = SYNTHETIC_MODE_ACTIVE.swap(active, Ordering::AcqRel);
-    if prev != active {
-        if !active {
-            FORCE_REBIND_CAPTURE.store(true, Ordering::Release);
+    let _guard = mutex_recover(&SYNTHETIC_MODE_LOCK, "SYNTHETIC_MODE_LOCK");
+    SYNTHETIC_MODE_MANUAL.store(active, Ordering::Release);
+    sync_synthetic_mode_locked();
+}
+
+/// RAII lease keeping synthetic audio mode active across overlapping exclusive-mode track
+/// workers so an exiting worker can never disable a newly started track's visualizer feed.
+pub struct SyntheticModeLease {
+    _priv: (),
+}
+
+pub fn acquire_synthetic_mode_lease() -> SyntheticModeLease {
+    let _guard = mutex_recover(&SYNTHETIC_MODE_LOCK, "SYNTHETIC_MODE_LOCK");
+    SYNTHETIC_MODE_LEASES.fetch_add(1, Ordering::AcqRel);
+    sync_synthetic_mode_locked();
+    SyntheticModeLease { _priv: () }
+}
+
+impl Drop for SyntheticModeLease {
+    fn drop(&mut self) {
+        let _guard = mutex_recover(&SYNTHETIC_MODE_LOCK, "SYNTHETIC_MODE_LOCK");
+        let prev = SYNTHETIC_MODE_LEASES.load(Ordering::Acquire);
+        if prev > 0 {
+            SYNTHETIC_MODE_LEASES.store(prev - 1, Ordering::Release);
         }
-        notify_worker_wake();
+        sync_synthetic_mode_locked();
     }
 }
 
@@ -3918,6 +3953,7 @@ pub fn set_synthetic_mode_active(active: bool) {
 pub fn is_synthetic_mode_active() -> bool {
     SYNTHETIC_MODE_ACTIVE.load(Ordering::Acquire)
 }
+
 
 fn clear_forensic_summary() {
     let mut fs = rw_write_recover(&FORENSIC_SUMMARY, "FORENSIC_SUMMARY");

@@ -2651,7 +2651,7 @@ impl AppUi {
                 let next_on = !self.settings.am_exclusive_enabled;
                 self.settings.am_exclusive_enabled = next_on;
                 let mut disabled_binaural = false;
-                if next_on && self.binaural.active {
+                if next_on && (self.binaural.active || self.binaural.config.enabled) {
                     let mut cfg = self.binaural.config.clone();
                     cfg.enabled = false;
                     self.apply_binaural_async(cfg);
@@ -2677,7 +2677,7 @@ impl AppUi {
                 self.settings.local_bitperfect_enabled = next_on;
                 crate::native_player::set_bitperfect_enabled(next_on);
                 let mut disabled_binaural = false;
-                if next_on && self.binaural.active {
+                if next_on && (self.binaural.active || self.binaural.config.enabled) {
                     let mut cfg = self.binaural.config.clone();
                     cfg.enabled = false;
                     self.apply_binaural_async(cfg);
@@ -5235,25 +5235,33 @@ impl AppUi {
             }
             UiAction::ToggleBinauralEnabled => {
                 let target_on = !self.binaural.active;
+                let mut disabled_am_exclusive = false;
+                let mut disabled_bitperfect = false;
                 if target_on && self.settings.am_exclusive_enabled {
                     self.settings.am_exclusive_enabled = false;
                     self.sync_am_exclusive_config();
-                    if self.wake_hwnd != 0 {
-                        self.save_settings();
-                    }
-                    self.set_banner(
-                        "开启本地双耳空间渲染，已自动关闭 WASAPI 独占输出".to_string(),
-                        false,
-                    );
+                    disabled_am_exclusive = true;
                 }
                 if target_on && self.settings.local_bitperfect_enabled {
                     self.settings.local_bitperfect_enabled = false;
                     crate::native_player::set_bitperfect_enabled(false);
+                    disabled_bitperfect = true;
+                }
+                if disabled_am_exclusive || disabled_bitperfect {
                     if self.wake_hwnd != 0 {
                         self.save_settings();
                     }
-                    self.set_banner("已开启本地双耳空间渲染，无损直通已关闭".to_string(), false);
+                    let msg = match (disabled_am_exclusive, disabled_bitperfect) {
+                        (true, true) => {
+                            "已开启本地双耳空间渲染，WASAPI 独占输出与无损直通已关闭"
+                        }
+                        (true, false) => "开启本地双耳空间渲染，已自动关闭 WASAPI 独占输出",
+                        (false, true) => "已开启本地双耳空间渲染，无损直通已关闭",
+                        (false, false) => unreachable!(),
+                    };
+                    self.set_banner(msg.to_string(), false);
                 }
+
                 let def_id = self
                     .devices
                     .iter()

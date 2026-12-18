@@ -1630,6 +1630,13 @@ static EXACT_TABLE: Lazy<HashMap<&'static str, [&'static str; 4]>> = Lazy::new(|
             "バイノーラル描画を有効化し、ビットパーフェクト出力を無効化しました",
             "바이노럴 렌더링을 켜고 비트 퍼펙트 출력을 껐습니다"
         ]),
+        ("已开启本地双耳空间渲染，WASAPI 独占输出与无损直通已关闭", [
+            "已開啟本機雙耳空間渲染，WASAPI 獨佔輸出與無損直通已關閉",
+            "Binaural rendering enabled; WASAPI exclusive and bit-perfect output disabled",
+            "バイノーラル描画を有効化し、WASAPI 排他出力とビットパーフェクト出力を無効化しました",
+            "바이노럴 렌더링을 켜고 WASAPI 단독 출력과 비트 퍼펙트 출력을 껐습니다"
+        ]),
+
         ("允许兼容转换", [
             "允許相容轉換",
             "Allow Compatible Fallback",

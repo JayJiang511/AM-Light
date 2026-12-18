@@ -152,6 +152,15 @@ impl From<String> for BpError {
 }
 
 impl BpError {
+    fn should_skip_reopen_retry(&self) -> bool {
+        matches!(
+            self,
+            BpError::DeviceBusy
+                | BpError::ExclusiveNotAllowed
+                | BpError::FormatUnsupported { .. }
+        )
+    }
+
     pub(super) fn text(&self) -> String {
         match self {
             BpError::DeviceBusy => msg_device_busy(),
@@ -164,7 +173,7 @@ impl BpError {
     }
 }
 
-/// Turns the bit-perfect path on or off. Takes effect from the next track.
+/// Turns the bit-perfect path on or off; a playing track switches paths at its current position.
 pub fn set_enabled(on: bool) {
     let was = ENABLED.swap(on, Ordering::AcqRel);
     if was != on {
@@ -1596,7 +1605,7 @@ enum Exit {
 /// dropped rather than queued if it falls behind, so the device path never waits for it.
 struct VizFeed {
     tx: Option<std::sync::mpsc::SyncSender<Vec<[f32; 2]>>>,
-    active: bool,
+    lease: Option<audio_viz::SyntheticModeLease>,
 }
 
 impl VizFeed {
@@ -1615,21 +1624,25 @@ impl VizFeed {
             .is_ok();
         Self {
             tx: spawned.then_some(tx),
-            active: false,
+            lease: None,
         }
     }
 
     /// Feeds the visualizer while audio is running; while paused or stopped the loopback
     /// capture takes over again and shows the silence.
     fn set_running(&mut self, on: bool) {
-        if self.tx.is_some() && on != self.active {
-            self.active = on;
-            audio_viz::set_synthetic_mode_active(on);
+        if self.tx.is_none() {
+            return;
+        }
+        if on && self.lease.is_none() {
+            self.lease = Some(audio_viz::acquire_synthetic_mode_lease());
+        } else if !on {
+            self.lease = None;
         }
     }
 
     fn push(&self, samples: &[i32], ch: usize) {
-        let (Some(tx), true) = (&self.tx, self.active) else {
+        let (Some(tx), true) = (&self.tx, self.lease.is_some()) else {
             return;
         };
         if ch == 0 || samples.is_empty() {
@@ -1722,6 +1735,9 @@ unsafe fn reopen_output(
                         e.text()
                     ),
                 );
+                if e.should_skip_reopen_retry() {
+                    return Err(e);
+                }
                 last_err = Some(e);
                 thread::sleep(Duration::from_millis(300));
             }
@@ -1918,6 +1934,7 @@ unsafe fn render_bitperfect_inner(
     // after repeated failures.
     macro_rules! recover_device {
         ($why:expr) => {{
+            viz.set_running(false);
             device_failures += 1;
             crate::logger::warn("bitperfect", &format!("output device lost: {}", $why));
             if device_failures > MAX_DEVICE_REOPENS {
@@ -2194,7 +2211,8 @@ unsafe fn render_bitperfect_inner(
         }
     }
 
-    // Release the device before the next track's worker tries to open it exclusively.
+    // Release the device and synthetic viz lease before dispatching the next track.
+    viz.set_running(false);
     let _ = sink.client.Stop();
     let out_fmt = sink.fmt;
     drop(sink);
@@ -2244,6 +2262,36 @@ mod tests {
             Probe::Lossless(src) => Some(*src),
             _ => None,
         }
+    }
+
+    #[test]
+    fn overlapping_viz_leases_keep_synthetic_mode_active_across_track_handoff() {
+        audio_viz::set_synthetic_mode_active(false);
+        assert!(!audio_viz::is_synthetic_mode_active());
+        let first = audio_viz::acquire_synthetic_mode_lease();
+        assert!(audio_viz::is_synthetic_mode_active());
+        let second = audio_viz::acquire_synthetic_mode_lease();
+        drop(first);
+        assert!(
+            audio_viz::is_synthetic_mode_active(),
+            "dropping an exiting track's lease must not disable the next track's synthetic viz mode"
+        );
+        drop(second);
+        assert!(!audio_viz::is_synthetic_mode_active());
+    }
+
+    #[test]
+    fn non_transient_reopen_errors_do_not_retry() {
+        assert!(BpError::ExclusiveNotAllowed.should_skip_reopen_retry());
+        assert!(BpError::DeviceBusy.should_skip_reopen_retry());
+        assert!(BpError::FormatUnsupported {
+            sr: 192_000,
+            bits: 24,
+            ch: 2,
+        }
+        .should_skip_reopen_retry());
+        assert!(!BpError::DeviceLost("unplugged".to_string()).should_skip_reopen_retry());
+        assert!(!BpError::Other("transient".to_string()).should_skip_reopen_retry());
     }
 
     #[test]

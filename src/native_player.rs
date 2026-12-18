@@ -6048,9 +6048,9 @@ fn publish_decoded_specs(
 /// How one pass over a track ended.
 enum PassEnd {
     Done,
-    /// The bit-perfect switch changed mid-track: play the track again from this position on
-    /// the path the switch now selects.
-    Restart(f64),
+    /// The bit-perfect switch turned on mid-track: play the track again from this position
+    /// reusing the already-probed lossless source.
+    RestartBitPerfect(f64, Box<bitperfect::LosslessSource>),
 }
 
 fn render_audio_source_loop(
@@ -6066,6 +6066,7 @@ fn render_audio_source_loop(
     // Kept alive across passes: the Range proxy must outlive every pass over this track.
     let _proxy_guard = proxy_exit_guard;
     let mut seek_sec = initial_seek_sec;
+    let mut preopened_lossless: Option<Box<bitperfect::LosslessSource>> = None;
     loop {
         match render_audio_source_pass(
             source_url_or_path,
@@ -6073,21 +6074,27 @@ fn render_audio_source_loop(
             cached_header.clone(),
             proxy_observed.clone(),
             seek_sec,
+            preopened_lossless.take(),
             gen,
             stop,
         )? {
             PassEnd::Done => return Ok(()),
-            PassEnd::Restart(pos) => seek_sec = pos,
+            PassEnd::RestartBitPerfect(pos, src) => {
+                seek_sec = pos;
+                preopened_lossless = Some(src);
+            }
         }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_audio_source_pass(
     source_url_or_path: &str,
     stream: &ResolvedAudioStream,
     cached_header: (u64, Vec<u8>, usize),
     proxy_observed: Option<Arc<Mutex<RangeProxyObserved>>>,
     mut initial_seek_sec: f64,
+    preopened_lossless: Option<Box<bitperfect::LosslessSource>>,
     gen: u64,
     stop: &AtomicBool,
 ) -> Result<PassEnd, String> {
@@ -6098,7 +6105,11 @@ fn render_audio_source_pass(
     // Bit-perfect path: lossless integer PCM straight to a WASAPI exclusive stream.
     // Lossy or unreadable sources keep the regular shared-mode path below.
     if bitperfect::is_enabled() {
-        match bitperfect::open_lossless_source(source_url_or_path, stream) {
+        let probe = match preopened_lossless {
+            Some(src) => bitperfect::Probe::Lossless(src),
+            None => bitperfect::open_lossless_source(source_url_or_path, stream),
+        };
+        match probe {
             bitperfect::Probe::Lossless(source) => {
                 match bitperfect::render_bitperfect_loop(
                     source,
@@ -6120,7 +6131,7 @@ fn render_audio_source_pass(
     }
     // Switch changes seen from here on move the track to the bit-perfect path.
     let mut bitperfect_seen = bitperfect::switch_epoch();
-    let mut restart_at: Option<f64> = None;
+    let mut restart_bp: Option<(f64, Box<bitperfect::LosslessSource>)> = None;
 
     unsafe {
         let com_ok = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
@@ -6535,14 +6546,14 @@ fn render_audio_source_pass(
                 continue;
             }
 
-            // Bit-perfect switched on mid-track: if this track is lossless, hand it over at the
-            // current position (the probe reads only the header).
+            // Bit-perfect switched on mid-track: if this track is lossless, hand over the opened
+            // source at the current position without probing a second time.
             if bitperfect::switch_epoch() != bitperfect_seen {
                 bitperfect_seen = bitperfect::switch_epoch();
                 if bitperfect::is_enabled() {
                     match bitperfect::open_lossless_source(source_url_or_path, stream) {
-                        bitperfect::Probe::Lossless(_) => {
-                            restart_at = Some(get_playback_state().position_sec.max(0.0));
+                        bitperfect::Probe::Lossless(src) => {
+                            restart_bp = Some((get_playback_state().position_sec.max(0.0), src));
                             break;
                         }
                         other => bitperfect::note_regular_path(gen, other),
@@ -7435,10 +7446,11 @@ fn render_audio_source_pass(
             dispatch_natural_eof(gen, stop);
         }
     }
-    Ok(match restart_at {
-        Some(pos) => PassEnd::Restart(pos),
+    Ok(match restart_bp {
+        Some((pos, src)) => PassEnd::RestartBitPerfect(pos, src),
         None => PassEnd::Done,
     })
+
 }
 
 /// Triggers seamless auto-advance or repeat on natural track completion
