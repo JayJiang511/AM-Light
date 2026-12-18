@@ -1208,7 +1208,11 @@ const MICRO_PLAYER_HTML: &str = r#"<!doctype html>
       });
     });
 
-    if (psshBase64) {
+    // When the stream has an initialization segment, use the browser's actual
+    // encrypted events. Eager manifest initialization can create a second session
+    // for different container bytes before the media initialization is parsed.
+    // Streams without an initialization segment retain the manifest path.
+    if (psshBase64 && !session.meta.hasInit) {
       try {
         const raw = b64ToBytes(psshBase64);
         const isFullBox = raw.byteLength >= 32 && raw[4] === 0x70 && raw[5] === 0x73 && raw[6] === 0x73 && raw[7] === 0x68;

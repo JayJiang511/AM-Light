@@ -28,6 +28,9 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
       - name: Cache Cargo build artifacts
         uses: Swatinem/rust-cache@v2
+      - name: Run embedded Spotify EME regression tests (offline)
+        shell: pwsh
+        run: node --test tests/spotify-eme.test.mjs
       - name: Run Spotify playback release tests
         shell: pwsh
         run: 'cargo test --release --lib spotify_player:: -- --test-threads=1'
