@@ -14,6 +14,9 @@ Native Windows multi-backend desktop music player built with Rust, Direct2D, and
   <img src="https://img.shields.io/badge/Engine-Rust%20%2B%20Direct2D%20%2F%20DComp-18181B?style=flat-square" alt="Rust Direct2D" />
   <img src="https://img.shields.io/badge/i18n-%E7%AE%80%E4%BD%93%20%7C%20%E7%B9%81%E9%AB%94%20%7C%20EN%20%7C%20%E6%97%A5%E6%9C%AC%E8%AA%9E%20%7C%20%ED%95%9C%EA%B5%AD%EC%96%B4-6366F1?style=flat-square" alt="5 UI Languages" />
   <img src="https://img.shields.io/badge/QQ%20Group-1124966703-12B7F5?style=flat-square" alt="QQ Group 1124966703" />
+  <a href="https://afdian.com/a/amlight">
+    <img src="https://img.shields.io/badge/Afdian-amlight-946CE6?style=flat-square" alt="Support on Afdian" />
+  </a>
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/License-MIT-22C55E?style=flat-square" alt="MIT License" />
   </a>
@@ -161,6 +164,25 @@ cargo build --release --manifest-path installer\Cargo.toml
 
 - **QQ Group.** `1124966703`
 - **Issues.** [GitHub Issues](https://github.com/N20xDuli/AM-Light/issues)
+
+## Support
+
+If you find AM Light useful, you can support development via [Afdian](https://afdian.com/a/amlight) or the QR codes below (please include a note).
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/donate/wechat.jpg" alt="WeChat Pay QR code" width="240" />
+      <br />
+      <sub><b>WeChat Pay</b> (please include a note)</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/donate/alipay.jpg" alt="Alipay QR code" width="240" />
+      <br />
+      <sub><b>Alipay</b> (please include a note)</sub>
+    </td>
+  </tr>
+</table>
 
 ## Credits and license
 

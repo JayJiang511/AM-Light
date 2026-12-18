@@ -14,6 +14,9 @@
   <img src="https://img.shields.io/badge/Engine-Rust%20%2B%20Direct2D%20%2F%20DComp-18181B?style=flat-square" alt="Rust Direct2D" />
   <img src="https://img.shields.io/badge/i18n-%E7%AE%80%E4%BD%93%20%7C%20%E7%B9%81%E9%AB%94%20%7C%20EN%20%7C%20%E6%97%A5%E6%9C%AC%E8%AA%9E%20%7C%20%ED%95%9C%EA%B5%AD%EC%96%B4-6366F1?style=flat-square" alt="5 UI Languages" />
   <img src="https://img.shields.io/badge/QQ%20%E4%BA%A4%E6%B5%81%E7%BE%A4-1124966703-12B7F5?style=flat-square" alt="QQ 交流群 1124966703" />
+  <a href="https://afdian.com/a/amlight">
+    <img src="https://img.shields.io/badge/%E7%88%B1%E5%8F%91%E7%94%B5-amlight-946CE6?style=flat-square" alt="爱发电支持" />
+  </a>
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/License-MIT-22C55E?style=flat-square" alt="MIT License" />
   </a>
@@ -161,6 +164,25 @@ cargo build --release --manifest-path installer\Cargo.toml
 
 - **QQ 交流群**：`1124966703`
 - **问题反馈**：[GitHub Issues](https://github.com/N20xDuli/AM-Light/issues)
+
+## 支持与赞赏
+
+如果觉得不错，可以通过 [爱发电](https://afdian.com/a/amlight) 或下方收款码支持我（请记得备注）。
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/donate/wechat.jpg" alt="微信支付收款码" width="240" />
+      <br />
+      <sub><b>微信支付</b>（请记得备注）</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/donate/alipay.jpg" alt="支付宝收款码" width="240" />
+      <br />
+      <sub><b>支付宝</b>（请记得备注）</sub>
+    </td>
+  </tr>
+</table>
 
 ## 致谢与许可
 
