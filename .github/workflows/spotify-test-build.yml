@@ -28,9 +28,9 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
       - name: Cache Cargo build artifacts
         uses: Swatinem/rust-cache@v2
-      - name: Run AM-Light release tests
+      - name: Run Spotify playback release tests
         shell: pwsh
-        run: cargo test --release -- --test-threads=1
+        run: cargo test --release --lib spotify_player:: -- --test-threads=1
       - name: Build AM-Light Windows executable
         shell: pwsh
         run: cargo build --release --bin AM-Light
@@ -41,3 +41,7 @@ jobs:
           path: target/release/AM-Light.exe
           if-no-files-found: error
           retention-days: 7
+
+      - name: Run full AM-Light regression suite (includes external services)
+        shell: pwsh
+        run: cargo test --release -- --test-threads=1
