@@ -30,7 +30,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
       - name: Run Spotify playback release tests
         shell: pwsh
-        run: cargo test --release --lib spotify_player:: -- --test-threads=1
+        run: 'cargo test --release --lib spotify_player:: -- --test-threads=1'
       - name: Build AM-Light Windows executable
         shell: pwsh
         run: cargo build --release --bin AM-Light
