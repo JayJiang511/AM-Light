@@ -1602,6 +1602,7 @@ pub enum UiAction {
     StartRecordGlobalHotkey(GlobalHotkeySlot),
     ResetGlobalHotkeys,
     ToggleAmExclusiveMode,
+    ToggleLocalBitPerfect,
     SetAmExclusiveHardwareBufferMs(u32),
     ToggleAmExclusiveAllowResampling,
     SelectOutputDevice(String),

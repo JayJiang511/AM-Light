@@ -66,10 +66,15 @@ fn main() {
         // overrides rustc's default MinGW manifest in both bin and test executables!
         println!("cargo:rustc-link-arg={}", res_obj.display());
     } else if target_env == "msvc" {
+        // link.exe embeds app.manifest into every linked target (bins AND test executables, which
+        // need its amp_proxy.dll reg-free COM entry). The resource script must therefore carry
+        // only the icon: `app.rc` also holds RT_MANIFEST #1, and newer toolsets reject the
+        // second copy with CVT1100 "duplicate resource".
         let manifest_path = manifest_dir.join("app.manifest");
+        println!("cargo:rerun-if-changed=app_icon.rc");
         println!("cargo:rustc-link-arg=/MANIFEST:EMBED");
         println!("cargo:rustc-link-arg=/MANIFESTINPUT:{}", manifest_path.display());
         println!("cargo:rustc-link-arg=/MANIFESTUAC:NO");
-        let _ = embed_resource::compile("app.rc", embed_resource::NONE).manifest_optional();
+        let _ = embed_resource::compile("app_icon.rc", embed_resource::NONE).manifest_optional();
     }
 }

@@ -2691,8 +2691,35 @@ impl AppUi {
             } else {
                 54.0
             };
-            let card_h =
-                52.0 + 48.0 + 54.0 + exclusive_rows_h + 48.0 + 48.0 + 48.0 + global_hotkey_rows_h;
+            // Full bit-perfect status under its toggle row, wrapped so error guidance and the
+            // end-of-track summary are never cut off.
+            let bitperfect_status = if self.settings.local_bitperfect_enabled {
+                let s = crate::native_player::bitperfect_status_text();
+                if s.is_empty() {
+                    "等待播放无损音轨".to_string()
+                } else {
+                    s
+                }
+            } else {
+                String::new()
+            };
+            let bitperfect_detail_h = if bitperfect_status.is_empty() {
+                0.0
+            } else {
+                r.measure_wrapped_text_height(&bitperfect_status, (cw - 36.0).max(80.0), 11.6, 400)
+                    .ceil()
+                    + 12.0
+            };
+            let bitperfect_row_h = 54.0 + bitperfect_detail_h;
+            let card_h = 52.0
+                + 48.0
+                + 54.0
+                + exclusive_rows_h
+                + bitperfect_row_h
+                + 48.0
+                + 48.0
+                + 48.0
+                + global_hotkey_rows_h;
             let foot_h = 32.0f32;
             let sec_h = 27.0 + card_h + 6.0 + foot_h + 14.0;
             if y + sec_h >= -60.0 && y <= view_h + 60.0 {
@@ -2886,6 +2913,33 @@ impl AppUi {
                         ry += 52.0;
                         Self::draw_ipad_divider(r, cx, cw, ry);
                     }
+                }
+
+                // Bit-perfect lossless output for the native player (local, NAS, online lossless)
+                {
+                    self.draw_ipad_toggle_row(
+                        r,
+                        RectF::new(cx, ry, cw, 54.0),
+                        SettingsToggleId::AudioLocalBitPerfect,
+                        "无损直通",
+                        "无损音轨不经系统混音、重采样和音效处理，以原始数据送往设备",
+                        self.settings.local_bitperfect_enabled,
+                        UiAction::ToggleLocalBitPerfect,
+                    );
+                    if bitperfect_detail_h > 0.0 {
+                        r.draw_text(
+                            &bitperfect_status,
+                            RectF::new(cx + 18.0, ry + 50.0, (cw - 36.0).max(80.0), bitperfect_detail_h - 6.0),
+                            11.6,
+                            400,
+                            Theme::text_primary(),
+                            TextAlign::Left,
+                            false,
+                            true,
+                        );
+                    }
+                    ry += bitperfect_row_h;
+                    Self::draw_ipad_divider(r, cx, cw, ry);
                 }
 
                 // Row 4: Sound Check toggle

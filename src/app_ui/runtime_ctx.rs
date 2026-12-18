@@ -326,6 +326,7 @@ pub(in crate::app_ui) fn sync_backend_runtime_globals(s: &AppSettings) {
         0.75
     };
     am_agent::set_saved_volume(vol);
+    crate::native_player::set_bitperfect_enabled(s.local_bitperfect_enabled);
     native_player::set_saved_volume(vol);
     web_am_player::set_saved_volume(vol);
     spotify_player::set_saved_volume(vol);

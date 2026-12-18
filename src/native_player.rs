@@ -39,6 +39,12 @@ use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForSingleObj
 use windows::Win32::System::Variant::VT_I8;
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
+mod bitperfect;
+pub use bitperfect::{
+    bitperfect_status_text, is_enabled as is_bitperfect_enabled,
+    set_enabled as set_bitperfect_enabled,
+};
+
 const WAVE_FORMAT_EXTENSIBLE_TAG: u32 = 0xFFFE;
 const SUBTYPE_IEEE_FLOAT: GUID = GUID::from_u128(0x00000003_0000_0010_8000_00aa00389b71);
 const GUID_NULL: GUID = GUID::zeroed();
@@ -5976,6 +5982,77 @@ fn sync_audible_clock_to_player(
     sync_audible_clock_to_player_ex(gen, pos_sec, expect_paused, force_wake, blocking_lock, true)
 }
 
+/// Publishes the decoded stream specs (codec tier, bitrate, sample rate, channels, bit depth) and
+/// the real duration of the current session into `PLAYER` and the UI snapshot.
+/// `quality_suffix` is appended to the quality label (for example the bit-perfect output format).
+fn publish_decoded_specs(
+    gen: u64,
+    stream: &ResolvedAudioStream,
+    cached_header: &(u64, Vec<u8>, usize),
+    proxy_observed: Option<&Arc<Mutex<RangeProxyObserved>>>,
+    (disp_sr, disp_ch, native_bps): (u32, u16, Option<u16>),
+    file_dur_sec: f64,
+    quality_suffix: Option<&str>,
+) {
+    let fallback_dur = if file_dur_sec > 0.5 {
+        file_dur_sec
+    } else {
+        PLAYER
+            .lock_timeout(PLAYER_LOCK_TIMEOUT, "native_player::render_fallback_duration")
+            .map(|g| g.duration_sec)
+            .unwrap_or(0.0)
+    };
+    let (eff_len, eff_head): (u64, Vec<u8>) = if let Some(obs) = proxy_observed {
+        let g = obs.lock().unwrap_or_else(|e| e.into_inner());
+        (g.content_length.unwrap_or(0), g.head_buf.clone())
+    } else {
+        let (file_len, ref head_buf, head_len) = *cached_header;
+        (file_len, head_buf[..head_len.min(head_buf.len())].to_vec())
+    };
+    let specs = inspect_audio_file_specs_with_native_bps(
+        eff_len,
+        &eff_head,
+        stream,
+        disp_sr,
+        disp_ch,
+        native_bps,
+        fallback_dur,
+    );
+    let snap_update = if let Ok(mut g) =
+        PLAYER.lock_timeout(PLAYER_LOCK_TIMEOUT, "native_player::render_update_specs")
+    {
+        if PLAY_SESSION_GEN.load(Ordering::Acquire) == gen {
+            if file_dur_sec > 0.5 {
+                g.duration_sec = file_dur_sec;
+            }
+            let mut label = format!("{} · {}kbps", specs.tier_label, specs.bitrate_kbps);
+            if let Some(sfx) = quality_suffix {
+                label.push_str(" · ");
+                label.push_str(sfx);
+            }
+            g.audio_quality = Some(label);
+            g.stream_specs = Some(specs);
+            Some((next_snapshot_rev(), snapshot_locked(&g)))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    if let Some((rev, st)) = snap_update {
+        publish_ui_snapshot(rev, &st);
+        wake_ui();
+    }
+}
+
+/// How one pass over a track ended.
+enum PassEnd {
+    Done,
+    /// The bit-perfect switch changed mid-track: play the track again from this position on
+    /// the path the switch now selects.
+    Restart(f64),
+}
+
 fn render_audio_source_loop(
     source_url_or_path: &str,
     stream: &ResolvedAudioStream,
@@ -5986,11 +6063,64 @@ fn render_audio_source_loop(
     gen: u64,
     stop: &AtomicBool,
 ) -> Result<(), String> {
+    // Kept alive across passes: the Range proxy must outlive every pass over this track.
     let _proxy_guard = proxy_exit_guard;
-
-    if stop.load(Ordering::Acquire) || PLAY_SESSION_GEN.load(Ordering::Acquire) != gen {
-        return Ok(());
+    let mut seek_sec = initial_seek_sec;
+    loop {
+        match render_audio_source_pass(
+            source_url_or_path,
+            stream,
+            cached_header.clone(),
+            proxy_observed.clone(),
+            seek_sec,
+            gen,
+            stop,
+        )? {
+            PassEnd::Done => return Ok(()),
+            PassEnd::Restart(pos) => seek_sec = pos,
+        }
     }
+}
+
+fn render_audio_source_pass(
+    source_url_or_path: &str,
+    stream: &ResolvedAudioStream,
+    cached_header: (u64, Vec<u8>, usize),
+    proxy_observed: Option<Arc<Mutex<RangeProxyObserved>>>,
+    mut initial_seek_sec: f64,
+    gen: u64,
+    stop: &AtomicBool,
+) -> Result<PassEnd, String> {
+    if stop.load(Ordering::Acquire) || PLAY_SESSION_GEN.load(Ordering::Acquire) != gen {
+        return Ok(PassEnd::Done);
+    }
+
+    // Bit-perfect path: lossless integer PCM straight to a WASAPI exclusive stream.
+    // Lossy or unreadable sources keep the regular shared-mode path below.
+    if bitperfect::is_enabled() {
+        match bitperfect::open_lossless_source(source_url_or_path, stream) {
+            bitperfect::Probe::Lossless(source) => {
+                match bitperfect::render_bitperfect_loop(
+                    source,
+                    source_url_or_path,
+                    stream,
+                    &cached_header,
+                    proxy_observed.as_ref(),
+                    initial_seek_sec,
+                    gen,
+                    stop,
+                )? {
+                    bitperfect::BpEnd::Done => return Ok(PassEnd::Done),
+                    // Switched off mid-track: continue below from where it was.
+                    bitperfect::BpEnd::SwitchToRegular(pos) => initial_seek_sec = pos,
+                }
+            }
+            other => bitperfect::note_regular_path(gen, other),
+        }
+    }
+    // Switch changes seen from here on move the track to the bit-perfect path.
+    let mut bitperfect_seen = bitperfect::switch_epoch();
+    let mut restart_at: Option<f64> = None;
 
     unsafe {
         let com_ok = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
@@ -6054,63 +6184,21 @@ fn render_audio_source_loop(
 
         // Update real decoded specs & duration from cached header or Range proxy observed bytes
         {
-            let fallback_dur = if file_dur_sec > 0.5 {
-                file_dur_sec
-            } else {
-                PLAYER
-                    .lock_timeout(
-                        PLAYER_LOCK_TIMEOUT,
-                        "native_player::render_fallback_duration",
-                    )
-                    .map(|g| g.duration_sec)
-                    .unwrap_or(0.0)
-            };
-            let (eff_len, eff_head): (u64, Vec<u8>) = if let Some(ref obs) = proxy_observed {
-                let g = obs.lock().unwrap_or_else(|e| e.into_inner());
-                (g.content_length.unwrap_or(0), g.head_buf.clone())
-            } else {
-                let (file_len, ref head_buf, head_len) = cached_header;
-                (file_len, head_buf[..head_len.min(head_buf.len())].to_vec())
-            };
             let disp_sr = if native_sr >= 8000 { native_sr } else { src_sr };
             let disp_ch = if native_ch >= 1 {
                 native_ch
             } else {
                 src_ch as u16
             };
-            let specs = inspect_audio_file_specs_with_native_bps(
-                eff_len,
-                &eff_head,
+            publish_decoded_specs(
+                gen,
                 stream,
-                disp_sr,
-                disp_ch,
-                native_bps,
-                fallback_dur,
+                &cached_header,
+                proxy_observed.as_ref(),
+                (disp_sr, disp_ch, native_bps),
+                file_dur_sec,
+                None,
             );
-            let snap_update = if let Ok(mut g) = PLAYER.lock_timeout(
-                PLAYER_LOCK_TIMEOUT,
-                "native_player::render_update_specs",
-            ) {
-                if PLAY_SESSION_GEN.load(Ordering::Acquire) == gen {
-                    if file_dur_sec > 0.5 {
-                        g.duration_sec = file_dur_sec;
-                    }
-                    g.audio_quality = Some(format!(
-                        "{} · {}kbps",
-                        specs.tier_label, specs.bitrate_kbps
-                    ));
-                    g.stream_specs = Some(specs);
-                    Some((next_snapshot_rev(), snapshot_locked(&g)))
-                } else {
-                    None
-                }
-            } else {
-                None
-            };
-            if let Some((rev, st)) = snap_update {
-                publish_ui_snapshot(rev, &st);
-                wake_ui();
-            }
         }
 
         // Open WASAPI shared audio render endpoint (respecting preferred output device or Follow System Default)
@@ -6445,6 +6533,21 @@ fn render_audio_source_loop(
                 }
                 need_resume_wake = true;
                 continue;
+            }
+
+            // Bit-perfect switched on mid-track: if this track is lossless, hand it over at the
+            // current position (the probe reads only the header).
+            if bitperfect::switch_epoch() != bitperfect_seen {
+                bitperfect_seen = bitperfect::switch_epoch();
+                if bitperfect::is_enabled() {
+                    match bitperfect::open_lossless_source(source_url_or_path, stream) {
+                        bitperfect::Probe::Lossless(_) => {
+                            restart_at = Some(get_playback_state().position_sec.max(0.0));
+                            break;
+                        }
+                        other => bitperfect::note_regular_path(gen, other),
+                    }
+                }
             }
 
             // Live WASAPI output-device rebind when user switches output device / toggles "跟随系统默认"
@@ -7328,60 +7431,67 @@ fn render_audio_source_loop(
             let _ = s.client.Stop();
         }
 
-        // Trigger seamless auto-advance or repeat on natural track completion
-        // (check `PLAY_SESSION_GEN == gen` INSIDE `PLAYER` lock to eliminate EOF TOCTOU race!)
-        if natural_finished && !stop.load(Ordering::Acquire) {
-            let (did_resolve, next_req, prev_proxy, snap_update, q_update): (
-                bool,
-                Option<AutoAdvanceDispatch>,
-                Option<JoinHandle<()>>,
-                Option<(u64, SmtcState)>,
-                Option<(u64, bool, Vec<AgentTrackInput>, usize)>,
-            ) = {
-                if let Ok(mut g) =
-                    PLAYER.lock_timeout(PLAYER_LOCK_TIMEOUT, "native_player::render_natural_eof")
-                {
-                    if PLAY_SESSION_GEN.load(Ordering::Acquire) != gen
-                        || stop.load(Ordering::Acquire)
-                    {
-                        (false, None, None, None, None)
-                    } else {
-                        let pj = stop_range_proxy_locked(&mut g);
-                        g.repeat_mode =
-                            RepeatMode::from_u8(REPEAT_MODE_ATOMIC.load(Ordering::Acquire));
-                        let req = resolve_natural_eof_locked(&mut g);
-                        let sr = next_snapshot_rev();
-                        let st = snapshot_locked(&g);
-                        let qr = next_queue_rev();
-                        let qs = snapshot_queue_locked(&g);
-                        (
-                            true,
-                            req,
-                            pj,
-                            Some((sr, st)),
-                            Some((qr, qs.0, qs.1, qs.2)),
-                        )
-                    }
-                } else {
-                    (false, None, None, None, None)
-                }
-            };
-            if let Some((rev, st)) = snap_update {
-                publish_ui_snapshot(rev, &st);
-            }
-            if let Some((qrev, active, tracks, idx)) = q_update {
-                publish_ui_queue(qrev, active, tracks, idx);
-            }
-            retire_worker_join_async(prev_proxy);
-            if did_resolve {
-                wake_ui();
-                if let Some(req) = next_req {
-                    req.invoke();
-                }
-            }
+        if natural_finished {
+            dispatch_natural_eof(gen, stop);
         }
     }
-    Ok(())
+    Ok(match restart_at {
+        Some(pos) => PassEnd::Restart(pos),
+        None => PassEnd::Done,
+    })
+}
+
+/// Triggers seamless auto-advance or repeat on natural track completion
+/// (checks `PLAY_SESSION_GEN == gen` INSIDE the `PLAYER` lock to eliminate the EOF TOCTOU race).
+fn dispatch_natural_eof(gen: u64, stop: &AtomicBool) {
+    if stop.load(Ordering::Acquire) {
+        return;
+    }
+    let (did_resolve, next_req, prev_proxy, snap_update, q_update): (
+        bool,
+        Option<AutoAdvanceDispatch>,
+        Option<JoinHandle<()>>,
+        Option<(u64, SmtcState)>,
+        Option<(u64, bool, Vec<AgentTrackInput>, usize)>,
+    ) = {
+        if let Ok(mut g) =
+            PLAYER.lock_timeout(PLAYER_LOCK_TIMEOUT, "native_player::render_natural_eof")
+        {
+            if PLAY_SESSION_GEN.load(Ordering::Acquire) != gen || stop.load(Ordering::Acquire) {
+                (false, None, None, None, None)
+            } else {
+                let pj = stop_range_proxy_locked(&mut g);
+                g.repeat_mode = RepeatMode::from_u8(REPEAT_MODE_ATOMIC.load(Ordering::Acquire));
+                let req = resolve_natural_eof_locked(&mut g);
+                let sr = next_snapshot_rev();
+                let st = snapshot_locked(&g);
+                let qr = next_queue_rev();
+                let qs = snapshot_queue_locked(&g);
+                (
+                    true,
+                    req,
+                    pj,
+                    Some((sr, st)),
+                    Some((qr, qs.0, qs.1, qs.2)),
+                )
+            }
+        } else {
+            (false, None, None, None, None)
+        }
+    };
+    if let Some((rev, st)) = snap_update {
+        publish_ui_snapshot(rev, &st);
+    }
+    if let Some((qrev, active, tracks, idx)) = q_update {
+        publish_ui_queue(qrev, active, tracks, idx);
+    }
+    retire_worker_join_async(prev_proxy);
+    if did_resolve {
+        wake_ui();
+        if let Some(req) = next_req {
+            req.invoke();
+        }
+    }
 }
 
 #[cfg(test)]

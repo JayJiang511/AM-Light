@@ -13,6 +13,7 @@ pub(in crate::app_ui) enum SettingsToggleId {
     AudioAmExclusive = 104,
     AudioAmExclusiveResample = 105,
     AudioGlobalHotkeys = 106,
+    AudioLocalBitPerfect = 107,
 
     AppearanceReduceMotion = 203,
     AppearanceCustomBgGradient = 204,

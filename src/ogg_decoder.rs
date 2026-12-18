@@ -101,7 +101,7 @@ fn build_ogg_codec_registry() -> CodecRegistry {
     codecs
 }
 
-fn extract_audio_meta(
+pub(crate) fn extract_audio_meta(
     track: &symphonia::core::formats::Track,
     params: &AudioCodecParameters,
 ) -> (u32, usize, Option<u16>, f64) {
@@ -189,7 +189,7 @@ fn estimate_ogg_duration_from_tail<R: Read + Seek>(
 /// Lightweight seekable `MediaSource` backed by HTTP/1.1 `Range` requests against AM-Light's local
 /// loopback Range proxy (`http://127.0.0.1:<port>/...`), enabling remote WebDAV / Subsonic / NAS
 /// `.ogg` / `.oga` / `.opus` streaming without Media Foundation.
-struct LoopbackHttpRangeMediaSource {
+pub(crate) struct LoopbackHttpRangeMediaSource {
     host_port: String,
     path_and_query: String,
     pos: u64,
@@ -202,7 +202,7 @@ impl LoopbackHttpRangeMediaSource {
     const READ_AHEAD_BYTES: u64 = 64 * 1024;
     const IO_TIMEOUT: StdDuration = StdDuration::from_secs(12);
 
-    fn open(url: &str) -> Result<Self, String> {
+    pub(crate) fn open(url: &str) -> Result<Self, String> {
         let parsed = url::Url::parse(url).map_err(|e| format!("无效的 OGG 流地址: {e}"))?;
         if !matches!(parsed.scheme(), "http") {
             return Err(format!("Loopback OGG 读取仅支持本地 Range 代理 URL: {url}"));
