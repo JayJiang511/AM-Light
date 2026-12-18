@@ -1067,8 +1067,13 @@ const MICRO_PLAYER_HTML: &str = r#"<!doctype html>
       if (!session.alive || !initData || initData.byteLength === 0) return;
       const u8 = initData instanceof Uint8Array ? initData : new Uint8Array(initData);
       const dedupKey = (initDataType || 'cenc') + ':' + bytesToHex(u8);
-      if (session.requestedInitKeys.has(dedupKey)) return;
+      const origin = isPreload ? 'manifest' : 'encrypted';
+      if (session.requestedInitKeys.has(dedupKey)) {
+        postEvent({ gen: session.gen, type: 'diag', t: session.audio.currentTime || 0, code: 0, msg: 'license_init_duplicate origin=' + origin });
+        return;
+      }
       session.requestedInitKeys.add(dedupKey);
+      postEvent({ gen: session.gen, type: 'diag', t: session.audio.currentTime || 0, code: 0, msg: 'license_init origin=' + origin + ' init_count=' + session.requestedInitKeys.size });
       const ks = keys.createSession('temporary');
       session.keySessions.push(ks);
       ks.addEventListener('keystatuseschange', () => {
@@ -1286,6 +1291,22 @@ const MICRO_PLAYER_HTML: &str = r#"<!doctype html>
     };
     session.maybeResumePlayback = maybeResumePlayback;
 
+    // Diagnostic-only: do not log media URLs, auth headers, or key material.
+    const bufferDiag = (reason) => {
+      if (!session.alive || cur !== session) return;
+      const ranges = [];
+      for (let i = 0; i < Math.min(audio.buffered.length, 6); i++) {
+        ranges.push(audio.buffered.start(i).toFixed(2) + '-' + audio.buffered.end(i).toFixed(2));
+      }
+      postEvent({ gen, type: 'diag', t: audio.currentTime || 0, code: 0,
+        msg: reason + ' next_idx=' + session.nextIdx + '/' + meta.segments.length +
+          ' buffered=' + (ranges.join(',') || 'empty') + ' ready=' + audio.readyState +
+          ' fetching=' + session.fetching + ' seeking=' + session.seeking +
+          ' sb_updating=' + !!(session.sb && session.sb.updating) + ' ms=' + ms.readyState });
+    };
+    audio.addEventListener('waiting', () => bufferDiag('buffer_waiting'));
+    audio.addEventListener('stalled', () => bufferDiag('buffer_stalled'));
+
     for (const evName of ['playing', 'pause', 'waiting', 'seeked']) {
       audio.addEventListener(evName, () => {
         if (cur === session && session.alive) {
@@ -1383,6 +1404,7 @@ const MICRO_PLAYER_HTML: &str = r#"<!doctype html>
         }
         if (!session.alive || session.abort !== myAbort || session.seeking) return;
         session.nextIdx = idx + 1;
+        if (idx < 4) bufferDiag('segment_appended idx=' + idx);
         snapOverPrimingGap(audio);
         maybeResumePlayback();
       } catch (err) {
