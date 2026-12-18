@@ -74,6 +74,7 @@ index! {
         "WASAPI 独占输出 (绕过 SRC)", "独占模式 重采样" => ToggleAmExclusiveMode,
         "允许兼容转换", "WASAPI 重采样" => ToggleAmExclusiveAllowResampling,
         "独占硬件缓冲区", "WASAPI 延迟" => SetAmExclusiveHardwareBufferMs(_),
+        "无损直通", "bit-perfect 比特完美 独占 无损 原样输出 本地 在线" => ToggleLocalBitPerfect,
         "音量平衡", "响度 均衡 sound check" => ToggleSoundCheck,
         "歌曲交叉渐入渐出", "淡入淡出 crossfade" => ToggleCrossfade,
         "系统媒体控制发布 (SMTC)", "耳机播控 媒体键 系统媒体卡片" => ToggleSmtcPublish,

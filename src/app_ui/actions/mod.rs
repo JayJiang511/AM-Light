@@ -2672,6 +2672,27 @@ impl AppUi {
                     self.set_banner("已关闭 WASAPI 独占输出".to_string(), false);
                 }
             }
+            UiAction::ToggleLocalBitPerfect => {
+                let next_on = !self.settings.local_bitperfect_enabled;
+                self.settings.local_bitperfect_enabled = next_on;
+                crate::native_player::set_bitperfect_enabled(next_on);
+                let mut disabled_binaural = false;
+                if next_on && self.binaural.active {
+                    let mut cfg = self.binaural.config.clone();
+                    cfg.enabled = false;
+                    self.apply_binaural_async(cfg);
+                    disabled_binaural = true;
+                }
+                if self.wake_hwnd != 0 {
+                    self.save_settings();
+                }
+                let msg = match (next_on, disabled_binaural) {
+                    (true, true) => "已开启无损直通，本地双耳空间渲染已关闭",
+                    (true, false) => "已开启无损直通",
+                    (false, _) => "已关闭无损直通",
+                };
+                self.set_banner(msg.to_string(), false);
+            }
             UiAction::SetAmExclusiveHardwareBufferMs(ms) => {
                 let clamped = crate::am_exclusive::clamp_hardware_buffer_ms(ms);
                 self.settings.am_exclusive_hardware_buffer_ms = clamped;
@@ -5224,6 +5245,14 @@ impl AppUi {
                         "开启本地双耳空间渲染，已自动关闭 WASAPI 独占输出".to_string(),
                         false,
                     );
+                }
+                if target_on && self.settings.local_bitperfect_enabled {
+                    self.settings.local_bitperfect_enabled = false;
+                    crate::native_player::set_bitperfect_enabled(false);
+                    if self.wake_hwnd != 0 {
+                        self.save_settings();
+                    }
+                    self.set_banner("已开启本地双耳空间渲染，无损直通已关闭".to_string(), false);
                 }
                 let def_id = self
                     .devices

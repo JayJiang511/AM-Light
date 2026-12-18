@@ -972,6 +972,10 @@ pub struct AppSettings {
     /// Allow compatible resampling/format fallback when the hardware device rejects the exact stream format.
     #[serde(default)]
     pub am_exclusive_allow_resampling: bool,
+    /// Bit-perfect lossless output for every backend played by the native player (local, NAS and
+    /// online lossless tracks): integer PCM straight to a WASAPI exclusive stream (default OFF).
+    #[serde(default)]
+    pub local_bitperfect_enabled: bool,
     /// Enable system-wide global media hotkeys independent of Windows SMTC focus (default OFF).
     #[serde(default)]
     pub global_hotkeys_enabled: bool,
@@ -1259,6 +1263,7 @@ impl Default for AppSettings {
             am_exclusive_enabled: false,
             am_exclusive_hardware_buffer_ms: default_am_exclusive_hardware_buffer_ms(),
             am_exclusive_allow_resampling: false,
+            local_bitperfect_enabled: false,
             global_hotkeys_enabled: false,
             global_hotkey_play_pause: default_global_hotkey_play_pause(),
             global_hotkey_next: default_global_hotkey_next(),

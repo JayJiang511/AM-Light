@@ -532,6 +532,7 @@ impl AppUi {
                 self.settings.custom_theme_light.hash(&mut h);
                 self.settings.global_hotkeys_enabled.hash(&mut h);
                 self.settings.am_exclusive_enabled.hash(&mut h);
+                self.settings.local_bitperfect_enabled.hash(&mut h);
             }
             _ => {}
         }

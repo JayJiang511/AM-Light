@@ -1588,6 +1588,48 @@ static EXACT_TABLE: Lazy<HashMap<&'static str, [&'static str; 4]>> = Lazy::new(|
             "Windows ミキサーをバイパスしてオーディオ機器へ直接出力",
             "Windows 믹서를 우회해 오디오 하드웨어로 직접 출력"
         ]),
+        ("无损直通", [
+            "無損直通",
+            "Bit-Perfect Output",
+            "ビットパーフェクト出力",
+            "비트 퍼펙트 출력"
+        ]),
+        ("无损音轨不经系统混音、重采样和音效处理，以原始数据送往设备", [
+            "無損音軌不經系統混音、重新取樣和音效處理，以原始資料送往裝置",
+            "Sends lossless tracks to the device as their original data, bypassing system mixing, resampling and effects",
+            "ロスレス音源をシステムのミキサー・リサンプリング・エフェクトを通さず、元のデータのままデバイスへ送ります",
+            "무손실 트랙을 시스템 믹서, 리샘플링, 음향 효과를 거치지 않고 원본 데이터 그대로 장치에 보냅니다"
+        ]),
+        ("等待播放无损音轨", [
+            "等待播放無損音軌",
+            "Waiting for a lossless track",
+            "ロスレス音源の再生待ち",
+            "무손실 트랙 재생 대기 중"
+        ]),
+        ("已开启无损直通", [
+            "已開啟無損直通",
+            "Bit-perfect output on",
+            "ビットパーフェクト出力をオンにしました",
+            "비트 퍼펙트 출력을 켰습니다"
+        ]),
+        ("已关闭无损直通", [
+            "已關閉無損直通",
+            "Bit-perfect output off",
+            "ビットパーフェクト出力をオフにしました",
+            "비트 퍼펙트 출력을 껐습니다"
+        ]),
+        ("已开启无损直通，本地双耳空间渲染已关闭", [
+            "已開啟無損直通，本機雙耳空間渲染已關閉",
+            "Bit-perfect output on; binaural rendering off",
+            "ビットパーフェクト出力をオンにし、バイノーラル描画をオフにしました",
+            "비트 퍼펙트 출력을 켜고 바이노럴 렌더링을 껐습니다"
+        ]),
+        ("已开启本地双耳空间渲染，无损直通已关闭", [
+            "已開啟本機雙耳空間渲染，無損直通已關閉",
+            "Binaural rendering enabled; bit-perfect output disabled",
+            "バイノーラル描画を有効化し、ビットパーフェクト出力を無効化しました",
+            "바이노럴 렌더링을 켜고 비트 퍼펙트 출력을 껐습니다"
+        ]),
         ("允许兼容转换", [
             "允許相容轉換",
             "Allow Compatible Fallback",
